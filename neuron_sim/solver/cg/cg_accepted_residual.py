@@ -21,7 +21,7 @@ OPERATOR = Operator(
     static=(),
     host=(),
     device_entry=None,
-    status="simulator",
+    status="chip",
     internal=True,
 )
 
@@ -74,6 +74,8 @@ def _build(dofs, rows, group):
         return tuple(results)
 
     dtypes = (np.float32,) * 5 + (np.int32,)
-    return _conv.Kernel(BINDING.segment, BINDING.reads, BINDING.writes, group, cx.instructions, cx.peak, kernel,
-                        tuple(shapes[index] for index in sources), tuple(dtypes[index] for index in sources),
-                        tuple(BINDING.reads[index] for index in sources), names)
+    built = _conv.Kernel(BINDING.segment, BINDING.reads, BINDING.writes, group, cx.instructions, cx.peak, kernel,
+                         tuple(shapes[index] for index in sources), tuple(dtypes[index] for index in sources),
+                         tuple(BINDING.reads[index] for index in sources), names)
+    built.returns_tuple = True      # the function returns a tuple, a single output included
+    return built

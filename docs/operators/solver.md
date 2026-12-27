@@ -143,7 +143,7 @@ Building blocks are found and called by name like any operator; `ns.ops.list(int
 | `budget_batch_exit` | Exit a batch of finite-budget line searches without evaluating new trials. | verified on Trainium |
 | `budget_trace_ports` | Route recorded line-search evaluations into the fixed-width replay ports. | verified on Trainium |
 | `cg_accept_stop` | Commit the accepted CG endpoint and decide per lane whether another round runs. | verified on Trainium |
-| `cg_accepted_residual` | Advance the accepted CG point and return its acceleration and row residual. | verified in the NKI simulator |
+| `cg_accepted_residual` | Advance the accepted CG point and return its acceleration and row residual. | verified on Trainium |
 | `cg_advance_trial` | Trial acceleration and constraint residual after the selected CG step, emitted into the caller's stream. | verified on Trainium |
 | `cg_apply_step` | Advance trial acceleration and row residual by one selected step per environment. | reference only |
 | `cg_commit_acc` | Commit a CG candidate acceleration where the entry participation bit is set. | verified on Trainium |
@@ -159,7 +159,7 @@ Building blocks are found and called by name like any operator; `ns.ops.list(int
 | `cg_first_search_input` | First CG search direction and its constraint-row slopes from the evaluated starts. | verified on Trainium |
 | `cg_fixed_exit` | Commit the last CG round from its entry state and an evaluated trial endpoint. | verified on Trainium |
 | `cg_gradient_stop` | Per-environment CG stop bit from the scaled gradient norm. | reference only |
-| `cg_history_direction` | Compute the second-round CG direction from two gradient pairs and the previous search. | verified in the NKI simulator |
+| `cg_history_direction` | Compute the second-round CG direction from two gradient pairs and the previous search. | verified on Trainium |
 | `cg_initial_row_residual` | Initial CG residual on resident rows at the selected start. | verified on Trainium |
 | `cg_next_direction` | Hager-Zhang CG coefficient and next direction emitted into the caller's instruction stream. | verified on Trainium |
 | `cg_next_search_input` | Row-space slope of the selected direction for the next CG line search. | reference only |
