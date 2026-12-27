@@ -157,7 +157,7 @@ Building blocks are found and called by name like any operator; `ns.ops.list(int
 | `gather_contact_rowadr` | Gather each original contact record's constraint row start from its fixed slot. | verified on Trainium |
 | `gather_contact_solver_params` | Gather fixed-slot contact solref and solimp into this frame's compact C record order with a count. | verified on Trainium |
 | `hfield_box_interval` | Uncompressed height-field candidate interval of one box pair from batched world poses. | reference only |
-| `hfield_box_pair_candidates` | Build one uncompressed box and terrain candidate interval from resident world poses. | verified in the NKI simulator |
+| `hfield_box_pair_candidates` | Build one uncompressed box and terrain candidate interval from resident world poses. | verified on Trainium |
 | `hfield_box_prism` | Zero-margin contact record of one height-field prism against one box. | verified on Trainium |
 | `hfield_candidate_scatter` | Write already computed height-field candidates into reserved prism slots. | verified on Trainium |
 | `hfield_capsule_limit` | Pair-local deepest-then-farthest selection of height-field capsule records in prism order. | verified on Trainium |
@@ -175,7 +175,7 @@ Building blocks are found and called by name like any operator; `ns.ops.list(int
 | `hfield_sphere_mixed_ranges` | Fused height-field and sphere candidate table in pair and prism order. | verified on Trainium |
 | `hfield_sphere_pair` | Fixed-order prism contact records of one height field against one sphere. | verified on Trainium |
 | `hfield_sphere_slot_ranges` | Static candidate slot ranges for sphere and height-field pairs. | host code, no kernel |
-| `hfield_tetra_pair_candidates` | Uncompressed terrain candidate interval of one height-field/tetrahedron pair from world pose tables. | verified in the NKI simulator |
+| `hfield_tetra_pair_candidates` | Uncompressed terrain candidate interval of one height-field/tetrahedron pair from world pose tables. | verified on Trainium |
 | `legacy_capsule_cylinder_perturb_pose` | Perturbed capsule and cylinder poses for the four legacy multiCCD queries. | reference only |
 | `legacy_cylinder_pair` | Non-native MPR contacts of one cylinder pair with four multiCCD trial queries. | verified on Trainium |
 | `legacy_cylinder_side_contacts` | Legacy side contacts of one zero-margin parallel cylinder pair in five trial slots. | verified on Trainium |
@@ -220,7 +220,7 @@ Building blocks are found and called by name like any operator; `ns.ops.list(int
 | `sphere_ellipsoid_route` | Select the shallow, deep or non-native record of a sphere against an ellipsoid. | verified on Trainium |
 | `sphere_ellipsoid_shallow` | Native convex query for a sphere whose center lies outside an ellipsoid. | verified on Trainium |
 | `sphere_ellipsoid_slot_write` | Write per-pair sphere-ellipsoid contact records into their candidate slots for chosen rows. | reference only |
-| `split_incident_face` | Native incident polygon for an already penetrating, zero-margin face/face pair. | verified in the NKI simulator |
+| `split_incident_face` | Native incident polygon for an already penetrating, zero-margin face/face pair. | verified on Trainium |
 | `uncapped_contact_import` | Import the packed C contact records of one uncapped condim group into the fixed slots of a frame. | reference only |
 | `uncapped_contact_slot_indices` | Write one candidate row into its fixed slot of an uncapped condim group, keeping inactive lanes. | verified on Trainium |
 | `uncapped_contact_slots` | Find the fixed contact slot of a candidate position in an uncapped condim group. | host code, no kernel |
