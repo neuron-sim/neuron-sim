@@ -37,7 +37,7 @@ The operators whose units live under `neuron_sim/contact/` (`neuron_sim/contact/
 | `narrowphase_capsule_capsule` | Two segment-witness capsule-capsule candidates per pair, compacted into the contact buffer. | verified on Trainium | in the step |
 | `narrowphase_capsule_convex` | Signed two-slot capsule contacts with boxes and convex meshes, compacted into the contact buffer. | verified on Trainium | in the step |
 | `narrowphase_capsule_cylinder` | Capsule-cylinder contact candidates through the shared candidate emitter, compacted into contacts when run alone. | verified on Trainium | in the step |
-| `narrowphase_capsule_ellipsoid` | Capsule-ellipsoid contact candidates, one slot per pair, through the shared candidate emitter. | verified on Trainium | in the step |
+| `narrowphase_capsule_ellipsoid` | Capsule-ellipsoid contact candidates, one slot per pair, through the shared candidate emitter. | verified in the NKI simulator | in the step |
 | `narrowphase_cone` | Contact candidates between a cone and planes, spheres, capsules, height fields and convex hulls. | verified on Trainium | in the step |
 | `narrowphase_convex_convex` | Four face or edge contact candidates per box/mesh or mesh/mesh convex pair. | verified on Trainium | in the step |
 | `narrowphase_cylinder_cylinder` | Candidate-only cylinder-cylinder pairs for standalone and fused contact assembly. | verified on Trainium | in the step |
