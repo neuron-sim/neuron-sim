@@ -52,9 +52,15 @@ def _incidence(cx, model, arena):
         mark = len(arena.temps)
         first = int(model.tree_dofadr[tree])
         width = int(model.tree_dofnum[tree])
-        jac = ls._Tile(arena, cx.fields['efc_J'].cols(first, width))
-        magnitude = arena.temp(layout.nefc_max, 1)
-        cx.issue('sum_cols', magnitude.tile, abs(jac).tile)
+        # Column by column: only whether the absolute sum is zero is read, and a sum of absolute values is zero
+        # in any order exactly when every term is, so no nefc x width scratch tile is needed.
+        jac = cx.fields['efc_J'].cols(first, width)
+        magnitude = arena.own(cx.binary('abs', jac.cols(0)))
+        for column in range(1, width):
+            scratch = len(arena.temps)
+            term = arena.own(cx.binary('abs', jac.cols(column)))
+            cx.issue('add', magnitude.tile, magnitude.tile, term.tile)
+            arena.trim(scratch)
         hits = ls._not(magnitude.op('le', 0.))
         for row, owners in fixed.items():
             target = hits.tile.rows(row, 1)
@@ -119,6 +125,7 @@ def _components(cx, model, arena, start):
     # The incidence tiles and the copies of efc_active and contact_geom they were built from are not read
     # again: release them before the island solves, whose line search sets the SBUF peak.
     arena.trim(mark, (*connected, owner))
+    friction_rows = layout_constraint.make_constraint_layout(model).nf
     output = cx.fields
     cx.issue('copy', output['qacc'], output['qacc_smooth'])
     cx.issue('fill', output['solver_niter'], output['solver_niter'], 0)
@@ -144,7 +151,8 @@ def _components(cx, model, arena, start):
         fields['M'] = mass_mask.where(ls._Tile(arena, output['M']), 0.).tile
         for name in ('qacc_smooth', 'qfrc_smooth'):
             fields[name] = dofs.where(ls._Tile(arena, output[name]), 0.).tile
-        for name in ('efc_D', 'efc_aref', 'efc_frictionloss'):
+        # efc_frictionloss is read only on the friction rows (ne to ne + nf); without them it is not masked.
+        for name in ('efc_D', 'efc_aref', 'efc_frictionloss') if friction_rows else ('efc_D', 'efc_aref'):
             fields[name] = rows.where(ls._Tile(arena, output[name]), 0.).tile
         # The island solve borrows the whole efc_J: no masked copy. Every row the solve reads is gated by the
         # component's efc_active, efc_D, efc_aref and efc_frictionloss above, so a row outside the component

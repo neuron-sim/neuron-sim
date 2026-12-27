@@ -1,5 +1,8 @@
 """One assembly and device-loop solve per batch. Export rows only after the solve.
 
+When the working set does not fit, the assembly outputs the solve does not touch are exported right after the
+assembly instead, and the solve reuses their SBUF.
+
 The Jacobian is both a resident solver operand and a public group output.
 No solver input is reloaded from an assembly output in HBM.
 """
@@ -125,7 +128,9 @@ def _execute(slots, ops, cg):
         solve_newton.execute_ops(slots, ops)
 
 
-def _build(model, group, reserve=0):
+def _build(model, group, reserve=0, early=False):
+    """Build the group kernel. With ``early``, the assembly outputs the solve does not read (``_early``) are
+    stored to HBM right after the assembly and their slots given back to the solve; results are the same."""
     cx = _matvec.Workspace(group, reserve)
     rows = layout_constraint.make_constraint_layout(model).nefc_max
     if not rows:
@@ -157,6 +162,9 @@ def _build(model, group, reserve=0):
                 cx.release(tile)
         else:
             cx.release(value)
+    stored = {name: cx.fields.pop(name) for name in _early(solver) if all(cx.fields[name].shape)} if early else {}
+    for tile in stored.values():
+        cx.release(tile)
     sizes = dict(M=(model.nC, 1), contact_friction=(layout_contact.make_contact_layout(model).ncon_max, 5),
                  flags=(1, 1), overflow_count=(1, layout._counter_count(model)), solver_niter=(1, 1),
                  efc_force=(rows, 1))
@@ -172,9 +180,11 @@ def _build(model, group, reserve=0):
     else:
         solver.emit(cx, model, {})
     solve = tuple(cx.ops)
-    outputs = {name: cx.fields[name] for name in BINDING.writes if all(cx.fields[name].shape)}
+    outputs = {name: stored[name] if name in stored else cx.fields[name] for name in BINDING.writes
+               if all((stored[name] if name in stored else cx.fields[name]).shape)}
     sources = tuple(tile.slot for tile in inputs.values())
     targets = tuple(tile.slot for tile in outputs.values())
+    after_assembly = frozenset(position for position, name in enumerate(outputs) if name in stored)
     shapes, types = tuple(cx.shapes), tuple(cx.dtypes)
     _placement, offsets, _identity = hessian_matrix_engine.slot_allocation(cx)
     cx.instructions['DMA'] += len(sources) + len(targets)
@@ -191,15 +201,16 @@ def _build(model, group, reserve=0):
                  for index, shape in enumerate(shapes)]
         for index in range(first):
             nisa.dma_copy(dst=slots[sources[index]], src=args[index])
+        result = [nl.ndarray(shapes[slot], types[slot], buffer=nl.shared_hbm) for slot in targets]
         constraint_assemble.execute_ops(slots, assembled)
+        for position in sorted(after_assembly):
+            nisa.dma_copy(dst=result[position], src=slots[targets[position]])
         for index in range(first, len(sources)):
             nisa.dma_copy(dst=slots[sources[index]], src=args[index])
         _execute(slots, solve, cg)
-        result = []
-        for slot in targets:
-            output = nl.ndarray(shapes[slot], types[slot], buffer=nl.shared_hbm)
-            nisa.dma_copy(dst=output, src=slots[slot])
-            result.append(output)
+        for position, slot in enumerate(targets):
+            if position not in after_assembly:
+                nisa.dma_copy(dst=result[position], src=slots[slot])
         return tuple(result)
 
     return _conv.Kernel(BINDING.segment, BINDING.reads, BINDING.writes, group, cx.instructions, cx.peak, kernel,
@@ -207,20 +218,33 @@ def _build(model, group, reserve=0):
                         tuple(inputs), tuple(outputs))
 
 
+def _early(solver):
+    """Assembly outputs that the solve neither reads nor writes: efc_pos, efc_margin, efc_solref and the like."""
+    return tuple(name for name in ASSEMBLY.writes
+                 if name not in solver.BINDING.reads and name not in solver.BINDING.writes and name not in SOLVE.writes)
+
+
 def _fitted(model, group):
-    """Build; when only the slot placement overflows, rebuild with smaller product blocks.
+    """Build; when the working set does not fit, store the outputs the solve does not touch right after the
+    assembly; when only the slot placement overflows, rebuild with smaller product blocks.
 
     Product blocks are sized to the free live bytes, so a solve near capacity fills SBUF up to the live
     bound, and packing those slots can need a few more bytes than the live peak. Each retry keeps twice the
     last overflow out of the block room; the arithmetic is the same, only split into more blocks.
     """
-    reserve = 0
-    for _ in range(3):
+    reserve, early, packing = 0, False, 0
+    while True:
         try:
-            return _build(model, group, reserve)
+            return _build(model, group, reserve, early)
         except _conv.PackingError as error:
+            if packing == 3:
+                raise
+            packing += 1
             reserve += 2 * error.excess
-    return _build(model, group, reserve)
+        except _conv.CapacityError:
+            if early:
+                raise
+            early = True
 
 
 def build(m, G=1):
