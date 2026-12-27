@@ -62,8 +62,14 @@ def _case(count, mode):
                 friction=friction, normal_limit=limit)
 
 
+def _float64(data):
+    return {name: value.astype(np.float64) if isinstance(value, np.ndarray) and value.dtype == np.float32 else value
+            for name, value in data.items()}
+
+
 def _reference(data):
     expected = mpm_cloth_exchange(**data)._asdict()
+    expected['float64'] = mpm_cloth_exchange(**_float64(data))._asdict()
     expected['particle_valid'] = data['valid'] & (data['mass'] > 0)
     active = np.any(expected['sample_normal'] != 0, axis=-1)
     index, inside, weights, _ = mpm_quadratic_transfer._stencil(
@@ -146,11 +152,29 @@ def frames(level, request, tmp_path_factory):
     return history
 
 
-def _check(name, actual, expected):
+def _check(name, actual, expected, exact=None):
+    """``actual`` against the float32 reference ``expected`` at 16 eps, or as close to ``exact`` as ``expected`` is.
+
+    ``exact`` is the same reference evaluated in float64. The bound is 16 eps (1 + |expected|) plus the distance
+    of the float32 reference from ``exact``, and the error is measured from ``exact``: the kernel is no farther from
+    the float64 value than the float32 reference, within 16 eps. Where float32 evaluation is well conditioned that
+    distance is under an ulp and the check is the 16-eps comparison with the float32 reference. At a light grid
+    node it is not: the exchange divides an impulse by a grid mass of about 1e-5 (stencil-edge weights, whose
+    relative rounding is large) and subtracts it from a velocity of the same size, and in the second frame of the
+    129-environment feedback case the float32 reference itself lands 12.9 bounds from the float64 value
+    (grid_velocity, environment 29, node 14). There, at environment 8 node 62, the trn2 kernel is 1.22 bounds from
+    the float32 reference but 0.5 bounds from the float64 value, where the float32 reference is 1.74 bounds away
+    (measured on trn2, 2026-12-27; worst case of the module on trn2 and in the simulator 0.93 of this bound).
+    """
     assert np.isfinite(actual).all()
     reference = expected.astype(np.float64)
-    error = np.abs(actual.astype(np.float64) - reference)
-    ratio = error / (16 * np.finfo(np.float32).eps * (1 + np.abs(reference)))
+    bound = 16 * np.finfo(np.float32).eps * (1 + np.abs(reference))
+    if exact is None:
+        error = np.abs(actual.astype(np.float64) - reference)
+    else:
+        error = np.abs(actual.astype(np.float64) - exact)
+        bound = bound + np.abs(reference - exact)
+    ratio = error / bound
     peak = ratio.max(initial=0)
     assert peak <= 1, (name, peak, np.unravel_index(ratio.argmax(), ratio.shape))
 
@@ -163,7 +187,7 @@ def _check(name, actual, expected):
 def test_exchange(frames, fields):
     for data, actual, expected in frames:
         for name in fields:
-            _check(name, actual[name], expected[name])
+            _check(name, actual[name], expected[name], expected['float64'][name])
         if len(data['mass']) == 1 and 'sample_impulse' in fields:
             _check('closed form', actual['sample_impulse'][0, 0], np.array([.3, .4, -1], np.float32))
     if len(frames) == 2:
@@ -184,7 +208,7 @@ def test_balance_and_independent_trajectory(frames):
     for name in ('grid_velocity', 'particle_velocity', 'cloth_velocity', 'node_impulse', 'reaction',
                  'grid_impulse', 'grid_mass', 'grid_momentum', 'sample_impulse', 'sample_velocity',
                  'sample_position', 'sample_normal'):
-        _check(name, actual[name], reference[name])
+        _check(name, actual[name], reference[name], reference['float64'][name])
     for name in ('particle_valid', 'sample_valid'):
         np.testing.assert_array_equal(actual[name], reference[name])
 

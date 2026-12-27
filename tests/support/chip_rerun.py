@@ -16,7 +16,7 @@ class or through the module), one of its ``parametrize`` values carries it, or o
 marked ``simulator``. The unit's fixtures
 come along. :func:`trainium_module` runs the whole module, its module-scoped fixtures included, inside
 ``executor.using('trn')`` with ``nki.simulate`` refused: no kernel of the module can run in the simulator, and the
-module must send at least one launch to the core. :func:`on_trainium` runs around every test and skips an instance
+module must send at least one launch to the core once one of its simulator-level instances ran in the process. :func:`on_trainium` runs around every test and skips an instance
 that is not at the simulator level: the ``compiled`` parameter of such a fixture, and, for a test marked both
 ``simulator`` and ``compiled`` that picks its level with a parameter, the instances whose parameter names the
 compiled level (``OTHER_LEVELS``) or the NumPy reference; those run without a device in the unit's own file. The
@@ -91,12 +91,26 @@ def _other_level(item):
                for name, value in params.items())
 
 
+class _ChipModule:
+    """The ``executor.using('trn')`` scope of a module and the number of its simulator-level cases that ran."""
+
+    def __init__(self, scope):
+        self.scope = scope
+        self.cases = 0
+
+    @property
+    def launches(self):
+        return self.scope.launches
+
+
 @pytest.fixture(scope='module', autouse=True)
 def trainium_module():
     """Send every standalone launch of the module, its module-scoped fixtures included, to the Trainium core.
 
     ``nki.simulate`` is refused for the whole module, so no kernel can run in the simulator and pass as a chip
-    result, and the module must send at least one launch to the core."""
+    result, and the module must send at least one launch to the core once one of its simulator-level cases ran
+    in this process. A process given only the module's skipped instances (the chip suite runs in shards, and a
+    shard may hold only compiled-level cases) has nothing that should have launched."""
     from unittest.mock import patch
 
     import nki
@@ -107,8 +121,10 @@ def trainium_module():
         raise AssertionError('a kernel was sent to the NKI simulator inside a chip test')
 
     with executor.using('trn') as scope, patch.object(nki, 'simulate', refuse):
-        yield scope
-    assert scope.launches, 'no kernel launch of this module reached the Trainium core'
+        module = _ChipModule(scope)
+        yield module
+    if module.cases:
+        assert scope.launches, 'no kernel launch of this module reached the Trainium core'
 
 
 @pytest.fixture(autouse=True)
@@ -116,6 +132,7 @@ def on_trainium(request, trainium_module):
     """Skip an instance that is not at the simulator level; count the launches of the test."""
     if request.node.get_closest_marker('simulator') is None or _other_level(request.node):
         pytest.skip('not a simulator-level instance; it runs without a device in the unit test file')
+    trainium_module.cases += 1
     before = trainium_module.launches
     yield
     request.node.user_properties.append(('trainium_launches', trainium_module.launches - before))

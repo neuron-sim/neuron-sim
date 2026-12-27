@@ -49,7 +49,8 @@ def simulator_only(launch=True):
     """Test-only execution witness; fail even when a fallback agrees numerically.
 
     The reference is never allowed to run. ``launch=False`` is for calls with no kernel work (every sampled
-    output has zero elements): there the simulator must not launch either. Inside ``executor.using('trn')``
+    output has zero elements): there the simulator must not launch either. ``launch=None`` only bars the reference
+    (a chip helper that counts the device launches itself). Inside ``executor.using('trn')``
     (a simulator test run again on the chip, ``tests/support/chip_rerun.py``) the witness is the device launch
     of ``neuron_sim.runtime.executor`` instead of the simulator.
     """
@@ -88,7 +89,7 @@ def simulator_only(launch=True):
         sys.setprofile(old)
     if launch:
         assert called, f"{where} did not execute"
-    else:
+    elif launch is not None:
         assert not called, f"{where} launched for a call with no work"
 
 
