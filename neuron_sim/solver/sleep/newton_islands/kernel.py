@@ -96,9 +96,29 @@ def _closure(cx, arena, incident):
     return connected
 
 
+def _owners(cx, arena, incident):
+    """The lowest tree each constraint row is incident to, -1 for a row incident to none.
+
+    Every tree a row touches lies in one component (the closure joins them), so the rows of a component are the
+    rows whose lowest tree is one of its members: one rows x 1 tile stands in for the ntree incidence tiles."""
+    owner = arena.temp(*incident[0].tile.shape)
+    cx.issue('fill', owner.tile, owner.tile, -1.)
+    for tree in reversed(range(len(incident))):
+        mark = len(arena.temps)
+        index = incident[tree].op('fill', float(tree))
+        cx.issue('copy_if', owner.tile, index.tile, incident[tree].tile)
+        arena.trim(mark)
+    return owner
+
+
 def _components(cx, model, arena, start):
+    mark = len(arena.temps)
     incident = _incidence(cx, model, arena)
     connected = _closure(cx, arena, incident)
+    owner = _owners(cx, arena, incident)
+    # The incidence tiles and the copies of efc_active and contact_geom they were built from are not read
+    # again: release them before the island solves, whose line search sets the SBUF peak.
+    arena.trim(mark, (*connected, owner))
     output = cx.fields
     cx.issue('copy', output['qacc'], output['qacc_smooth'])
     cx.issue('fill', output['solver_niter'], output['solver_niter'], 0)
@@ -111,11 +131,11 @@ def _components(cx, model, arena, start):
             enabled = enabled * component.part(0, root).total().op('le', 0.)
         members = component * enabled
         dofs = arena.own(_conv.gather_static(cx, members.tile, model.dof_treeid))
-        rows = arena.temp(*incident[0].tile.shape)
+        rows = arena.temp(*owner.tile.shape)
         cx.issue('fill', rows.tile, rows.tile, 0.)
-        for tree, edges in enumerate(incident):
+        for tree in range(model.ntree):
             scratch = len(arena.temps)
-            hit = members.part(tree, 1) * edges
+            hit = members.part(tree, 1) * abs(owner + -float(tree)).op('le', 0.)
             cx.issue('copy_if', rows.tile, hit.tile, hit.tile)
             arena.trim(scratch)
         fields = dict(output, factor_mass=output['M'], efc_active=rows.tile,
