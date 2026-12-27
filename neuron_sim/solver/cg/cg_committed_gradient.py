@@ -24,7 +24,7 @@ OPERATOR = Operator(
     static=(),
     host=(),
     device_entry=None,
-    status="simulator",
+    status="chip",
     internal=True,
 )
 

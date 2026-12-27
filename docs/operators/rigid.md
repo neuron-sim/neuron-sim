@@ -90,7 +90,7 @@ Building blocks are found and called by name like any operator; `ns.ops.list(int
 | `spatial_tendon_body_force` | External body wrenches from explicit spatial tendon paths. | verified on Trainium |
 | `spool_path_records` | Path records of one spool run: wrap objects, world points and record count. | verified on Trainium |
 | `tendon_chain` | Tendon length and moment over a site-bounded chain of independently moving cylinders. | verified on Trainium |
-| `tendon_empty_interval` | Write half-open tendon intervals where an empty interval claims no point. | verified in the NKI simulator |
+| `tendon_empty_interval` | Write half-open tendon intervals where an empty interval claims no point. | verified on Trainium |
 | `tendon_multi_path` | World-space path of a site-to-site chain of cylinders. | reference only |
 | `tendon_path_batch_write` | Pack each environment's current tendon segments into its own path table. | verified on Trainium |
 | `tendon_path_from_pose` | Generate and pack the spatial tendon path records of the current pose. | verified on Trainium |
@@ -100,8 +100,8 @@ Building blocks are found and called by name like any operator; `ns.ops.list(int
 | `tendon_path_slice` | One tendon's ordered object ids and world positions from the packed path tables. | verified on Trainium |
 | `tendon_path_store` | Store current tendon paths into caller-owned point-major tables. | verified on Trainium |
 | `tendon_pulley_path` | Local tendon path for a compiled spatial tendon without geometry wraps. | reference only |
-| `tendon_shifted_path` | Reconstruct the second tendon's current path from two segmented path updates. | verified in the NKI simulator |
-| `tendon_shortened_path` | Gather each active tendon path prefix and compute the tendon wrench in one SBUF context. | verified in the NKI simulator |
+| `tendon_shifted_path` | Reconstruct the second tendon's current path from two segmented path updates. | verified on Trainium |
+| `tendon_shortened_path` | Gather each active tendon path prefix and compute the tendon wrench in one SBUF context. | verified on Trainium |
 | `tendon_single_wrap_path` | Produce the current path for site-sphere-site and site-cylinder-site tendons. | reference only |
 | `tendon_single_wrap_records` | Ordered path records for isolated site-guide-site tendons in the current frame. | verified on Trainium |
 | `tendon_site_path` | Produce local path records for straight site-only spatial tendons. | reference only |

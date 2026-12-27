@@ -34,7 +34,7 @@ The operators whose units live under `neuron_sim/contact/` (`neuron_sim/contact/
 | `mesh` | Geom-local convex hull, padded hull and height-field tables built once per model precision. | verified on Trainium | in the step |
 | `mixed_contact_groups` | Import one uncapped and one capped condim group from a single contact stream into the slot banks. | verified on Trainium | by name: `kernel = ns.ops.build("mixed_contact_groups", ...)`, then `ns.ops.launch(kernel, device=..., **ports)`. imports packed MuJoCo contact groups into slot banks; Sim never builds packed MuJoCo contacts |
 | `narrowphase_box_box` | Oriented box contact patches and supporting-edge witnesses, compacted into the contact buffer. | verified on Trainium | in the step |
-| `narrowphase_capsule_capsule` | Two segment-witness capsule-capsule candidates per pair, compacted into the contact buffer. | verified in the NKI simulator | in the step |
+| `narrowphase_capsule_capsule` | Two segment-witness capsule-capsule candidates per pair, compacted into the contact buffer. | verified on Trainium | in the step |
 | `narrowphase_capsule_convex` | Signed two-slot capsule contacts with boxes and convex meshes, compacted into the contact buffer. | verified on Trainium | in the step |
 | `narrowphase_capsule_cylinder` | Capsule-cylinder contact candidates through the shared candidate emitter, compacted into contacts when run alone. | verified on Trainium | in the step |
 | `narrowphase_capsule_ellipsoid` | Capsule-ellipsoid contact candidates, one slot per pair, through the shared candidate emitter. | verified on Trainium | in the step |
@@ -84,7 +84,7 @@ Building blocks are found and called by name like any operator; `ns.ops.list(int
 | `capsule_cylinder_kept_indices` | Compact source indices of distinct legacy capsule-cylinder contacts. | reference only |
 | `capsule_cylinder_legacy_pair` | Pair-local capsule-cylinder MPR contacts with four optional perturbation queries. | verified on Trainium |
 | `capsule_cylinder_perturb_pose` | Four perturbed capsule and cylinder query poses for legacy multiCCD. | verified on Trainium |
-| `capsule_cylinder_query_positions` | Pass four ordered legacy query hits and positions to contact selection. | verified in the NKI simulator |
+| `capsule_cylinder_query_positions` | Pass four ordered legacy query hits and positions to contact selection. | verified on Trainium |
 | `capsule_cylinder_slot_write` | Write one capsule-cylinder query into five candidate slots. | reference only |
 | `capsule_ellipsoid_contacts` | Contact validity, distance, midpoint and frame of capsule-ellipsoid pairs, in MuJoCo collision dispatch order. | verified on Trainium |
 | `capsule_ellipsoid_frame` | Distance, midpoint and contact frame of one capsule and ellipsoid pair, shallow or deep. | verified on Trainium |
@@ -92,7 +92,7 @@ Building blocks are found and called by name like any operator; `ns.ops.list(int
 | `capsule_ellipsoid_record_slot` | Replace one capsule-ellipsoid candidate slot with a precomputed record. | reference only |
 | `capsule_ellipsoid_record_store` | Write one capsule-ellipsoid contact record into its resident candidate slot. | verified on Trainium |
 | `capsule_ellipsoid_shallow` | Shallow capsule-ellipsoid contact record when the capsule axis stays outside. | verified on Trainium |
-| `capsule_ellipsoid_shallow_candidates` | Shallow capsule-ellipsoid branch written into one resident candidate slot. | verified in the NKI simulator |
+| `capsule_ellipsoid_shallow_candidates` | Shallow capsule-ellipsoid branch written into one resident candidate slot. | verified on Trainium |
 | `contact_body_wrench` | Accumulate contact forces into the external wrench of each body about its root centre of mass. | verified on Trainium |
 | `contact_compact` | Select the active narrowphase candidates and write them into the fixed contact slots. | verified on Trainium |
 | `contact_dim_to_dense` | Gather each retained record's slot dimension into a dense row with its retained count. | verified on Trainium |
@@ -126,9 +126,9 @@ Building blocks are found and called by name like any operator; `ns.ops.list(int
 | `convex_triangle_witness` | Nearest subface of three supplied support pairs and its witness points on both bodies. | verified on Trainium |
 | `cylinder_cap_four` | Four contact slots of a cylinder cap contour by exact deduplication and a strict hull walk. | verified on Trainium |
 | `cylinder_cylinder_contacts` | Up to five contacts of a cylinder pair from portal refinement with small trial rotations. | verified on Trainium |
-| `cylinder_fifth_slot` | Write five ordered cylinder candidate records into their resident slots in place. | verified in the NKI simulator |
-| `cylinder_model_interval` | Candidate slot intervals of every cylinder pair in a model, keyed by pair index. | verified in the NKI simulator |
-| `cylinder_overflow` | Compact recorded cylinder candidates into resident contacts and count overflow drops. | verified in the NKI simulator |
+| `cylinder_fifth_slot` | Write five ordered cylinder candidate records into their resident slots in place. | verified on Trainium |
+| `cylinder_model_interval` | Candidate slot intervals of every cylinder pair in a model, keyed by pair index. | verified on Trainium |
+| `cylinder_overflow` | Compact recorded cylinder candidates into resident contacts and count overflow drops. | verified on Trainium |
 | `ellipsoid_cap_gap` | Signed normal gap between an ellipsoid and the interior of a cylinder end cap. | reference only |
 | `ellipsoid_cylinder_candidate_write` | Write one ellipsoid-cylinder contact record into a single resident candidate slot. | verified on Trainium |
 | `ellipsoid_cylinder_cap_gap` | Signed gap between an ellipsoid and one specified cylinder cap plane. | verified on Trainium |
@@ -143,21 +143,21 @@ Building blocks are found and called by name like any operator; `ns.ops.list(int
 | `ellipsoid_pair_contact_frame` | Right-handed contact frames completed from ellipsoid pair normals. | verified on Trainium |
 | `ellipsoid_pair_frame` | Complete an already oriented ellipsoid contact frame from its normal. | reference only |
 | `ellipsoid_pair_witness_fields` | Zero-margin signed distance and position for a selected ellipsoid witness pair. | reference only |
-| `ellipsoid_witness_geometry` | Signed distance and midpoint tiles of selected zero-margin ellipsoid witnesses. | verified in the NKI simulator |
+| `ellipsoid_witness_geometry` | Signed distance and midpoint tiles of selected zero-margin ellipsoid witnesses. | verified on Trainium |
 | `fixed_slot_body_contact_force` | Decode fixed-slot contact forces from the solver rows and accumulate them into body wrenches. | verified on Trainium |
-| `fixed_slot_contact_dim` | Read the validity and condim of queried uncapped contact slots from per-pair dimensions. | verified in the NKI simulator |
+| `fixed_slot_contact_dim` | Read the validity and condim of queried uncapped contact slots from per-pair dimensions. | verified on Trainium |
 | `fixed_slot_force_span` | Recover each fixed contact slot's constraint force row span without compacting the slots. | reference only |
 | `fixed_slot_frame` | Gather the stored contact frame of each queried fixed slot inside the caller's kernel context. | verified on Trainium |
 | `fixed_slot_friction` | Read the owner candidate, validity and friction of queried fixed contact slots in the caller's context. | verified on Trainium |
 | `fixed_slot_margin` | Read the inclusion margin of queried uncapped fixed contact slots in the caller's context. | verified on Trainium |
 | `fixed_slot_solimp` | Read five-component contact solimp records from caller-supplied fixed slots. | verified on Trainium |
 | `fixed_slot_solref` | Read two-component contact solref values by fixed contact slot from the static parameters. | verified on Trainium |
-| `gather_contact_friction` | Gather fixed-slot contact friction into this frame's compact C record order with a count. | verified in the NKI simulator |
+| `gather_contact_friction` | Gather fixed-slot contact friction into this frame's compact C record order with a count. | verified on Trainium |
 | `gather_contact_geometry` | Read the retained fixed-slot contact geometry of each environment in C record order. | reference only |
 | `gather_contact_rowadr` | Gather each original contact record's constraint row start from its fixed slot. | verified on Trainium |
-| `gather_contact_solver_params` | Gather fixed-slot contact solref and solimp into this frame's compact C record order with a count. | verified in the NKI simulator |
+| `gather_contact_solver_params` | Gather fixed-slot contact solref and solimp into this frame's compact C record order with a count. | verified on Trainium |
 | `hfield_box_interval` | Uncompressed height-field candidate interval of one box pair from batched world poses. | reference only |
-| `hfield_box_pair_candidates` | Build one uncompressed box and terrain candidate interval from resident world poses. | verified in the NKI simulator |
+| `hfield_box_pair_candidates` | Build one uncompressed box and terrain candidate interval from resident world poses. | verified on Trainium |
 | `hfield_box_prism` | Zero-margin contact record of one height-field prism against one box. | verified on Trainium |
 | `hfield_candidate_scatter` | Write already computed height-field candidates into reserved prism slots. | verified on Trainium |
 | `hfield_capsule_limit` | Pair-local deepest-then-farthest selection of height-field capsule records in prism order. | verified on Trainium |
@@ -175,7 +175,7 @@ Building blocks are found and called by name like any operator; `ns.ops.list(int
 | `hfield_sphere_mixed_ranges` | Fused height-field and sphere candidate table in pair and prism order. | verified on Trainium |
 | `hfield_sphere_pair` | Fixed-order prism contact records of one height field against one sphere. | verified on Trainium |
 | `hfield_sphere_slot_ranges` | Static candidate slot ranges for sphere and height-field pairs. | host code, no kernel |
-| `hfield_tetra_pair_candidates` | Uncompressed terrain candidate interval of one height-field/tetrahedron pair from world pose tables. | verified in the NKI simulator |
+| `hfield_tetra_pair_candidates` | Uncompressed terrain candidate interval of one height-field/tetrahedron pair from world pose tables. | verified on Trainium |
 | `legacy_capsule_cylinder_perturb_pose` | Perturbed capsule and cylinder poses for the four legacy multiCCD queries. | reference only |
 | `legacy_cylinder_pair` | Non-native MPR contacts of one cylinder pair with four multiCCD trial queries. | verified on Trainium |
 | `legacy_cylinder_side_contacts` | Legacy side contacts of one zero-margin parallel cylinder pair in five trial slots. | verified on Trainium |
@@ -206,21 +206,21 @@ Building blocks are found and called by name like any operator; `ns.ops.list(int
 | `seven_family_dispatch` | Candidate emitter and standalone kernel for each of the seven ellipsoid and cylinder pair families. | verified on Trainium |
 | `single_candidate_lookup` | Find the static in-group position of a contact identity with exactly one candidate. | host code, no kernel |
 | `single_candidate_slot_map` | Map one condim group's packed C contact records to absolute fixed slots and back. | host code, no kernel |
-| `single_candidate_slot_maps` | Map packed contact records to fixed slots and back for one uncapped condim group. | verified in the NKI simulator |
+| `single_candidate_slot_maps` | Map packed contact records to fixed slots and back for one uncapped condim group. | verified on Trainium |
 | `single_pair_candidate_lookup` | Look up the uncapped candidate position of each contact record from its geometry pair and condim. | verified on Trainium |
 | `sphere_cylinder_contacts` | Validity, distance, position and frame of the contact between one sphere and one cylinder. | verified on Trainium |
 | `sphere_ellipsoid_axis_witness` | Sphere and ellipsoid surface witnesses for a sphere center on an ellipsoid principal axis. | reference only |
 | `sphere_ellipsoid_contacts` | One separated-pair contact of a sphere against an ellipsoid from a batched GJK distance query. | verified on Trainium |
 | `sphere_ellipsoid_epa` | Penetration depth and witness points of a sphere whose center lies inside an ellipsoid. | verified on Trainium |
-| `sphere_ellipsoid_first_support` | First support point of a sphere-ellipsoid pair with possible and segment masks, before portal discovery. | verified in the NKI simulator |
+| `sphere_ellipsoid_first_support` | First support point of a sphere-ellipsoid pair with possible and segment masks, before portal discovery. | verified on Trainium |
 | `sphere_ellipsoid_legacy` | Single-slot sphere-ellipsoid MPR contact, independent of the global candidate layout. | verified on Trainium |
-| `sphere_ellipsoid_legacy_depth` | Legacy MPR signed distance from a selected Minkowski witness and the pair margin. | verified in the NKI simulator |
+| `sphere_ellipsoid_legacy_depth` | Legacy MPR signed distance from a selected Minkowski witness and the pair margin. | verified on Trainium |
 | `sphere_ellipsoid_libccd` | One contact of a sphere against an ellipsoid from portal refinement, with a corrected ellipsoid normal. | verified on Trainium |
 | `sphere_ellipsoid_record_store` | Write selected sphere against ellipsoid contact records into uncompacted candidate tiles. | verified on Trainium |
 | `sphere_ellipsoid_route` | Select the shallow, deep or non-native record of a sphere against an ellipsoid. | verified on Trainium |
 | `sphere_ellipsoid_shallow` | Native convex query for a sphere whose center lies outside an ellipsoid. | verified on Trainium |
 | `sphere_ellipsoid_slot_write` | Write per-pair sphere-ellipsoid contact records into their candidate slots for chosen rows. | reference only |
-| `split_incident_face` | Native incident polygon for an already penetrating, zero-margin face/face pair. | verified in the NKI simulator |
+| `split_incident_face` | Native incident polygon for an already penetrating, zero-margin face/face pair. | verified on Trainium |
 | `uncapped_contact_import` | Import the packed C contact records of one uncapped condim group into the fixed slots of a frame. | reference only |
 | `uncapped_contact_slot_indices` | Write one candidate row into its fixed slot of an uncapped condim group, keeping inactive lanes. | verified on Trainium |
 | `uncapped_contact_slots` | Find the fixed contact slot of a candidate position in an uncapped condim group. | host code, no kernel |

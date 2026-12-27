@@ -10,6 +10,7 @@ from neuron_sim.runtime.layout_contact import make_contact_layout
 from neuron_sim.contact.core.contact_compact import kernel as compact
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.contact.convex_ccd.convex import kernel as _convex
+from neuron_sim.primitives.prim_recip import emit_div_rounded
 from neuron_sim.primitives.vector_math import kernel as _math
 from neuron_sim.contact.convex_ccd.narrowphase_capsule_convex.kernel import _Work
 from neuron_sim.contact.narrowphase.narrowphase_plane_ellipsoid.kernel import _frame, _poses, _selectors, _standalone_sbuf
@@ -31,30 +32,38 @@ def prepare_constants(cx, model):
 
 
 def _weights(work, ab, cd, delta):
+    """The segment weights of the closest points, with float32 division as the reference divides.
+
+    A reciprocal times the numerator can sit an ulp off the quotient on the chip (0.5 / 1 reading 0.49999997),
+    which moves crossing segments' closest points apart and replaces the coincident-point fallback normal with
+    the direction of a rounding error.
+    """
     def clamp(value):
         return work.extra('clamp01', work.temp(*value.shape), value)
+
+    def divide(numerator, denominator):
+        return work.own(emit_div_rounded(work.cx, numerator, denominator, exact=True))
 
     aa, bb = work.dot(ab, ab), work.dot(cd, cd)
     point1, point2 = work.op('le', aa, 1e-15), work.op('le', bb, 1e-15)
     one = work.fill(aa, 1.)
-    inv1 = work.recip(work.choose(point1, one, aa))
-    inv2 = work.recip(work.choose(point2, one, bb))
+    denom1 = work.choose(point1, one, aa)
+    denom2 = work.choose(point2, one, bb)
     dot3, dot4, dot5 = work.dot(cd, delta), work.dot(ab, delta), work.dot(ab, cd)
-    start = clamp(work.mul(work.neg(dot4), inv1))
-    end = clamp(work.mul(work.sub(dot5, dot4), inv1))
+    start = clamp(divide(work.neg(dot4), denom1))
+    end = clamp(divide(work.sub(dot5, dot4), denom1))
     cross = work.cross3(ab, cd)
     det = work.dot(cross, cross)
     skew = work.gt(det, work.mul(work.op('scale', aa, 1e-8), bb))
     parallel = work.op('lt', work.add(skew, work.add(point1, point2)), 1.)
-    inverse = work.recip(work.choose(skew, det, 1.))
-    closest = clamp(work.mul(work.dot(cross, work.cross3(cd, delta)), inverse))
+    closest = clamp(divide(work.dot(cross, work.cross3(cd, delta)), work.choose(skew, det, 1.)))
     zero = work.fill(one, 0.)
     result = []
     for first in (work.choose(skew, closest, zero), one):
-        second = work.mul(work.add(work.mul(dot5, first), dot3), inv2)
+        second = divide(work.add(work.mul(dot5, first), dot3), denom2)
         first = work.choose(work.op('lt', second, 0.), start, work.choose(work.gt(second, one), end, first))
         first = work.choose(point1, zero, work.choose(point2, start, first))
-        second = work.choose(point2, zero, clamp(work.choose(point1, work.mul(dot3, inv2), second)))
+        second = work.choose(point2, zero, clamp(work.choose(point1, divide(dot3, denom2), second)))
         result.append((first, second))
     return result, parallel
 

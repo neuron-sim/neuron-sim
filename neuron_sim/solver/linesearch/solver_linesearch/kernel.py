@@ -5,6 +5,9 @@
 # Changes: batch axis and fixed masked iterations; batched PrimalEval and PrimalSearch.
 """Resident primal line search with one masked probe per budget slot."""
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+
 import nki
 import nki.isa as nisa
 import nki.language as nl
@@ -154,6 +157,20 @@ def _guard_curvature(curve):
     return curve.op('le', 0.).where(curve.op('fill', 1e-15), curve)
 
 
+_PLAIN_IN_ONE_PIECE = ContextVar('plain_rows_in_one_piece', default=True)
+
+
+@contextmanager
+def _plain_rows_in_blocks():
+    """Emit the line searches of the block in 24-row pieces for the rows without friction loss, as before they
+    ran in one piece: the same values, fewer full-length temporaries at every probe, more ops."""
+    token = _PLAIN_IN_ONE_PIECE.set(False)
+    try:
+        yield
+    finally:
+        _PLAIN_IN_ONE_PIECE.reset(token)
+
+
 def _prepare(arena, model, fields, jv, mv):
     layout = make_constraint_layout(model)
     search, jar, mass = (fields[key] for key in ('search', 'Jaref', 'efc_D'))
@@ -188,7 +205,7 @@ def _prepare(arena, model, fields, jv, mv):
                 arena.trim(mark, loss_data)
             families.append((start, count, entries, loss_data))
         plain = [family for family in families if not family[3]]
-        if plain:
+        if plain and _PLAIN_IN_ONE_PIECE.get():
             # The rows without friction loss in one piece: their element-wise terms are the same whatever the
             # rows are cut into, and the step-free ones are made once here instead of at every probe. Each
             # 24-row block is still summed alone and added in order, so every cost keeps its rounding.

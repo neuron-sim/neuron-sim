@@ -28,7 +28,7 @@ The operators whose units live under `neuron_sim/sensors/` (`neuron_sim/sensors/
 | `imu_specific_force` | Compute point acceleration, specific force, gyro rate and angular acceleration at mounted IMUs. | verified on Trainium | `sim.query("imu_specific_force", body_ids=..., mount_pos=..., mount_quat=...)` |
 | `instance_pixel_view` | Measure pixel counts, boxes, centroids and depth statistics per queried instance and camera. | verified on Trainium | `sim.query("instance_pixel_view")` |
 | `joint_load_envelope` | Track per-episode load utilization, excess, overload duration and peaks for each DOF and joint. | verified on Trainium | `sim.query("joint_load_envelope", positive=..., negative=...)` |
-| `joint_state_delta` | Difference two joint position frames into generalized deltas, velocities and replayed positions. | verified in the NKI simulator | `sim.query("joint_state_delta", qpos0=..., dt=...)` |
+| `joint_state_delta` | Difference two joint position frames into generalized deltas, velocities and replayed positions. | verified on Trainium | `sim.query("joint_state_delta", qpos0=..., dt=...)` |
 | `joint_trajectory_view` | Interpolate joint positions and velocities between two timed states with Hermite cubics. | verified on Trainium | `sim.query("joint_trajectory_view", qpos0=..., qvel0=..., t0=..., time=...)` |
 | `joint_work_ledger` | Accumulate per-joint actuator, passive and applied power into signed episode work. | verified on Trainium | `sim.query("joint_work_ledger")` |
 | `marker_camera_view` | Project body-local markers through selected pinhole cameras and flag occlusion by a depth buffer. | verified on Trainium | `sim.query("marker_camera_view", bodyid=..., camid=..., local_points=...)` |
@@ -104,27 +104,27 @@ Building blocks are found and called by name like any operator; `ns.ops.list(int
 
 | Operator | Summary | Status |
 |---|---|---|
-| `contact_dual_reduction` | Fuse the nearest-contact and largest-force readouts over one resident contact frame. | verified in the NKI simulator |
-| `contact_maxforce_refresh` | Refresh resident maxforce sensor records from the current contact slots. | verified in the NKI simulator |
-| `contact_nearest_readout` | Write complete nearest-contact sensor records in contact order. | verified in the NKI simulator |
-| `contact_net_force_write` | Write force-only net contact readings into resident sensor data. | verified in the NKI simulator |
+| `contact_dual_reduction` | Fuse the nearest-contact and largest-force readouts over one resident contact frame. | verified on Trainium |
+| `contact_maxforce_refresh` | Refresh resident maxforce sensor records from the current contact slots. | verified on Trainium |
+| `contact_nearest_readout` | Write complete nearest-contact sensor records in contact order. | verified on Trainium |
+| `contact_net_force_write` | Write force-only net contact readings into resident sensor data. | verified on Trainium |
 | `contact_netforce_oriented` | Sum the directed contact forces of matched contacts per sensor in the world frame. | verified on Trainium |
-| `contact_netforce_step` | Write force-only net contact sensors from one decode of the current solve's fixed-slot rows. | verified in the NKI simulator |
+| `contact_netforce_step` | Write force-only net contact sensors from one decode of the current solve's fixed-slot rows. | verified on Trainium |
 | `contact_sensor_flip` | Mark the selected contacts whose geometry pair is in reverse order for each sensor. | verified on Trainium |
 | `contact_sensor_geometry` | Write the distance, position and normal of one selected contact into the sensor data. | verified on Trainium |
-| `contact_sensor_max_record` | Write the full record of the largest-force matched contact for each sensor. | verified in the NKI simulator |
+| `contact_sensor_max_record` | Write the full record of the largest-force matched contact for each sensor. | verified on Trainium |
 | `contact_sensor_netforce` | Sum the directed world-frame contact forces of the selected contacts for each sensor. | verified on Trainium |
 | `contact_sensor_none_refresh` | Refresh one unreduced contact sensor from the matched records of the current frame. | reference only |
 | `contact_sensor_oriented_net` | Emit the oriented net contact force per sensor on resident contact tiles. | verified on Trainium |
 | `contact_sensor_record_slots` | Map ordered, matching contact records to the slots of one contact sensor. | verified on Trainium |
 | `contact_sensor_reduction_sources` | Single-slot mindist and maxforce contact sensor readings with force and geometry fields. | reference only |
-| `contact_sensor_sparse_force` | Write force-only unreduced contact sensor records from raw solver rows after source selection. | verified in the NKI simulator |
+| `contact_sensor_sparse_force` | Write force-only unreduced contact sensor records from raw solver rows after source selection. | verified on Trainium |
 | `contact_unreduced_geometry` | Write the dist, pos and normal channels of one unreduced contact sensor per output slot. | reference only |
-| `opposite_contact_readings` | Write two force, normal and tangent contact sensor records for one resident contact. | verified in the NKI simulator |
+| `opposite_contact_readings` | Write two force, normal and tangent contact sensor records for one resident contact. | verified on Trainium |
 | `selected_contact_force_reading` | Write the force, normal and first tangent of one selected contact into sensordata. | verified on Trainium |
 | `sensor_contact_gather` | Gather the fields of already selected contact records per environment and sensor. | verified on Trainium |
 | `sensor_contact_maxforce` | Select the matching contact slot with the largest force for each contact sensor. | verified on Trainium |
 | `sensor_contact_mindist` | Select the matching contact slot with the smallest distance for each contact sensor. | verified on Trainium |
 | `sensor_net_from_rows` | Read one force-only net contact sensor from resident fixed-slot and solver-row tiles. | verified on Trainium |
-| `sensor_unreduced_rewrite` | Refresh the resident interval of one unreduced contact sensor from this frame on the device. | verified in the NKI simulator |
-| `unreduced_contact_geom` | Write the matched unreduced contact geometry records into resident sensor data on the device. | verified in the NKI simulator |
+| `sensor_unreduced_rewrite` | Refresh the resident interval of one unreduced contact sensor from this frame on the device. | verified on Trainium |
+| `unreduced_contact_geom` | Write the matched unreduced contact geometry records into resident sensor data on the device. | verified on Trainium |

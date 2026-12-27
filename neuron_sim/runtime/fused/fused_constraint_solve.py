@@ -248,7 +248,7 @@ def _fitted(model, group):
 
 
 def build(m, G=1):
-    return m.cache((__name__, G), lambda: _fitted(m, G))
+    return m.cache((__name__, G), lambda: solve_newton._fit_line_search(lambda: _fitted(m, G)))
 
 
 def sbuf_bytes(m, G=1):
