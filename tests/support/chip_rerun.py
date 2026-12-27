@@ -24,7 +24,8 @@ its fixtures included, inside ``runtime.executor.using('trn')``:
 
 - ``executor.launch`` (the body of ``Kernel.simulate_batch``) enters ``nki.simulate(kernel.function)``, so a test
   that counts its launches through ``nki.simulate`` counts device launches, and the kernel runs on the core through
-  ``executor._launch_on_device``, the operator's own compiled program;
+  ``executor._launch_on_device``, the operator's own compiled program (a kernel whose return form or in-place output
+  that path cannot reproduce takes the bare-function path below, see :func:`_device_path`);
 - ``nki.simulate(function)(*args)`` on a bare kernel function, as some tests and a few kernels call it, compiles the
   function for trn2 with those inputs and runs it on the core, returning what the simulator would;
 - the NKI simulator itself is refused for the whole module, so no result of the module can come from it;
@@ -37,11 +38,12 @@ its fixtures included, inside ``runtime.executor.using('trn')``:
   code launched it.
 
 What passes. A chip test passes when the unit's checks pass and a launch reached the core in its body, in a fixture
-it uses (``tests/chip/conftest.py`` records the launches of each fixture setup), or a ``launch=False`` witness of
-its body checked that a call with no work launched nothing. A case that launches nothing is skipped with that
+it uses (``tests/chip/conftest.py`` records the launches of each fixture setup), through a launcher function a
+fixture hands it that has launched (one that caches a batched launch), or a ``launch=False`` witness of its body
+checked that a call with no work launched nothing. A case that launches nothing is skipped with that
 reason. ``tests/chip/conftest.py`` calls :func:`select` at collection, in a ``--chip`` run only, which skips before
-any fixture is set up, each with its reason: a compiled-level case (a parameter marked ``compiled``, or one of
-``COMPILED_VALUES``), a case of the unit's own chip level, a NumPy reference case and a case with no simulator
+any fixture is set up, each with its reason: a compiled-level case (a parameter marked ``compiled``, a value or
+case-id part in ``COMPILED_VALUES``, or ``compiled=True``), a case of the unit's own chip level, a NumPy reference case and a case with no simulator
 marker (both run in the CPU tests), and the excluded case ids.
 
 A test written for the chip in the same file (one that adds a check of its own) runs in the same module and puts
