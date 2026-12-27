@@ -70,7 +70,7 @@ _HOST_CODE = 'host code, no kernel'
 _KERNEL_ONLY = 'kernel not verified, no reference'
 _STRINGS = ('name', 'summary', 'status', 'pattern', 'topic', 'family', 'module', 'shape')
 _OPTIONAL_STRINGS = ('device_entry', 'reference_entry', 'prepare', 'stage')
-_BOOLEANS = ('internal', 'wired')
+_BOOLEANS = ('internal', 'standalone', 'wired')
 
 
 def _is_names(value):
@@ -155,6 +155,11 @@ class Operator:
         Declare it only when a role file defines no public name, so that its tuple is ``()``
         although the file exists: ``static=(), roles=("static",)``. When declared it names every
         role of the unit, so it must include each role whose tuple is non-empty.
+    standalone
+        True for a utility that is called by name (``ns.ops.run``, ``ns.ops.locate``) or by importing its
+        module, and that no Sim path reaches by design: a host table, a reader, a leaf of a resident program
+        no step builds, or a layer the caller puts on top of an entry class. ``tools/build_manifest.py``
+        refuses it on a unit the Sim reaches, and the catalogue says it in the operator's row.
 
     Filled in by the manifest builder
     ---------------------------------
@@ -197,6 +202,7 @@ class Operator:
     outputs: tuple = ()
     stage: str | None = None
     roles: tuple = ()
+    standalone: bool = False
     topic: str = ''
     family: str = ''
     module: str = ''

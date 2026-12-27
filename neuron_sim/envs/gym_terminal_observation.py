@@ -18,6 +18,7 @@ OPERATOR = Operator(
     device_entry=None,
     status="chip",
     internal=False,
+    standalone=True,
 )
 
 

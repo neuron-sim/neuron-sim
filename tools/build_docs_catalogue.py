@@ -119,6 +119,11 @@ TERMS_COLUMN = 'Terms'
 TERM_WHEN = {'before': 'before the step', 'after': 'after the step', 'reset': 'after a reset'}
 NO_ROW = 'no table row'
 WIRED = 'used by the engine or a public function'
+# The words that open the reach text of an operator declared ``standalone=True``.
+STANDALONE = 'standalone utility, no Sim path runs it'
+# The words that open the reach text of a public operator of a topic without a table that the Sim does not reach
+# and that is not declared standalone.
+NOT_REACHED = 'not reachable from a Sim yet'
 # The Options field of a step row that selects another advance, and the field that takes that advance's inputs.
 ADVANCE = 'advance'
 ADVANCE_INPUTS = 'advance_inputs'
@@ -792,6 +797,7 @@ class Operator:
         self.status = row.get('status', vocabulary.status_default)
         self.internal = bool(row.get('internal', vocabulary.internal_default))
         self.wired = bool(row.get('wired', False))
+        self.standalone = bool(row.get('standalone', False))
         self.roles = tuple(role for role in ('kernel', 'reference', 'static', 'host') if row.get(role))
         self.module = row.get('module', '')
         self.shape = row.get('shape', '')
@@ -1606,6 +1612,16 @@ def reach_text(operator, tables, vocabulary):
     unit has a kernel; a host unit of a topic without a table its by-name call; a term
     that an ``Options`` field appends (``TERM_SWITCH``) that field, and a step row's ``reason`` follows its text.
     """
+    text = reach_body(operator, tables, vocabulary)
+    if operator.standalone:
+        return f'{STANDALONE}; {text}'
+    if not operator.wired and operator.topic not in tables:
+        return f'{NOT_REACHED}; {text}'
+    return text
+
+
+def reach_body(operator, tables, vocabulary):
+    """The reach text of :func:`reach_text` without the words of a standalone or unreached operator."""
     table = tables.get(operator.topic)
     if table is None:
         if operator.wired and not (operator.invocation == 'host' and operator.host):
@@ -1802,7 +1818,14 @@ def operator_pages(operators, tables, vocabulary, blocks):
     for mode in vocabulary.modes:
         lines.append(f'- `{mode}`: {cell(vocabulary.mode_meaning.get(mode, ""))}')
     lines += ['', f'The operators of a topic without a table are {WIRED} when the engine reaches them, and are '
-              'otherwise called by name with `ns.ops.run`.', '', '## Topics', '']
+              'otherwise called by name with `ns.ops.run`.']
+    standalone = sum(op.standalone and not op.internal for op in operators.values())
+    unreached = sum(not op.wired and not op.standalone and not op.internal for op in operators.values())
+    lines += ['', f'{counted(standalone, "public operator")} declare `standalone=True` in their declaration: a '
+              'utility called by name or by importing its module that no Sim path reaches by design (a host table, '
+              'a reader, a leaf of a resident program no step builds, a layer on top of an entry class). Their row '
+              f'reads "{STANDALONE}". The Sim does not reach {counted(unreached, "other public operator")} '
+              '(`ns.ops.get(name).wired` is False).', '', '## Topics', '']
     for topic in topics:
         public = sum(op.topic == topic and not op.internal for op in operators.values())
         internal = sum(op.topic == topic and op.internal for op in operators.values())

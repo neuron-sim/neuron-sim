@@ -136,3 +136,20 @@ def test_a_unit_reached_by_name_passes_the_reach_on_to_what_it_imports(tool, tmp
         'neuron_sim/topic/outer.py': outer,
     }
     assert _wired(tool, tmp_path, files, ('inner',)) == {'inner': True}
+
+
+def test_standalone_is_written_for_an_unreached_unit_and_refused_on_a_reached_one(tool, tmp_path):
+    def unit(name):
+        return _unit(name).replace(f'host=("{name}_value",))', f'host=("{name}_value",), standalone=True)')
+
+    tree = {'neuron_sim/__init__.py': '', 'neuron_sim/topic/__init__.py': '',
+            'neuron_sim/sim.py': 'from neuron_sim import ops\n\n\ndef f():\n    ops.run("reached")\n',
+            'neuron_sim/topic/alone.py': unit('alone'), 'neuron_sim/topic/reached.py': unit('reached')}
+    _write(tmp_path, tree)
+    tool._TREES.clear()
+    tool._NESTED_IMPORT.clear()
+    _, rows, problems = tool.collect(str(tmp_path))
+    assert rows['alone']['standalone'] is True and rows['alone']['wired'] is False
+    assert 'reached' not in rows
+    assert [message for _, _, message in problems] == [
+        'reached is declared standalone=True but the Sim reaches it; drop standalone']

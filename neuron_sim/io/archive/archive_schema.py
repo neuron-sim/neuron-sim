@@ -22,6 +22,7 @@ OPERATOR = Operator(
     device_entry=None,
     status="reference",
     internal=False,
+    standalone=True,
 )
 
 _BASE = frozenset(spec.name for spec in layout.FIELDS)

@@ -20,6 +20,7 @@ OPERATOR = Operator(
     device_entry=None,
     status="reference",
     internal=False,
+    standalone=True,
 )
 
 _ROWS = {'Jaref', 'efc_force', 'efc_D', 'efc_aref', 'efc_active', 'efc_frictionloss', 'efc_J'}

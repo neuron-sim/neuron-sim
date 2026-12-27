@@ -18,6 +18,7 @@ OPERATOR = Operator(
     device_entry=None,
     status="reference",
     internal=False,
+    standalone=True,
 )
 
 UNAVAILABLE = -1

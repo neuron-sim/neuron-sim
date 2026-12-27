@@ -694,7 +694,9 @@ def test_constraint_maximal_rows_name_the_rigid_call(tool):
 ])
 def test_by_name_follows_the_invocation_pattern(tool, row, expected):
     unit = tool.Operator('op', {'topic': 'elsewhere', **row}, tool.Vocabulary())
-    assert tool.reach_text(unit, {}, vocabulary(tool)) == expected
+    # an operator of a topic without a table that the Sim does not reach and that is not standalone says so first
+    prefix = '' if row.get('wired') else f'{tool.NOT_REACHED}; '
+    assert tool.reach_text(unit, {}, vocabulary(tool)) == prefix + expected
 
 
 # ----------------------------------------------------------------------------------------------- the repository
@@ -755,3 +757,15 @@ def test_generated_pages_are_current(tool):
     stale = [relative for relative, text in sorted(catalogue.pages.items())
              if not (ROOT / relative).is_file() or (ROOT / relative).read_text(encoding='utf-8') != text]
     assert not stale, f'not current: {stale}; run python3 -B tools/build_docs_catalogue.py'
+
+
+def test_reach_text_says_standalone_and_not_reached(tool):
+    host = {'topic': 'free', 'host': ('read',)}
+    alone = tool.Operator('alone', {**host, 'standalone': True}, tool.Vocabulary())
+    unreached = tool.Operator('gap', host, tool.Vocabulary())
+    wired = tool.Operator('used', {'topic': 'free', 'reference': ('run',), 'wired': True}, tool.Vocabulary())
+    assert tool.reach_text(alone, {}, vocabulary(tool)) == (
+        'standalone utility, no Sim path runs it; by name: `ns.ops.locate("alone", "host")` holds `read`')
+    assert tool.reach_text(unreached, {}, vocabulary(tool)) == (
+        'not reachable from a Sim yet; by name: `ns.ops.locate("gap", "host")` holds `read`')
+    assert tool.reach_text(wired, {}, vocabulary(tool)) == tool.WIRED
