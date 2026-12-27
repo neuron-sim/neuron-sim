@@ -31,8 +31,10 @@ its fixtures included, inside ``runtime.executor.using('trn')``:
 - ``kernel_contract_checks.simulator_only``, the witness the simulator tests open, asks :func:`active`: inside a
   chip module the NumPy reference may still not run in it, and the block must launch on the core (``launch=False``:
   must not launch at all);
-- at teardown the module must have launched at least once, and, for a unit ``test_<operator>``, at least one of
-  those launches must be a kernel of that operator.
+- at teardown the module must have launched at least once, and, for a unit ``test_<operator>`` of an operator that
+  builds kernels of its own, at least one of those launches must be the operator's: its kernel function is defined
+  in the operator or in an operator module it imports to build its kernel, its segment names it, or the operator's
+  code launched it.
 
 What passes. A chip test passes when the unit's checks pass and a launch reached the core in its body, in a fixture
 it uses (``tests/chip/conftest.py`` records the launches of each fixture setup), or a ``launch=False`` witness of
@@ -53,6 +55,7 @@ import hashlib
 import inspect
 import sys
 import tempfile
+import types
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import replace
@@ -93,6 +96,7 @@ class _Run:
         self.idle = 0               # simulator_only(launch=False) blocks that checked a call launched nothing
         self.setup = {}             # fixture name -> launches of its latest setup
         self.kernels = set()        # (module of the kernel function, segment or None) of every launch
+        self.callers = set()        # the modules on the Python stack of every launch
 
 
 _RUNS = []
@@ -169,6 +173,10 @@ def _routed(run):
 
     def simulate(function):
         def on_core(*args, **kwargs):
+            frame = sys._getframe(1)
+            while frame is not None:
+                run.callers.add(frame.f_globals.get('__name__'))
+                frame = frame.f_back
             kernel = _PENDING.get()
             if kernel is not None and kernel.function is function and not kwargs:
                 outputs = executor._launch_on_device(kernel, args)
@@ -275,21 +283,57 @@ def _launch_function(function, args, kwargs, frame):
 
 
 def _operator(unit):
-    """``(name, package)`` of the operator a unit ``test_<operator>`` tests, or ``(None, None)``."""
+    """``(name, package)`` of the operator a unit ``test_<operator>`` tests when that operator builds kernels of its
+    own, or ``(None, None)``. An operator whose kernel role only emits instructions into a program another unit or
+    the test builds has no kernel of its own to launch."""
     from neuron_sim import ops
 
     name = unit.__name__.rpartition('.')[2].removeprefix('test_')
     if name not in ops.names(internal=True):
         return None, None
-    return name, ops.get(name).module
+    operator = ops.get(name)
+    if 'build' not in (operator.kernel or ()):
+        return None, None
+    return name, operator.module
+
+
+def _composed(package):
+    """The packages of the operators whose modules ``package`` (or a submodule of it) imports: an operator that
+    builds its kernel from another operator's builder (``newton_start`` is ``cg_start_select`` under its own
+    segment) or chains other operators' kernels (the resident plans) launches kernel functions defined there."""
+    from neuron_sim import ops
+
+    owners = sorted({ops.get(name).module for name in ops.names(internal=True)}, key=len, reverse=True)
+    found = {package}
+    for name, module in list(sys.modules.items()):
+        if module is None or not (name == package or name.startswith(package + '.')):
+            continue
+        for value in vars(module).values():
+            if not isinstance(value, types.ModuleType):
+                continue
+            imported = value.__name__
+            owner = next((o for o in owners if imported == o or imported.startswith(o + '.')), None)
+            if owner is not None:
+                found.add(owner)
+    return found
 
 
 def _own_kernel(run):
+    """A launch is the operator's when its kernel function is defined in the operator or in an operator it is built
+    from (:func:`_composed`), its segment names the operator, or the operator's code is on the Python stack of the
+    launch (an entry that builds and launches it)."""
     name, package = _operator(run.unit)
     if package is None:
         return
+    packages = _composed(package)
+
+    def within(module, packages=(package,)):
+        return isinstance(module, str) and any(module == p or module.startswith(p + '.') for p in packages)
+
+    if any(map(within, run.callers)):
+        return
     for module, segment in run.kernels:
-        if module == package or module.startswith(package + '.'):
+        if within(module, packages):
             return
         if segment is not None and segment.rpartition('.')[2].lstrip('_') == name:
             return
@@ -470,6 +514,10 @@ def _skip_reason(item):
         return SKIP_COMPILED if 'compiled' in marks else SKIP_CHIP
     named = [(name, value) for name, value in params.items() if isinstance(value, str)]
     if any(value in COMPILED_VALUES for _, value in named):
+        return SKIP_COMPILED
+    # ``@pytest.mark.parametrize('compiled', [False, True], ids=['nki', 'trn2'])``: the level is in the case id.
+    ids = {token for entry in getattr(spec, '_idlist', ()) for token in str(entry).split('-')}
+    if params.get('compiled') is True or ids & COMPILED_VALUES:
         return SKIP_COMPILED
     if any(name in LEVEL_PARAMETERS and value in REFERENCE_VALUES for name, value in named):
         return SKIP_REFERENCE

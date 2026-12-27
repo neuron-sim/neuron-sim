@@ -16,6 +16,8 @@ pytestmark = pytest.mark.chip
 globals().update(rerun(simulated, exclude={
     'test_stage_handoffs': 'its simulator batch watches the NKI simulator run; restated below on a batch launched '
                            'on the core',
+    **dict.fromkeys(('test_reject_repeated_midpoint', 'test_reject_first_acceleration', 'test_reject_stale_force'),
+                    'its release fixture runs the batch under SimWatch, which watches the NKI simulator run'),
 }))
 
 
