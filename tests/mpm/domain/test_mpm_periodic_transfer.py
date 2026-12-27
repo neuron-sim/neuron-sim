@@ -270,15 +270,17 @@ def _compiled(program, data, folder, monkeypatch):
 
 
 def _execute(level, program, data, folder, monkeypatch):
-    from neuron_sim.mpm.domain.mpm_periodic_transfer import kernel
+    # The launch witness is runtime.executor.launch, which runs the NKI simulator here and the NeuronCore in a
+    # chip rerun of this module: one launch of this kernel per physical batch either way.
+    from neuron_sim.runtime import executor
 
     with patch.object(numpy_ref, 'run', side_effect=AssertionError('kernel called the NumPy reference')):
         if level == 'trn2':
             return _compiled(program, data, folder, monkeypatch)
-        with patch.object(kernel.nki, 'simulate', wraps=kernel.nki.simulate) as launch:
+        with patch.object(executor, 'launch', wraps=executor.launch) as launch:
             result = program.simulate(data)
             assert launch.call_count == (data.nenv + 128 * program.G - 1) // (128 * program.G)
-            launch.assert_called_with(program.function)
+            assert all(call.args[0].function is program.function for call in launch.call_args_list)
             return result
 
 
