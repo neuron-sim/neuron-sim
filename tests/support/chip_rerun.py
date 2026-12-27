@@ -97,6 +97,7 @@ class _Run:
         self.setup = {}             # fixture name -> launches of its latest setup
         self.kernels = set()        # (module of the kernel function, segment or None) of every launch
         self.callers = set()        # the modules on the Python stack of every launch
+        self.codes = set()          # the code objects on the Python stack of every launch
 
 
 _RUNS = []
@@ -148,6 +149,24 @@ def _function_module(function):
     return str(getattr(function, '__module__', None))
 
 
+def _device_path(kernel):
+    """True when ``executor._launch_on_device`` can stand in for ``nki.simulate`` for this kernel. It cannot when
+
+    - the kernel has one output port and no ``returns_tuple``: the device path returns one array where the function
+      may return a 1-tuple (``resident_act_derivative_pack`` with one output, ``pyramid_slot_row_ranges``);
+    - the compiled program has an in-place output (``constraint_equality_tendon``), which the device path refuses.
+
+    Those launches take :func:`_launch_function`, which builds the return value from the lowered program, as
+    ``nki.simulate`` does, and binds in-place outputs to their inputs."""
+    from neuron_sim.runtime import executor
+
+    writes = kernel.writes if kernel.output_names is None else kernel.output_names
+    if len(writes) == 1 and getattr(kernel, 'returns_tuple', None) is None:
+        return False
+    _, sources, _ = executor._compiled(kernel)
+    return not any(key.endswith('.must_alias_input') for key in sources)
+
+
 @contextmanager
 def _routed(run):
     """Send every launch of the block to the NeuronCore and refuse the NKI simulator."""
@@ -176,10 +195,14 @@ def _routed(run):
             frame = sys._getframe(1)
             while frame is not None:
                 run.callers.add(frame.f_globals.get('__name__'))
+                run.codes.add(frame.f_code)
                 frame = frame.f_back
             kernel = _PENDING.get()
-            if kernel is not None and kernel.function is function and not kwargs:
+            if kernel is not None and kernel.function is function and not kwargs and _device_path(kernel):
                 outputs = executor._launch_on_device(kernel, args)
+                run.kernels.add((_function_module(function), kernel.segment))
+            elif kernel is not None and kernel.function is function:
+                outputs = _launch_function(function, args, kwargs, sys._getframe(1))
                 run.kernels.add((_function_module(function), kernel.segment))
             else:
                 outputs = _launch_function(function, args, kwargs, sys._getframe(1))
@@ -417,6 +440,17 @@ def _simulator_test(test, marks, fixtures):
     return bool(fixtures & set(inspect.signature(test).parameters))
 
 
+def _launcher(run, request, name):
+    """True when fixture ``name`` is a function that has launched on the core: a fixture that hands the tests a
+    launcher with a cache (``run`` in tests/pbd/shape/test_pbd_local_modes.py launches every case of a group in one
+    batch on the first call), whose later calls return outputs the core computed."""
+    if name == 'request':
+        return False
+    value = request.getfixturevalue(name)       # set up already: the test has run
+    code = getattr(getattr(value, '__func__', value), '__code__', None)
+    return code is not None and code in run.codes
+
+
 def _case(test, whole, inherited):
     """``test`` as a chip test: it passes only when a launch reached the core for it (see the module docstring)."""
     signature = inspect.signature(test)
@@ -432,6 +466,8 @@ def _case(test, whole, inherited):
         if run.launches > launches or run.idle > idle:
             return
         if any(run.setup.get(name) for name in request.fixturenames):
+            return
+        if any(_launcher(run, request, name) for name in request.fixturenames):
             return
         pytest.skip(SKIP_IDLE)
 
