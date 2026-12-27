@@ -7,6 +7,8 @@ parameter that carries both marks itself (``test_render_instances``' level1 laun
 an unmarked level parameter selects the compiled level by one of the names in ``COMPILED``.
 """
 
+import pytest
+
 COMPILED = ('compiled', 'compiler', 'level2', 'trn2')
 
 
@@ -20,11 +22,10 @@ def _compiled_parameter(item):
 
 
 def pytest_collection_modifyitems(config, items):
-    kept, dropped = [], []
+    # Skipped with the reason rather than deselected: the chip suite runner checks that every collected item runs.
     for item in items:
         replayed = getattr(getattr(item, 'module', None), 'REPLAYED', None) is not None
         simulator = item.get_closest_marker('simulator') is not None and not _compiled_parameter(item)
-        (dropped if replayed and not simulator else kept).append(item)
-    if dropped:
-        config.hook.pytest_deselected(items=dropped)
-        items[:] = kept
+        if replayed and not simulator:
+            item.add_marker(pytest.mark.skip(reason='replayed module: compiled-level or reference case, run in the '
+                                                    'simulator tier'))
