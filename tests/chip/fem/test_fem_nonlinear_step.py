@@ -2,9 +2,8 @@
 
 import pytest
 
-from tests.fem.core import test_fem_nonlinear_step as simulator
-from tests.support.chip_mirror import on_chip
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-test_step = on_chip(simulator.test_step, level='nki')
+globals().update(rerun('tests.fem.core.test_fem_nonlinear_step'))

@@ -4,38 +4,43 @@ against the NumPy reference with the simulator test's checks."""
 import pytest
 
 from tests.rigid.loads import test_disturbance_envelope as simulated
+from tests.support.chip_rerun import launched, rerun
 
 pytestmark = pytest.mark.chip
 
+RESTATED = 'restated below with the launch count of every frame'
+globals().update(rerun(simulated, exclude={
+    'test_sequence': RESTATED, 'test_grouped_tail': RESTATED, 'test_pulse': RESTATED, 'test_inactive': RESTATED,
+    'test_cancel_large_load': RESTATED,
+}))
+
 
 def _on_chip(kernel, data):
-    from tests.support import kernel_contract_checks as _testing
-
-    with _testing.trainium_only() as scope:
+    with launched() as block:
         result = kernel.simulate(data)
-    assert scope.launches == (data.nenv + 128 * kernel.G - 1) // (128 * kernel.G)
+    assert block.launches == (data.nenv + 128 * kernel.G - 1) // (128 * kernel.G)
     return result
 
 
 @pytest.mark.parametrize('nenv', [1, 7, 129])
 @pytest.mark.parametrize('linear', [False, True])
-def test_sequence_on_trainium(nenv, linear):
+def test_sequence(nenv, linear):
     simulated.sequence(_on_chip, nenv, linear)
 
 
-def test_grouped_tail_on_trainium():
+def test_grouped_tail():
     simulated.sequence(_on_chip, 257, True, 2)
 
 
 @pytest.mark.parametrize(('gains', 'expected'), simulated.PULSES)
-def test_pulse_on_trainium(gains, expected):
+def test_pulse(gains, expected):
     simulated.pulse(_on_chip, gains, expected)
 
 
 @pytest.mark.parametrize('slots', [0, 7])
-def test_inactive_on_trainium(slots):
+def test_inactive(slots):
     simulated.inactive(_on_chip, slots)
 
 
-def test_cancel_large_load_on_trainium():
+def test_cancel_large_load():
     simulated.cancel(_on_chip)

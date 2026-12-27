@@ -2,15 +2,8 @@
 
 import pytest
 
-from tests.contact.hfield import test_hfield_capsule_prism as simulated
-from tests.contact.hfield.test_hfield_capsule_prism import metrics  # noqa: F401
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-
-@pytest.mark.parametrize('count', [1, 31, 129])
-def test_prism_on_trainium(monkeypatch, metrics, count):  # noqa: F811
-    from tests.support import kernel_contract_checks as _testing
-
-    _testing.on_trainium(monkeypatch)
-    simulated._run(metrics, count)
+globals().update(rerun('tests.contact.hfield.test_hfield_capsule_prism'))

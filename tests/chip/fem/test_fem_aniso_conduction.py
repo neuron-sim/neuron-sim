@@ -2,10 +2,8 @@
 
 import pytest
 
-from tests.fem.thermal import test_fem_aniso_conduction as simulator
-from tests.support.chip_mirror import on_chip
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-test_conduction = on_chip(simulator.test_conduction, level='nki')
-test_nki_closed_form = on_chip(simulator.test_nki_closed_form)
+globals().update(rerun('tests.fem.thermal.test_fem_aniso_conduction'))

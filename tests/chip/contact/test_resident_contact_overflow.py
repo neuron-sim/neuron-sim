@@ -4,45 +4,50 @@ against the NumPy reference as there."""
 import pytest
 
 from tests.contact.core import test_resident_contact_overflow as simulated
+from tests.support.chip_rerun import launched, rerun
 
 pytestmark = pytest.mark.chip
 
+RESTATED = 'restated below with one launch on the core per call'
+globals().update(rerun(simulated, exclude={
+    'test_counts': RESTATED, 'test_model_capacity': RESTATED, 'test_no_pairs': RESTATED,
+    'test_heightfield_pair_filter': RESTATED, 'test_cross_block': RESTATED, 'test_two_frames_tail': RESTATED,
+}))
+
 
 @pytest.fixture
-def launch():
+def one_launch():
     def run(leaf, number, args):
-        from tests.support import kernel_contract_checks as _testing
-
-        with _testing.trainium_only() as scope:
+        with launched() as block:
             result = leaf.simulate_batch(*args)
-        assert scope.launches == 1
+        assert block.launches == 1
         return result
 
     return run
 
 
 @pytest.mark.parametrize('case', simulated.CASES)
-def test_counts_on_trainium(launch, case):
-    simulated.test_counts(launch, case)
+def test_counts(one_launch, case):
+    simulated.test_counts(one_launch, case)
 
 
 @pytest.mark.parametrize('cap', [None, 0, 1, 5])
-def test_model_capacity_on_trainium(launch, cap):
-    simulated.test_model_capacity(launch, cap)
+def test_model_capacity(one_launch, cap):
+    simulated.test_model_capacity(one_launch, cap)
 
 
-def test_no_pairs_on_trainium(launch):
-    simulated.test_no_pairs(launch)
+def test_no_pairs(one_launch):
+    simulated.test_no_pairs(one_launch)
 
 
 @pytest.mark.parametrize('cap', [None, 37])
-def test_heightfield_pair_filter_on_trainium(launch, cap):
-    simulated.test_heightfield_pair_filter(launch, cap)
+def test_heightfield_pair_filter(one_launch, cap):
+    simulated.test_heightfield_pair_filter(one_launch, cap)
 
 
-def test_cross_block_on_trainium(launch):
-    simulated.test_cross_block(launch)
+def test_cross_block(one_launch):
+    simulated.test_cross_block(one_launch)
 
 
-def test_two_frames_tail_on_trainium(launch):
-    simulated.test_two_frames_tail(launch)
+def test_two_frames_tail(one_launch):
+    simulated.test_two_frames_tail(one_launch)

@@ -3,8 +3,8 @@ on the chip, against the same reference and the same tolerances."""
 
 import pytest
 
-from tests.support.chip_replay_constraint import replay
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-globals().update(replay('tests.constraint.contact_rows.test_normal_row_from_slot'))
+globals().update(rerun('tests.constraint.contact_rows.test_normal_row_from_slot'))

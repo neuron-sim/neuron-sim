@@ -462,14 +462,16 @@ class _Executable(tuple):
 
     ``output_shapes`` maps output keys to the shapes the kernel declared for them (``{}`` when unknown). The
     loaded program reports its tensors with contiguous axes merged (a ``(128, 8, 1, 3)`` output as
-    ``(1024, 3)``); the bytes are the same.
+    ``(1024, 3)``); the bytes are the same. ``returns_tuple`` is whether the kernel function returns a tuple
+    (None when unknown), as the compiler traced it: a function with one output may return a 1-tuple.
     """
 
-    def __new__(cls, parts, kernel, output_shapes=None):
+    def __new__(cls, parts, kernel, output_shapes=None, returns_tuple=None):
         result = super().__new__(cls, parts)
         result.build_key = kernel.build_key
         result.sbuf_allocated = kernel.sbuf_allocated
         result.output_shapes = dict(output_shapes or {})
+        result.returns_tuple = returns_tuple
         return result
 
 
@@ -488,7 +490,7 @@ def _compile(kernel):
     if targets.keys() != model.output_tensors_info.keys():
         raise RuntimeError(f'{kernel.segment}: unexpected NEFF outputs')
     shapes = {spec.name: tuple(int(axis) for axis in spec.shape) for spec in compiled.output_specs}
-    return _Executable((model, sources, targets), kernel, shapes)
+    return _Executable((model, sources, targets), kernel, shapes, bool(compiled.is_tuple_return))
 
 
 def _on_core(owner, executable, core):

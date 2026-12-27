@@ -2,11 +2,10 @@
 
 import pytest
 
-from tests.solver.pgs import test_pgs_coupled_sweep as simulator
-from tests.support import chip_replay_solver as chip_replay
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-chip_replay.replay_module(simulator, globals(), exclude={
+globals().update(rerun('tests.solver.pgs.test_pgs_coupled_sweep', exclude={
     'test_kernel_invalid_schedule': 'build refuses the schedule before any launch',
-})
+}))

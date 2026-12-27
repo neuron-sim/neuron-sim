@@ -1,12 +1,10 @@
 """``cable_axial_implicit`` on a NeuronCore: the simulator cases of tests/cable/core/test_cable_axial_implicit.py,
-with every launch sent to the device by tests/support/chip_replay_cable.py."""
+with every launch sent to the device by tests/support/chip_rerun.py."""
 
 import pytest
 
-from tests.cable.core import test_cable_axial_implicit as simulator
-from tests.cable.core.test_cable_axial_implicit import dtype  # noqa: F401
-from tests.support.chip_replay_cable import on_trainium, only, trainium  # noqa: F401
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-test_nki = on_trainium(simulator.test_nki)
+globals().update(rerun('tests.cable.core.test_cable_axial_implicit'))

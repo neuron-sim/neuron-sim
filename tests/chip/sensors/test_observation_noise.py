@@ -2,9 +2,8 @@
 
 import pytest
 
-from tests.support.chip_entry import on_chip  # noqa: F401  (autouse)
-from tests.sensors.observation.test_observation_noise import (  # noqa: F401
-    test_clip_only_final_reading, test_kernel_three_frames,
-)
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
+
+globals().update(rerun('tests.sensors.observation.test_observation_noise'))

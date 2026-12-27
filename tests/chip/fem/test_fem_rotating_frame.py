@@ -2,14 +2,8 @@
 
 import pytest
 
-from tests.fem.loads import test_fem_rotating_frame as simulator
-from tests.support.chip_mirror import chip_fixture, on_chip
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-run = chip_fixture(simulator.run, 'nki')
-
-test_two_states = on_chip(simulator.test_two_states)
-test_analytic = on_chip(simulator.test_analytic)
-test_tail_isolation = on_chip(simulator.test_tail_isolation)
-test_inactive = on_chip(simulator.test_inactive)
+globals().update(rerun('tests.fem.loads.test_fem_rotating_frame'))

@@ -2,10 +2,8 @@
 
 import pytest
 
-from tests.fem.thermal import test_fem_damping_heat as simulator
-from tests.support.chip_mirror import on_chip
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-test_frame = on_chip(simulator.test_frame, level='nki')
-test_frame_takes_lumped_capacity = on_chip(simulator.test_frame_takes_lumped_capacity)
+globals().update(rerun('tests.fem.thermal.test_fem_damping_heat'))

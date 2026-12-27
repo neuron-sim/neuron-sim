@@ -1,21 +1,20 @@
 """``cable_anisotropic_bending`` on a NeuronCore: the simulator cases of
 tests/cable/core/test_cable_anisotropic_bending.py, with every launch sent to the device by
-tests/support/chip_replay_cable.py."""
+tests/support/chip_rerun.py."""
 
 import numpy as np
 import pytest
 
 from tests.cable.core import test_cable_anisotropic_bending as simulator
-from tests.cable.core.test_cable_anisotropic_bending import dtype, kernel  # noqa: F401
-from tests.support.chip_replay_cable import on_trainium, only, trainium  # noqa: F401
+from tests.support.chip_rerun import launched, rerun
 
 pytestmark = pytest.mark.chip
 
-test_level1 = on_trainium(simulator.test_level1)
-test_level1_topology = on_trainium(simulator.test_level1_topology)
+globals().update(rerun(simulator, exclude={
+    'test_level1_broadcast': 'held to the closed form exactly there; restated below with the kernel bound',
+}))
 
 
-@on_trainium
 def test_level1_broadcast():
     """The simulator case holds the node forces to the closed form exactly; the chip gives 2 - 1.2e-7 and
     0.5 - 3e-8 (1 ulp), so the device run is held to the bound of the module's kernel comparisons."""
@@ -23,7 +22,8 @@ def test_level1_broadcast():
 
     position = simulator.CHAIN[None, :3]
     edges = np.array([[0, 1], [1, 2]])
-    result = bending.run(position, edges, np.eye(3)[:2], [2, 4])
+    with launched():
+        result = bending.run(position, edges, np.eye(3)[:2], [2, 4])
     np.testing.assert_array_equal(result.hinge_valid, [[False, True, False]], strict=True)
     _close(result.curvature[0, 1], [-1, 1])
     _close(result.energy, [[0, 3, 0]])

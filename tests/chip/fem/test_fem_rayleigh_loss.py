@@ -2,10 +2,8 @@
 
 import pytest
 
-from tests.fem.material import test_fem_rayleigh_loss as simulator
-from tests.support.chip_mirror import on_chip
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-test_rayleigh = on_chip(simulator.test_rayleigh, level='nki')
-test_nki_grouped_broadcast = on_chip(simulator.test_nki_grouped_broadcast)
+globals().update(rerun('tests.fem.material.test_fem_rayleigh_loss'))

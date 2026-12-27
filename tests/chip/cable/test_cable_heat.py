@@ -1,27 +1,27 @@
 """``cable_heat`` on a NeuronCore: the simulator cases of tests/cable/thermal/test_cable_heat.py, with every launch
-sent to the device by tests/support/chip_replay_cable.py."""
+sent to the device by tests/support/chip_rerun.py."""
 
 import numpy as np
 import pytest
 
 from tests.cable.thermal import test_cable_heat as simulator
-from tests.cable.thermal.test_cable_heat import dtype, launch  # noqa: F401
-from tests.support.chip_replay_cable import on_trainium, only, trainium  # noqa: F401
+from tests.support.chip_rerun import launched, rerun
 
 pytestmark = pytest.mark.chip
 
-test_thermal_frames = only(on_trainium(simulator.test_thermal_frames), 'launch', 'nki')
-test_tail_129 = only(on_trainium(simulator.test_tail_129), 'launch', 'nki')
-test_isolated = only(on_trainium(simulator.test_isolated), 'launch', 'nki')
+globals().update(rerun(simulator, exclude={
+    'test_nki_public_exchange': 'held to the closed form exactly there; restated below with the kernel bound',
+}))
 
-@on_trainium
+
 def test_nki_public_exchange():
     """The simulator case holds the conduction to -12 and 12 exactly; the chip gives 12 - 9.5e-7 (1 ulp, from
     its divide), so the device run is held to the kernel bound of the module's other kernel cases."""
     from neuron_sim.cable.thermal.cable_heat import kernel as cable_heat
 
     position = np.array([[[0, 0, 0], [0, 2, 0]]], np.float32)
-    result = cable_heat.run(position, np.array([[0, 1]]), [12, 4], 2, 2, 2, .5, 2)
+    with launched():
+        result = cable_heat.run(position, np.array([[0, 1]]), [12, 4], 2, 2, 2, .5, 2)
     _close(result.temperature, [[10.25, 5.75]])
     _close(result.conduction, [[[-12, 12]]])
     _close(result.net_heat, [0])

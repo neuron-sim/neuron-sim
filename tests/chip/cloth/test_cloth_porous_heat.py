@@ -1,23 +1,19 @@
 """cloth_porous_heat on a NeuronCore.
 
 The simulator kernel cases, with every launch on the core, graded against the reference with the simulator
-test's own limits (tests/support/chip_launch_cloth.py).
+test's own limits (tests/support/chip_rerun.py).
 """
 
 import numpy as np
 import pytest
 
-from tests.cloth.thermal import test_cloth_porous_heat as kernel_cases
-from tests.support.chip_launch_cloth import on_chip
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-
-@pytest.mark.parametrize('mode,count', [('forward', 1), ('reverse', 7), ('closed', 7), ('balanced', 1), ('masked', 7), ('mixed', 129)])
-@pytest.mark.parametrize('level', ['nki'])
-def test_exchange(mode, count, level, tmp_path):
-    with on_chip():
-        kernel_cases.test_exchange(mode, count, level, tmp_path)
+globals().update(rerun('tests.cloth.thermal.test_cloth_porous_heat', exclude={
+    'test_broadcast_single_triangle': 'exact there; restated below within the one ulp measured on the chip',
+}))
 
 
 def test_broadcast_single_triangle():
@@ -32,7 +28,7 @@ def test_broadcast_single_triangle():
     from tests.support.kernel_contract_checks import simulator_only
 
     position = np.array([[[0, 0, 0], [3, 0, 0], [0, 4, 0]]], np.float32)
-    with on_chip(), simulator_only():
+    with simulator_only():
         result = kernel.cloth_porous_heat(position, np.array([[0, 1, 2]]), np.full((1, 3), 18, np.float32),
                                           2, 12, 4, 30, 6, 0.25, 4, 4, 0.5, 0.5)
     for actual, expected in ((result.face_heat, [[36]]), (result.fluid_heat_minus, [[-180]]),

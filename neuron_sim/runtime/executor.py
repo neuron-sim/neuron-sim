@@ -1,8 +1,8 @@
 """Standalone kernel launches: one built kernel, one physical batch, in the NKI simulator or on a core.
 
 Status: both branches run in tests. Every simulator test of a kernel launched through ``Kernel.simulate_batch``
-takes the simulator branch; ``tests/support/chip_rerun.py`` runs the simulator tests of the PBD operators again
-inside ``using('trn')`` (``tests/chip/pbd``), which takes the device branch on a Trainium core.
+takes the simulator branch; ``tests/support/chip_rerun.py`` runs the simulator tests of an operator again
+inside ``using('trn')`` (``tests/chip/<topic>``), which takes the device branch on a Trainium core.
 
 ``Kernel.simulate_batch`` delegates to :func:`launch`, so every simulator launch passes through the
 simulator branch of this module, those of the simulation step on ``'sim'`` included. Only the device
@@ -45,9 +45,10 @@ What the device branch relies on:
    (``_Executable.output_shapes``), the shape the simulator returns for the same output; the loaded
    program itself reports its tensors with contiguous axes merged.
 5. The return form. The simulator returns whatever the kernel function returns: one array, or a
-   tuple. The compiled program does not record which. This module returns a tuple unless the
-   kernel has exactly one output port, and a kernel object may set ``returns_tuple`` to True or
-   False to say otherwise. A kernel function with one output that returns a 1-tuple needs it.
+   tuple (a kernel function with one output may return a 1-tuple). ``runtime.device._compile``
+   records the form the compiler traced (``returns_tuple`` of the executable), and this module
+   returns the outputs in that form. A kernel object may set ``returns_tuple`` to True or False to
+   say otherwise; with neither, it returns a tuple unless the kernel has exactly one output port.
 6. A device tensor is released by the device runtime when its handle is dropped. Nothing is
    freed explicitly here.
 
@@ -193,6 +194,8 @@ def _launch_on_device(kernel, args):
 
     values = tuple(_declared(buffers.read(results[name]), declared.get(name)) for name in writes)
     as_tuple = getattr(kernel, 'returns_tuple', None)
+    if as_tuple is None:
+        as_tuple = getattr(executable, 'returns_tuple', None)
     if as_tuple is None:
         as_tuple = len(values) != 1
     return values if as_tuple else values[0]

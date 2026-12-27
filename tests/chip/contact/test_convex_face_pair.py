@@ -2,14 +2,8 @@
 
 import pytest
 
-from tests.contact.convex_ccd import test_convex_face_pair as simulated
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-
-@pytest.mark.parametrize('tied,count', [(True, 1), (False, 7), (True, 129)])
-def test_geometry_on_trainium(monkeypatch, tmp_path, tied, count):
-    from tests.support import kernel_contract_checks as _testing
-
-    _testing.on_trainium(monkeypatch)
-    simulated.test_geometry(tied, count, 1, tmp_path)
+globals().update(rerun('tests.contact.convex_ccd.test_convex_face_pair'))

@@ -4,24 +4,26 @@ test."""
 import pytest
 
 from tests.rigid.core import test_resident_mocap_sequence as simulated
+from tests.support.chip_rerun import launched, rerun
 
 pytestmark = pytest.mark.chip
+
+globals().update(rerun(simulated, exclude={
+    'test_block': 'restated below with the launch count',
+    'test_address_order_and_padding': 'restated below with the launch count',
+}))
 
 
 @pytest.mark.parametrize('nenv', [1, 7, 128, 129])
 @pytest.mark.parametrize('hold', [False, True])
 @pytest.mark.parametrize('count,evaluations', [(1, 1), (2, 4)])
-def test_block_on_trainium(nenv, hold, count, evaluations):
-    from tests.support import kernel_contract_checks as _testing
-
-    with _testing.trainium_only() as scope:
+def test_block(nenv, hold, count, evaluations):
+    with launched() as block:
         simulated.test_block(nenv, hold, count, evaluations)
-    assert scope.launches == (nenv + 127) // 128
+    assert block.launches == (nenv + 127) // 128
 
 
-def test_address_order_and_padding_on_trainium():
-    from tests.support import kernel_contract_checks as _testing
-
-    with _testing.trainium_only() as scope:
+def test_address_order_and_padding():
+    with launched() as block:
         simulated.test_address_order_and_padding()
-    assert scope.launches == 1
+    assert block.launches == 1

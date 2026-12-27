@@ -5,8 +5,8 @@ The simulator cases of tests/render/lighting/test_light_probe_grid.py, launched 
 
 import pytest
 
-from tests.chip.render.entry import replay
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-replay('tests.render.lighting.test_light_probe_grid', globals())
+globals().update(rerun('tests.render.lighting.test_light_probe_grid'))

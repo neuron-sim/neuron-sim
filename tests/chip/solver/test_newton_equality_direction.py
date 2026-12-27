@@ -12,14 +12,14 @@ import numpy as np
 import pytest
 
 from tests.solver.newton_directions import test_newton_equality_direction as simulator
-from tests.support import chip_replay_solver as chip_replay
+from tests.support.chip_rerun import launched, rerun
 
 pytestmark = pytest.mark.chip
 
-chip_replay.replay_module(simulator, globals(), exclude={
+globals().update(rerun(simulator, exclude={
     'test_frozen_replay': 'replayed below at the simulator level only',
     'test_capacity': 'capacity check of the built kernel; launches nothing',
-})
+}))
 
 
 def _replay(path, level):
@@ -40,6 +40,6 @@ def test_frozen_replay(tmp_path, nenv):
     path = tmp_path / 'system.npz'
     simulator.freeze(path, nenv)
     numpy_ref = _replay(path, 'reference')
-    with chip_replay.on_chip():
+    with launched():
         direction = _replay(path, 'nki')
     simulator.compare(path, direction, numpy_ref)

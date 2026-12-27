@@ -2,11 +2,8 @@
 
 import pytest
 
-from tests.fem.thermal import test_fem_thermoelastic_work as simulator
-from tests.support.chip_mirror import on_chip
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-test_frame = on_chip(simulator.test_frame, level='nki')
-test_reuse_raw_frame = on_chip(simulator.test_reuse_raw_frame)
-test_empty_mesh = on_chip(simulator.test_empty_mesh, launch=False)
+globals().update(rerun('tests.fem.thermal.test_fem_thermoelastic_work'))

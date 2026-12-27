@@ -2,14 +2,8 @@
 
 import pytest
 
-from tests.fem.thermal import test_fem_heat_transfer as simulator
-from tests.support.chip_mirror import chip_fixture, on_chip
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-run = chip_fixture(simulator.run, 'nki')
-
-test_unit = on_chip(simulator.test_unit)
-test_mixed_materials = on_chip(simulator.test_mixed_materials)
-test_topology = on_chip(simulator.test_topology)
-test_frames = on_chip(simulator.test_frames)
+globals().update(rerun('tests.fem.thermal.test_fem_heat_transfer'))

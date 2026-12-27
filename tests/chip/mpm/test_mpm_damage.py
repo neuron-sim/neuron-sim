@@ -1,6 +1,9 @@
 """The simulator kernel cases of mpm_damage, launched on the NeuronCore."""
 
-from tests.mpm.material.test_mpm_damage import *  # noqa: F401,F403
-from tests.support.chip_rerun_cases import trainium_module  # noqa: F401
+import pytest
 
-CHIP_RERUN = True
+from tests.support.chip_rerun import rerun
+
+pytestmark = pytest.mark.chip
+
+globals().update(rerun('tests.mpm.material.test_mpm_damage'))

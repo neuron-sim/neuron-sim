@@ -2,10 +2,8 @@
 
 import pytest
 
-from tests.fem.material import test_fem_fiber as simulator
-from tests.support.chip_mirror import on_chip
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-test_response = on_chip(simulator.test_response)
-test_reuse = on_chip(simulator.test_reuse)
+globals().update(rerun('tests.fem.material.test_fem_fiber'))

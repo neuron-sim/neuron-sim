@@ -5,8 +5,8 @@ The simulator cases of tests/render/texture/test_screen_occlusion.py, launched o
 
 import pytest
 
-from tests.chip.render.entry import replay
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-replay('tests.render.texture.test_screen_occlusion', globals())
+globals().update(rerun('tests.render.texture.test_screen_occlusion'))

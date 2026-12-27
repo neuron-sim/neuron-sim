@@ -3,15 +3,8 @@ reference with the simulator test's bounds."""
 
 import pytest
 
-from tests.rigid.loads import test_task_effective_mass as simulated
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-
-@pytest.mark.parametrize('case', ['coupled', 'locks', 'zero', 'dynamic', 'projection', 'scales', 'bad', 'cutoff',
-                                  'tail', 'small_load', 'no_dofs', 'empty_task'])
-def test_query_on_trainium(monkeypatch, case, tmp_path):
-    from tests.support import kernel_contract_checks as _testing
-
-    _testing.on_trainium(monkeypatch)
-    simulated.test_query('nki', case, tmp_path)
+globals().update(rerun('tests.rigid.loads.test_task_effective_mass'))

@@ -1,6 +1,9 @@
 """pbd_face_orientation on Trainium: its simulator tests with every kernel launch on the chip."""
 
-from tests.pbd.shape import test_pbd_face_orientation as unit
-from tests.support.chip_rerun import export
+import pytest
 
-globals().update(export(unit))
+from tests.support.chip_rerun import rerun
+
+pytestmark = pytest.mark.chip
+
+globals().update(rerun('tests.pbd.shape.test_pbd_face_orientation'))

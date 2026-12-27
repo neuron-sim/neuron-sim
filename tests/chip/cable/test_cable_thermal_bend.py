@@ -1,12 +1,10 @@
 """``cable_thermal_bend`` on a NeuronCore: the simulator cases of tests/cable/thermal/test_cable_thermal_bend.py,
-with every launch sent to the device by tests/support/chip_replay_cable.py."""
+with every launch sent to the device by tests/support/chip_rerun.py."""
 
 import pytest
 
-from tests.cable.thermal import test_cable_thermal_bend as simulator
-from tests.cable.thermal.test_cable_thermal_bend import dtype  # noqa: F401
-from tests.support.chip_replay_cable import on_trainium, only, trainium  # noqa: F401
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-test_nki = on_trainium(simulator.test_nki)
+globals().update(rerun('tests.cable.thermal.test_cable_thermal_bend'))

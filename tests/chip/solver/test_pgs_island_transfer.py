@@ -2,9 +2,8 @@
 
 import pytest
 
-from tests.solver.pgs import test_pgs_island_transfer as simulator
-from tests.support import chip_replay_solver as chip_replay
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-chip_replay.replay_module(simulator, globals())
+globals().update(rerun('tests.solver.pgs.test_pgs_island_transfer'))

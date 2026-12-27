@@ -7,13 +7,10 @@ value). The cases below, with the simulator tests' float32 bounds, pass on the c
 
 import pytest
 
-from tests.support.chip_entry import on_chip  # noqa: F401  (autouse)
-from tests.sensors.observation import test_joint_state_delta as cases
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-
-@pytest.mark.parametrize('case,count', [('addresses', 1), ('mixed', 129), ('cover', 7), ('near', 4), ('half', 4),
-                                        ('zero', 9), ('dynamic', 17), ('tail', 129), ('empty', 7)])
-def test_delta(case, count, tmp_path):
-    cases.test_delta('nki', case, count, tmp_path)
+globals().update(rerun('tests.sensors.observation.test_joint_state_delta', exclude={
+    'test_nki_single_hinge': 'asks for -14 / 2 == -7 exactly; trn2 gives -6.9999995 (1 ulp, refined reciprocal)',
+}))
