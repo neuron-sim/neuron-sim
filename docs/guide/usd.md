@@ -50,6 +50,17 @@ sim.joint("/Slider:transZ").range                       # about (-0.3, 0.1): met
 - Joints: fixed (`PhysicsFixedJoint`), revolute (`PhysicsRevoluteJoint`), prismatic (`PhysicsPrismaticJoint`)
   and generic six-axis joints (`PhysicsJoint` with `PhysicsLimitAPI` per axis), with their limits. A joint
   without `physics:body0` connects to the world. A body without a joint is free.
+- Joint drives (`PhysicsDriveAPI`): `angular` on a revolute joint, `linear` on a prismatic joint, one of
+  `transX` ... `rotZ` on a generic joint, with `stiffness`, `damping`, `targetPosition`, `targetVelocity` and
+  `maxForce` (USD units: degrees for angles, the stage's length and mass units). Each force drive becomes one
+  actuator named `<joint>:<axis>:drive`, in joint order: force = kp (target + ctrl - q) + kd (target velocity -
+  qdot), limited to `maxForce`. With `ctrl = 0` it is the authored drive; `ctrl` moves the position target (the
+  velocity target on a drive without stiffness). A drive without stiffness and damping exerts no force and adds
+  no actuator. Acceleration drives raise `UnsupportedModelError`.
+- Collision groups (`PhysicsCollisionGroup` with its `collection:colliders` includes, excludes, expansion rule
+  and `physics:filteredGroups`). Two bodies whose collider pairs are all filtered get a contact exclude; a body
+  pair with some filtered and some unfiltered collider pairs raises `UnsupportedModelError`, since an exclude
+  acts on whole bodies.
 - At most one `PhysicsScene`: its gravity, and the time step when the stage authors a physics rate.
   Otherwise the time step is MuJoCo's default.
 - Layer metadata: `upAxis` (`"Y"` or `"Z"`; a Y-up stage is turned to Z-up), `metersPerUnit` (default 0.01,
@@ -80,15 +91,14 @@ Every entry raises the same error for the same stage. The class says which kind 
   other than those above.
 - `ns.errors.InvalidArgumentError` (also a `ValueError`): a stage that is malformed or holds something not
   allowed on a prim the reader does handle. Examples: a missing `#usda 1.0` header, a property that is not
-  read on a joint or a shape (a joint drive is refused this way), a disabled joint, inverted limits, a
+  read on a joint or a shape, a drive instance that does not fit its joint, a disabled joint, inverted limits, a
   non-uniform sphere, an elliptical cylinder, a sublayer outside the stage's folder, a cycle of joints.
 - `FileNotFoundError`: the file does not exist.
 
 The original reader error is kept as `__cause__`. Both package classes are subclasses of the builtin ones, so
 code that catches `NotImplementedError` or `ValueError` keeps working.
 
-Not read: meshes, joint drives, physics materials and collision groups. A stage that holds them raises one of
-the two errors above.
+Not read: meshes and physics materials. A stage that holds them raises one of the two errors above.
 
 ### Where a limit row comes from
 
@@ -202,8 +212,8 @@ python examples/usd/usd_import.py --steps 400
 ## Limits
 
 - Only USDA text is read; binary stages must be exported as `.usda` first.
-- Rigid stages hold `Cube`, `Sphere` and `Cylinder` shapes only. Meshes, joint drives, physics materials and
-  collision groups are not read.
+- Rigid stages hold `Cube`, `Sphere` and `Cylinder` shapes only. Meshes and physics materials are not read;
+  joint drives are read as force drives only, and collision groups only where they filter whole body pairs.
 - A rigid stage compiles to the CG solver with islands off. To use Newton, pass
   `options=[ns.solver.Options(method="newton")]` to `ns.Sim`.
 - `ns.Scene` does not read USD stages.

@@ -81,7 +81,7 @@ The kinds of row:
 
 The operators of a topic without a table are used by the engine or a public function when the engine reaches them, and are otherwise called by name with `ns.ops.run`.
 
-63 public operators declare `standalone=True` in their declaration: a utility called by name or by importing its module that no Sim path reaches by design (a host table, a reader, a leaf of a resident program no step builds, a layer on top of an entry class). Their row reads "standalone utility, no Sim path runs it". The Sim does not reach 5 other public operators (`ns.ops.get(name).wired` is False).
+64 public operators declare `standalone=True` in their declaration: a utility called by name or by importing its module that no Sim path reaches by design (a host table, a reader, a leaf of a resident program no step builds, a layer on top of an entry class). Their row reads "standalone utility, no Sim path runs it". The Sim does not reach 2 other public operators (`ns.ops.get(name).wired` is False).
 
 ## Topics
 

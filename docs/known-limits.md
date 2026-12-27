@@ -327,7 +327,8 @@ See [Speed and benchmarks](guide/speed.md).
 - Only the text form of USD (`.usda`) is read. `.usd`, `.usdc` and `.usdz` files raise
   `ns.errors.UnsupportedModelError`; export the stage as `.usda` first.
 - A rigid stage holds Cube, Sphere and Cylinder bodies, fixed, revolute, prismatic and six-axis joints with
-  their limits, and at most one physics scene. Meshes, joint drives, physics materials and collision groups
+  their limits and force drives, collision groups that filter whole body pairs, and at most one physics scene.
+  Meshes, physics materials, acceleration drives and collision groups that filter only part of a body pair
   are not read. The model uses the CG solver with islands disabled.
 - `ns.Scene` does not read USD; use `ns.Sim` or `ns.usd.load`. On the simulator and trainium a stage needs at
   least one moving degree of freedom.

@@ -13,7 +13,7 @@ OPERATOR = Operator(
     reference=(),
     kernel=(),
     static=(),
-    host=("CollisionGroups", "parse_usda_collision_groups"),
+    host=("CollisionGroups", "resolve_collision_groups", "parse_usda_collision_groups"),
     device_entry=None,
     status="reference",
     internal=False,
@@ -121,7 +121,7 @@ class _Scene:
                 rule = self.take()
                 if rule not in ('"explicitOnly"', '"expandPrims"', '"expandPrimsAndProperties"'):
                     raise ValueError(f'invalid expansionRule: {rule}')
-                destination[field] = rule
+                destination[field] = rule[1:-1]
                 return
             if field == 'includeRoot' and dtype == 'bool':
                 value = self.take()
@@ -170,50 +170,64 @@ class _Scene:
                 self.take()
         self.take('}')
 
-    def expand(self):
-        graph = TopologicalSorter()
-        for name, fields in sorted(self.collections.items()):
-            graph.add(name)
-            for field in ('includes', 'excludes'):
-                for target in fields.get(field, ()):
-                    if target in self.collections:
-                        graph.add(name, target)
-                    elif target not in self.prims and target != '/':
-                        raise ValueError(f'dangling {name}:{field} target: {target}')
-        resolved = {}
-        try:
-            for name in graph.static_order():
-                fields = self.collections[name]
-                expand = fields.get('expansionRule') != '"explicitOnly"'
-                members = self.geoms.copy() if expand and fields.get('includeRoot') else set()
-                for field, update in (('includes', members.update), ('excludes', members.difference_update)):
-                    for target in fields.get(field, ()):
-                        if target in resolved:
-                            update(resolved[target])
-                        elif expand:
-                            prefix = target.rstrip('/') + '/'
-                            update(path for path in self.geoms if path == target or path.startswith(prefix))
-                        elif target in self.geoms:
-                            update((target,))
-                resolved[name] = members
-        except CycleError as error:
-            raise ValueError('collection cycle: ' + ' -> '.join(error.args[1])) from error
-        return resolved
-
     def table(self):
-        resolved = self.expand()
-        groups = dict(sorted(self.groups.items()))
-        members = {group: tuple(sorted(resolved[group + _COLLIDERS])) for group in groups}
-        pairs = set()
-        for group, targets in groups.items():
-            for target in targets:
-                if target not in groups:
-                    raise ValueError(f'invalid filtered group: {group} -> {target}')
-                for first in members[group]:
-                    for second in members[target]:
-                        if first != second:
-                            pairs.add((min(first, second), max(first, second)))
-        return CollisionGroups(tuple(sorted(self.geoms)), members, groups, tuple(sorted(pairs)))
+        return resolve_collision_groups(self.prims, self.geoms, self.collections, self.groups)
+
+
+def _expand(prims, geoms, collections):
+    graph = TopologicalSorter()
+    for name, fields in sorted(collections.items()):
+        graph.add(name)
+        for field in ('includes', 'excludes'):
+            for target in fields.get(field, ()):
+                if target in collections:
+                    graph.add(name, target)
+                elif target not in prims and target != '/':
+                    raise ValueError(f'dangling {name}:{field} target: {target}')
+    resolved = {}
+    try:
+        for name in graph.static_order():
+            fields = collections[name]
+            expand = fields.get('expansionRule') != 'explicitOnly'
+            members = set(geoms) if expand and fields.get('includeRoot') else set()
+            for field, update in (('includes', members.update), ('excludes', members.difference_update)):
+                for target in fields.get(field, ()):
+                    if target in resolved:
+                        update(resolved[target])
+                    elif expand:
+                        prefix = target.rstrip('/') + '/'
+                        update(path for path in geoms if path == target or path.startswith(prefix))
+                    elif target in geoms:
+                        update((target,))
+            resolved[name] = members
+    except CycleError as error:
+        raise ValueError('collection cycle: ' + ' -> '.join(error.args[1])) from error
+    return resolved
+
+
+def resolve_collision_groups(prims, geoms, collections, groups) -> CollisionGroups:
+    """Resolve collections and PhysicsCollisionGroup relations already read from a stage into a pair table.
+
+    ``prims`` holds every prim path and ``geoms`` the geometry prim paths. ``collections`` maps
+    ``<prim>.collection:<name>`` to its authored fields: ``includes`` and ``excludes`` (tuples of absolute paths,
+    prims or other collections), ``expansionRule`` (``explicitOnly``, ``expandPrims`` or
+    ``expandPrimsAndProperties``) and ``includeRoot``. ``groups`` maps each group path to the group paths it filters;
+    the members of a group are its collection ``<group>.collection:colliders``. ``parse_usda_collision_groups`` and
+    ``ns.usd.compile`` both resolve through this function.
+    """
+    resolved = _expand(prims, geoms, collections)
+    groups = dict(sorted(groups.items()))
+    members = {group: tuple(sorted(resolved.get(group + _COLLIDERS, ()))) for group in groups}
+    pairs = set()
+    for group, targets in groups.items():
+        for target in targets:
+            if target not in groups:
+                raise ValueError(f'invalid filtered group: {group} -> {target}')
+            for first in members[group]:
+                for second in members[target]:
+                    if first != second:
+                        pairs.add((min(first, second), max(first, second)))
+    return CollisionGroups(tuple(sorted(geoms)), members, groups, tuple(sorted(pairs)))
 
 
 def parse_usda_collision_groups(text: str) -> CollisionGroups:

@@ -142,9 +142,12 @@ def compile(source: Source) -> loader.mujoco.MjModel:
     """Compile a rigid USDA stage into a ``mujoco.MjModel``.
 
     The stage holds Cube, Sphere and Cylinder prims with rigid body, mass and collision schemas, physics
-    joints (fixed, revolute, prismatic and generic six-axis joints with limits) and at most one physics
-    scene. Body poses define joint zero; a body without a joint is free. Prim paths become the model names,
-    and joint names carry an axis suffix such as ``/Arm/Hinge:rotY``. Missing limit sides stay infinite.
+    joints (fixed, revolute, prismatic and generic six-axis joints with limits and force drives), collision
+    groups and at most one physics scene. Body poses define joint zero; a body without a joint is free. Each
+    force drive becomes an actuator ``<joint>:<axis>:drive`` (``ctrl = 0`` holds the authored targets), and
+    two bodies whose collider pairs a collision group filters get a contact exclude. Prim paths become the
+    model names, and joint names carry an axis suffix such as ``/Arm/Hinge:rotY``. Missing limit sides stay
+    infinite.
     ``TetMesh``, ``Points`` and ``BasisCurves`` prims (the deformable inputs) are skipped, so one stage can
     also feed :func:`tet_meshes`, :func:`particles` and :func:`curves`.
 

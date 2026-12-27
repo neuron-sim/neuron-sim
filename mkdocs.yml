@@ -172,3 +172,4 @@ nav:
       - Device scene size design: design/device-scene-size.md
       - Wiring audit A (actuation, pbd, sensors, mpm, solver, render): design/wiring-audit-a.md
       - Wiring audit B (coupling, fem, sph, cloth, contact, cable, envs, io, rigid, constraint, runtime): design/wiring-audit-b.md
+      - Wiring audit C (the last public operators the Sim did not reach): design/wiring-audit-c.md

@@ -12,8 +12,10 @@ from neuron_sim.ops.operator import Operator
 from neuron_sim.runtime import loader
 from neuron_sim.runtime.device_names import canonical
 from neuron_sim.io.usd_physics import usd_physics_scene as physics
+from neuron_sim.io.usd_physics.usd_collision_groups import resolve_collision_groups
 from neuron_sim.io.usd_physics.usd_compound_mass import LocalPose, UsdBody, UsdShape, load_usd_compound_mass
 from neuron_sim.io.usd_physics.usd_dof_limits import usd_dof_limits
+from neuron_sim.io.usd_physics.usd_joint_drives import read_usd_joint_drives
 from neuron_sim.io.usd_physics.usd_six_axis_joint import AXES
 from neuron_sim.io.usd.usd_xform_declarations import read_xform_declarations
 from neuron_sim.io.usd_physics.usda_joint_scene import UsdaJoint, UsdaJointLimit, UsdaJointScene
@@ -36,14 +38,25 @@ _SHAPES = {'Sphere': 'sphere', 'Cube': 'box', 'Cylinder': 'cylinder'}
 # Prims the other readers read (ns.usd.tet_meshes, particles, curves, meshes): the rigid scene skips them.
 _DEFORMABLE = ('TetMesh', 'Points', 'BasisCurves', 'Mesh')
 _JOINTS = {'PhysicsJoint', 'PhysicsFixedJoint', 'PhysicsRevoluteJoint', 'PhysicsPrismaticJoint'}
+# A collision group: its colliders collection and the groups it filters, resolved by usd_collision_groups into
+# body-pair contact excludes.
+_GROUP = 'PhysicsCollisionGroup'
+_GROUP_RELATIONS = ('physics:filteredGroups', 'collection:colliders:includes', 'collection:colliders:excludes')
+_GROUP_FIELDS = frozenset((*_GROUP_RELATIONS, 'collection:colliders:expansionRule', 'collection:colliders:includeRoot'))
 # Every prim type a rigid stage may hold. Any other type (a camera, a light, a material) is not read.
-_KINDS = frozenset(('Scope', 'Xform', 'PhysicsScene', *_SHAPES, *_JOINTS, *_DEFORMABLE))
+_KINDS = frozenset(('Scope', 'Xform', 'PhysicsScene', _GROUP, *_SHAPES, *_JOINTS, *_DEFORMABLE))
 # Prims the rigid scene reads: inside a skipped deformable prim they are refused, not dropped.
-_READ_INSIDE = frozenset(('Scope', 'Xform', 'PhysicsScene', *_SHAPES, *_JOINTS))
+_READ_INSIDE = frozenset(('Scope', 'Xform', 'PhysicsScene', _GROUP, *_SHAPES, *_JOINTS))
 # Transform operations the reader knows but does not apply: refused as not read, not as malformed.
 _UNREAD_OPS = frozenset(('transform', *(f'{kind}{axis}' for kind in ('translate', 'scale') for axis in 'XYZ')))
 _APIS = {'PhysicsRigidBodyAPI', 'PhysicsMassAPI', 'PhysicsCollisionAPI'}
 _MASS = {'physics:mass', 'physics:density', 'physics:centerOfMass', 'physics:diagonalInertia', 'physics:principalAxes'}
+# PhysicsDriveAPI instances: the attributes read, and the instances each joint type takes (a generic joint takes one
+# per degree of freedom). usd_joint_drives converts them to SI; compile_usd emits one actuator per drive.
+_DRIVE = 'PhysicsDriveAPI:'
+_DRIVE_ATTRIBUTES = ('type', 'targetPosition', 'targetVelocity', 'stiffness', 'damping', 'maxForce')
+_DRIVE_KEY = re.compile(r'drive:(\w+):physics:(\w+)')
+_DRIVE_AXES = {'PhysicsRevoluteJoint': ('angular',), 'PhysicsPrismaticJoint': ('linear',), 'PhysicsJoint': AXES}
 _IDENTITY = np.array([1., 0., 0., 0.])
 _ZERO = np.zeros(3)
 
@@ -147,7 +160,7 @@ class _Layer(physics._Reader):
                 self.prim(path)
                 self.path = path
                 continue
-            if self.current == 'uniform':
+            if self.current == 'uniform' or self.current == 'prepend' and kind == _GROUP:
                 self.take()
             dtype = self.take()
             if self.current == '[':
@@ -218,6 +231,21 @@ def _decode(dtype, key, value):
         return _token(value)
     elif key.endswith('Enabled') and dtype == 'bool' and value in ('true', 'false', '0', '1'):
         return value in ('true', '1')
+    elif key in _GROUP_RELATIONS and dtype == 'rel':
+        targets = value if isinstance(value, list) else [] if value == 'None' else [value]
+        if all(isinstance(item, str) and re.fullmatch(r'</[^<>\s]*>', item) for item in targets):
+            return tuple(item[1:-1] for item in targets)
+    elif key == 'collection:colliders:expansionRule' and dtype == 'token':
+        return _token(value)
+    elif key == 'collection:colliders:includeRoot' and dtype == 'bool' and value in ('true', 'false', '0', '1'):
+        return value in ('true', '1')
+    elif (match := _DRIVE_KEY.fullmatch(key)) and match[2] in _DRIVE_ATTRIBUTES:
+        if match[2] == 'type' and dtype == 'token':
+            return _token(value)
+        if match[2] != 'type' and dtype == 'float':
+            if match[2] == 'maxForce' and value in ('inf', '+inf'):
+                return math.inf
+            return physics._number(value, key)
     elif key.startswith('xformOp:') or key in _MASS or re.fullmatch('physics:local(Pos|Rot)[01]', key):
         op = key.split(':')[1]
         if key.startswith('xformOp:') and op in _UNREAD_OPS:
@@ -282,8 +310,20 @@ def _values(values):
 
 
 def _joint(path, kind, schemas, fields, unit):
+    """The degree-of-freedom rows of one joint prim and its drives as ``(row axis, JointDrive)`` pairs in SI units.
+
+    A ``PhysicsDriveAPI:<instance>`` names ``angular`` on a revolute joint, ``linear`` on a prismatic joint and one
+    of ``AXES`` on a generic ``PhysicsJoint``; a fixed joint takes none. Its attributes are converted by
+    ``usd_joint_drives.read_usd_joint_drives`` at the stage's ``metersPerUnit``.
+    """
     allowed = {'physics:body0', 'physics:body1', 'physics:jointEnabled', 'physics:localPos1', 'physics:localRot1',
                'physics:localPos0', 'physics:localRot0'}
+    instances = [api.removeprefix(_DRIVE) for api in schemas if api.startswith(_DRIVE)]
+    schemas = [api for api in schemas if not api.startswith(_DRIVE)]
+    for instance in instances:
+        if instance not in _DRIVE_AXES.get(kind, ()):
+            raise ValueError(f'{path}: invalid drive API {_DRIVE}{instance} on a {kind}')
+        allowed.update(f'drive:{instance}:physics:{name}' for name in _DRIVE_ATTRIBUTES)
     limits = []
     selected = None
     if kind == 'PhysicsJoint':
@@ -305,7 +345,37 @@ def _joint(path, kind, schemas, fields, unit):
     if fields.keys() - allowed or not fields.get('physics:jointEnabled', True):
         raise ValueError(f'{path}: unsupported or unapplied joint property {fields.keys() - allowed}')
     table, = usd_dof_limits(UsdaJointScene(unit, (UsdaJoint(path, tuple(limits)),)))
-    return [row for row in table.axes if kind == 'PhysicsJoint' or row.axis == selected]
+    rows = [row for row in table.axes if kind == 'PhysicsJoint' or row.axis == selected]
+    descriptions = [{'joint_path': path, 'axis': instance,
+                     **{name: fields[key] for name in _DRIVE_ATTRIBUTES
+                        if (key := f'drive:{instance}:physics:{name}') in fields}} for instance in instances]
+    drives = [(selected or drive.axis, drive) for drive in read_usd_joint_drives(descriptions, meters_per_unit=unit)]
+    order = [row.axis for row in table.axes]
+    return rows, sorted(drives, key=lambda item: order.index(item[0]) if item[0] in order else len(order))
+
+
+def _actuator(parent, key, drive, kilograms):
+    """Emit the actuator of one force drive on the MJCF joint ``key``: force = kp (tp + ctrl - q) + kd (tv - qdot).
+
+    With ``ctrl = 0`` it is the authored drive. ``ctrl`` moves the position target; on a drive without stiffness it
+    moves the velocity target (gain kd). A drive without stiffness and damping exerts no force and emits nothing.
+    ``maxForce`` limits the actuator force. Acceleration drives scale by the joint inertia, which an actuator does not
+    express: they raise NotImplementedError. Stiffness, damping and force scale with ``kilogramsPerUnit``.
+    """
+    if drive.mode == 'acceleration':
+        raise NotImplementedError(f'{drive.joint_path}: acceleration drive {drive.axis}; author type "force"')
+    if drive.enabled is False:
+        return
+    kp, kd = (kilograms * float(value or 0.) for value in (drive.stiffness, drive.damping))
+    if not kp and not kd:
+        return
+    target = sum(gain * float(value or 0.) for gain, value in ((kp, drive.target_position), (kd, drive.target_velocity)))
+    node = ET.SubElement(parent, 'general', name=f'{key}:drive', joint=key, gaintype='fixed', gainprm=str(kp or kd),
+                         biastype='affine', biasprm=_values([target, -kp, -kd]))
+    if drive.max_force is not None and math.isfinite(drive.max_force):
+        limit = kilograms * float(drive.max_force)
+        node.set('forcelimited', 'true')
+        node.set('forcerange', _values([-limit, limit]))
 
 
 def _frame(fields, relative, path):
@@ -352,9 +422,15 @@ def _objects(prims, unit):
     poses = {'': (_ZERO, _IDENTITY)}
     owners = {'': None}
     scaled = set()
-    bodies, joints, shapes = {}, {}, defaultdict(list)
+    bodies, joints, shapes, groups = {}, {}, defaultdict(list), {}
     for path, (kind, raw, fields) in prims.items():
         schemas = list(map(_token, raw))
+        if kind == _GROUP:
+            if set(schemas) - {'CollectionAPI:colliders'} or fields.keys() - _GROUP_FIELDS:
+                raise NotImplementedError(f'{path}: unsupported collision group schemas {schemas} or properties '
+                                          f'{sorted(fields.keys() - _GROUP_FIELDS)}')
+            groups[path] = fields
+            continue
         if kind == 'PhysicsScene':
             if schemas or fields.keys() - physics._TYPES.keys():
                 raise ValueError(f'{path}: invalid scene properties')
@@ -364,11 +440,11 @@ def _objects(prims, unit):
                 raise NotImplementedError(f'{path}: schemas {schemas} on a {kind}; the rigid scene reads none')
             continue
         if kind in _JOINTS:
-            rows = _joint(path, kind, schemas, fields, unit)
+            rows, drives = _joint(path, kind, schemas, fields, unit)
             child = fields.get('physics:body1')
             if not child or child in joints:
                 raise ValueError(f'{path}: expected unique body1')
-            joints[child] = path, rows, fields
+            joints[child] = path, rows, fields, drives
             continue
         if kind not in ('Scope', 'Xform', *_SHAPES) or set(schemas) - _APIS:
             raise NotImplementedError(f'{path}: unsupported {kind} or schemas {schemas}')
@@ -407,7 +483,43 @@ def _objects(prims, unit):
             raise ValueError(f'{path}: unsupported properties {fields.keys() - allowed}')
     if not bodies or joints.keys() - bodies.keys():
         raise ValueError('missing rigid body or unresolved body1')
-    return poses, bodies, joints, shapes
+    return poses, bodies, joints, shapes, groups
+
+
+def _excludes(prims, shapes, groups):
+    """Body pairs ``(body, body)`` (None for the world) whose contacts the collision groups filter.
+
+    ``usd_collision_groups.resolve_collision_groups`` gives the filtered pairs of shape prims. A body pair becomes a
+    contact exclude when every pair of its colliders is filtered; a body pair with some filtered and some unfiltered
+    collider pairs raises NotImplementedError, since an exclude acts on whole bodies. Pairs on one body never touch.
+    """
+    if not groups:
+        return []
+    owners = {shape.path: owner for owner, items in shapes.items() for shape, _, _ in items}
+    colliders = defaultdict(int)
+    for owner, items in shapes.items():
+        colliders[owner] += sum(bool(collision) for _, _, collision in items)
+    enabled = {shape.path for items in shapes.values() for shape, _, collision in items if collision}
+    collections = {f'{path}.collection:colliders': {
+        'includes': fields.get('collection:colliders:includes', ()),
+        'excludes': fields.get('collection:colliders:excludes', ()),
+        'expansionRule': fields.get('collection:colliders:expansionRule', 'expandPrims'),
+        'includeRoot': fields.get('collection:colliders:includeRoot', False)} for path, fields in groups.items()}
+    table = resolve_collision_groups(set(prims), set(owners), collections,
+                                     {path: fields.get('physics:filteredGroups', ()) for path, fields in groups.items()})
+    filtered = defaultdict(int)
+    for first, second in table.filtered_pairs:
+        pair = owners[first], owners[second]
+        if first in enabled and second in enabled and pair[0] != pair[1]:
+            filtered[tuple(sorted(pair, key=lambda owner: owner or ''))] += 1
+    excludes = []
+    for (first, second), count in sorted(filtered.items(), key=lambda item: (item[0][0] or '', item[0][1] or '')):
+        if count != colliders[first] * colliders[second]:
+            raise NotImplementedError(f'collision groups filter {count} of the {colliders[first] * colliders[second]} '
+                                      f'collider pairs of {first or "the world"} and {second or "the world"}; a '
+                                      'contact exclude acts on whole bodies')
+        excludes.append((first, second))
+    return excludes
 
 
 def compile_usd(source):
@@ -416,13 +528,18 @@ def compile_usd(source):
     Joint edges point from body0 (omitted for world) to body1. Generic joints
     use intrinsic XYZ slides then hinges in the child joint frame. An unbound
     rigid body is free. Paths, including joint axis suffixes, are MJCF names.
+    A PhysicsCollisionGroup that filters every collider pair of two bodies
+    becomes a contact exclude of those bodies (see ``_excludes``).
+    Each force drive (PhysicsDriveAPI) becomes one actuator named
+    ``<joint>:<axis>:drive``, in joint order; ``ctrl = 0`` holds the authored
+    targets (see ``_actuator``).
     """
     layer = _Layer(source)
     stage = layer.read(str(source) if isinstance(source, Path) else '<memory>')
     if len(stage.scenes) > 1:
         raise NotImplementedError('multiple physics scenes')
     unit = stage.meters_per_unit
-    poses, bodies, joints, shapes = _objects(layer.prims, unit)
+    poses, bodies, joints, shapes, groups = _objects(layer.prims, unit)
     root = ET.Element('mujoco')
     ET.SubElement(root, 'compiler', angle='radian')
     option = ET.SubElement(root, 'option', solver='CG', iterations='10', ls_iterations='4')
@@ -442,6 +559,7 @@ def compile_usd(source):
         children[parent].append(path)
     equal = {}
     nodes = {None: world}
+    driven = []
 
     def emit(parent):
         for path in children[parent]:
@@ -454,8 +572,13 @@ def compile_usd(source):
             if path not in joints:
                 ET.SubElement(node, 'freejoint', name=path)
             else:
-                name, rows, fields = joints[path]
+                name, rows, fields, drives = joints[path]
                 anchor, frame = _frame(fields, relative, name)
+                axes = {row.axis for row in rows if row.state != 'locked'}
+                for axis, drive in drives:
+                    if axis not in axes:
+                        raise ValueError(f'{name}: drive {drive.axis} on a locked or missing axis {axis}')
+                    driven.append((f'{name}:{axis}', drive))
                 for row in rows:
                     if row.state == 'locked':
                         continue
@@ -494,6 +617,15 @@ def compile_usd(source):
             ET.SubElement(nodes[owner], 'geom', type=shape.kind, name=shape.path, size=_values(size),
                           pos=_values(pos), quat=_values(quat),
                           contype=str(int(collision)), conaffinity=str(int(collision)))
+    excludes = _excludes(layer.prims, shapes, groups)
+    if excludes:
+        contact = ET.SubElement(root, 'contact')
+        for first, second in excludes:
+            ET.SubElement(contact, 'exclude', body1=first or 'world', body2=second or 'world')
+    if driven:
+        actuators = ET.SubElement(root, 'actuator')
+        for key, drive in driven:
+            _actuator(actuators, key, drive, layer.kilograms)
     model = loader.compile_source(ET.tostring(root, encoding='unicode'))
     for key, value in equal.items():
         model.joint(key).range[:] = value

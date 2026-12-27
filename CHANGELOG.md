@@ -15,6 +15,16 @@ simulator or a chip.
 
 ### Added
 
+- `ns.usd.compile` (and `ns.Sim("stage.usda")`) reads joint drives and collision groups. A force
+  `PhysicsDriveAPI` becomes an actuator `<joint>:<axis>:drive` whose `ctrl = 0` holds the authored targets
+  (`ctrl` moves the position target); acceleration drives are refused. A `PhysicsCollisionGroup` that filters
+  every collider pair of two bodies becomes a contact exclude; a partial filter is refused. Both were refused
+  before. Checked against MJCF trajectories on cpu and the simulator, not yet on a chip.
+- An operator declaration takes `standalone=True` for a utility called by name that no Sim path reaches by
+  design; the manifest writes it, `tools/build_manifest.py` refuses it on a unit the Sim reaches, and the catalogue
+  says it. 64 public operators declare it; `docs/design/wiring-audit-c.md` lists them, the two wired readers
+  above and the two dead or duplicate operators. Public operators neither wired nor standalone: 68 before, 2 now.
+
 - `python -m neuron_sim.ops.toolchain` prints the installed toolchain and, for each device, whether it is ready.
   `--require <device>` exits with status 1 and prints the reasons and the install command when the device is not ready;
   `--json` prints the same facts as JSON.
