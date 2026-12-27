@@ -2,17 +2,20 @@
 
 Audit of 2026-12-27. Scope: the **68 public operators** (`internal=False`) that `neuron_sim/ops/_manifest.py`
 still marked `wired: False` after audits [A](wiring-audit-a.md) and [B](wiring-audit-b.md). Each one is now wired
-with a test, declared a standalone utility in its own declaration, or listed here as dead or a duplicate. Nothing
-was deleted.
+with a test, declared a standalone utility in its own declaration, listed here as dead or a duplicate, or listed
+here as still open (it should be reached by the Sim once a named prerequisite exists, so it is not declared
+standalone and its catalogue row reads "not reachable from a Sim yet"). Nothing was deleted.
 
 | Outcome | Operators |
 |---|---:|
 | Wired into the Sim, with tests | 2 |
-| Declared `standalone=True` | 64 |
+| Declared `standalone=True` | 57 |
 | Dead or a duplicate (listed below, kept) | 2 |
+| Still open: not reached yet, waits for a prerequisite (listed below) | 7 |
 | **All** | **68** |
 
-After this audit the manifest has 1,319 public operators: 1,253 wired, 64 standalone, 2 neither (the two below).
+After this audit the manifest has 1,319 public operators: 1,253 wired, 57 standalone, 9 neither (the dead or
+duplicate two and the seven still open).
 278 building blocks (`internal=True`) still read `wired: False`; they are outside this audit.
 
 ## What changed
@@ -38,9 +41,9 @@ calls, so the Sim reaches them over static imports. Audit B had them as class c.
 | Operator | Wired as | Tests |
 |---|---|---|
 | `usd_joint_drives` | `PhysicsDriveAPI` on a joint is no longer refused. `angular` on a revolute joint, `linear` on a prismatic joint, `transX` ... `rotZ` on a generic joint. `read_usd_joint_drives` converts the attributes to SI (degrees, the stage's `metersPerUnit`; `kilogramsPerUnit` scales gains and force). Each force drive becomes one MJCF `general` actuator `<joint>:<axis>:drive`, in joint order: gain kp, affine bias `(kp tp + kd tv, -kp, -kd)`, `forcerange` from a finite `maxForce`. So force = kp (tp + ctrl - q) + kd (tv - qdot); `ctrl = 0` is the authored drive, `ctrl` moves the position target (the velocity target on a drive with zero stiffness, gain kd). A drive with zero stiffness and damping adds no actuator. Acceleration drives (inertia-scaled) raise NotImplementedError. A drive on a locked axis, or a drive instance that does not fit its joint, raises ValueError. | `tests/io/usd/test_usd_drives_and_groups.py`: linear drive with and without a force limit, and angular drive with degree conversion and a target velocity, each a 3-step trajectory against an independently written MJCF actuator on reference and simulator (7 environments). Also: `ctrl` moves the target, velocity-only gain, `kilogramsPerUnit`, generic-joint order, no-gain drives, six refusals. The trajectory check tells a drive with and without its force limit apart (qpos error 1.8 times the tolerance). |
-| `usd_collision_groups` | `PhysicsCollisionGroup` prims are read: `collection:colliders` includes and excludes, expansion rule, `includeRoot`, `physics:filteredGroups`, from the stage and its sublayers. The reader's resolution step is now `resolve_collision_groups(prims, geoms, collections, groups)`; `parse_usda_collision_groups` and compile both call it. Two bodies (the world for static geometry) whose collider pairs are all filtered get `<contact><exclude>`. A body pair with some filtered and some unfiltered collider pairs raises NotImplementedError, since an exclude acts on whole bodies. Other collections and group properties (`invertFilteredGroups`, `mergeGroup`) are refused. | `tests/io/usd/test_usd_drives_and_groups.py`: two overlapping free spheres, filtered by a self-filtering group or a one-direction pair, and an unfiltered pair, each a trajectory against MJCF with and without the exclude, on reference and simulator. The check separates the two (qpos error 59 times the tolerance). Also: a static ground, a group in a sublayer, a partial filter refused, a whole-body filter accepted, four refusals. The reader's own 27 tests pass unchanged. |
+| `usd_collision_groups` | `PhysicsCollisionGroup` prims are read: `collection:colliders` includes and excludes, expansion rule, `includeRoot`, `physics:filteredGroups`, from the stage and its sublayers; a `prepend` list of targets in a stronger layer adds to the targets of the weaker ones, and an `expansionRule` outside the three USD tokens is refused. The reader's resolution step is now `resolve_collision_groups(prims, geoms, collections, groups)`; `parse_usda_collision_groups` and compile both call it. Two bodies (the world for static geometry) whose collider pairs are all filtered get `<contact><exclude>`. A body pair with some filtered and some unfiltered collider pairs raises NotImplementedError, since an exclude acts on whole bodies. Other collections and group properties (`invertFilteredGroups`, `mergeGroup`) are refused. | `tests/io/usd/test_usd_drives_and_groups.py`: two overlapping free spheres, filtered by a self-filtering group or a one-direction pair, and an unfiltered pair, each a trajectory against MJCF with and without the exclude, on reference and simulator. The check separates the two (qpos error 59 times the tolerance). Also: a static ground, a group in a sublayer, a partial filter refused, a whole-body filter accepted, a root-layer `prepend` composing over a sublayer (and an explicit list replacing it), five refusals. The reader's own 27 tests pass unchanged. |
 
-All 1,366 USD tests (`tests/io/usd*`, `tests/api/test_usd.py`, `tests/api/test_sim_usda.py`) pass on reference and
+All 1,369 USD tests (`tests/io/usd*`, `tests/api/test_usd.py`, `tests/api/test_sim_usda.py`; 9 more that need the Neuron compiler skip) pass on reference and
 the simulator. No chip run was made for this audit; the actuator and exclude paths these stages use are the ones an
 MJCF model with the same elements uses.
 
@@ -54,10 +57,27 @@ MJCF model with the same elements uses.
 Neither is declared standalone. In the catalogue `usd_mass_properties` reads "not reachable from a Sim yet" (io
 has no option table) and `resident_contact_overflow` keeps the by-name text of its contact table row.
 
-## Standalone (64)
+## Still open, not declared standalone (7)
+
+Each of these should be reached by the Sim once the prerequisite in its row exists, so it is not declared standalone:
+its catalogue row reads "not reachable from a Sim yet" and it counts among the public operators the Sim does not
+reach. Status: `environment_clone` is verified on Trainium, the other six on the reference device only.
+
+| Operator | Topic | Audit | Evidence |
+|---|---|---|---|
+| `interface_control_outcome` | envs | B | Host code the caller uses with GymBatch, JointBackend or envs.Scene; none of the three entry modules imports it. Used by: nothing. Tests: 1. Wiring it as a GymBatch `frame_skip` option needs a decision: whether `max_episode_steps` counts control or physics steps, and the state of rows that end mid-period. |
+| `environment_clone` | io | B | `Sim.clone` copies rows with `state_branch` (`sim.py`, `Sim.clone`), not with this unit. It adds per-field inherit / reset-from-template policies and generation counters that `Sim.clone` does not offer. Wiring needs an API decision: `Sim.clone(..., inherit=, reset=, template=)`. |
+| `usd_analytic_shapes` | io | B | Reader of analytic shapes in USDA text, callable on its own. `ns.usd.compile` reads Cube, Sphere and Cylinder itself and refuses Capsule; capsule bodies in compile need capsule mass and inertia in `usd_compound_mass` first (open, below). |
+| `usd_mesh_mass` | io | B | Not reachable: rigid compile skips plain Mesh prims, so there is no mesh collider to give mass to. Wiring needs Mesh colliders in `ns.usd.compile` first; this unit then gives their mass and inertia. |
+| `usd_mesh_topology` | io | B | Not reachable. `ns.usd.meshes` reads Mesh prims with `usda_mesh`, which refuses non-triangle faces; this reader triangulates simple planar polygons with a face map. Wiring needs a decision to switch `ns.usd.meshes` (cloth input) to it, with tests that triangle meshes read the same. |
+| `usd_physics_materials` | io | B | Not reachable: materials are bound to Mesh prims, which rigid compile skips. Wiring needs Mesh colliders in compile, then friction / restitution per geom from the bound material. |
+| `usd_regular_terrain` | io | B | Not reachable. Wiring needs `ns.usd.compile` to turn a regular triangle grid Mesh into a height-field geom (today the rigid scene skips Mesh prims). |
+
+## Standalone (57)
 
 Each row's declaration now holds `standalone=True`. Evidence comes from audit A or B (column "Audit"), checked
-again for this pass: none of them is reached by the Sim after the changes above. By topic: contact 5, envs 25, io 7, render 4, rigid 4, runtime 3, sensors 5, solver 11.
+again for this pass: none of them is reached by the Sim after the changes above. By topic: contact 5, envs 24, io 1, render 4, rigid 4, runtime 3, sensors 5, solver 11. By status: 20 verified on
+Trainium, 37 on the reference device only.
 
 | Operator | Topic | Audit | Evidence |
 |---|---|---|---|
@@ -83,7 +103,6 @@ again for this pass: none of them is reached by the Sim after the changes above.
 | `gym_step_extension` | envs | B | Host code the caller uses with GymBatch, JointBackend or envs.Scene; none of the three entry modules imports it. Used by: `backend_step_extension`, `scene_step_extension`. Tests: 10. Wraps a GymBatch with post-integration batch views; opt-in by construction. |
 | `gym_terminal_observation` | envs | B | Host code the caller uses with GymBatch, JointBackend or envs.Scene; none of the three entry modules imports it. Used by: nothing. Tests: 2. Overlaps `GymBatch.step`, which builds `info['final_observation']` itself. |
 | `gym_transition_binding` | envs | B | Host code the caller uses with GymBatch, JointBackend or envs.Scene; none of the three entry modules imports it. Used by: `checkpoint_episode_payload`. Tests: 2. |
-| `interface_control_outcome` | envs | B | Host code the caller uses with GymBatch, JointBackend or envs.Scene; none of the three entry modules imports it. Used by: nothing. Tests: 1. Wiring it as a GymBatch `frame_skip` option needs a decision: whether `max_episode_steps` counts control or physics steps, and the state of rows that end mid-period. |
 | `interface_scene_index` | envs | B | Host code the caller uses with GymBatch, JointBackend or envs.Scene; none of the three entry modules imports it. Used by: nothing. Tests: 1. |
 | `interface_step_identity` | envs | B | Host code the caller uses with GymBatch, JointBackend or envs.Scene; none of the three entry modules imports it. Used by: nothing. Tests: 3. |
 | `scene_command_batch` | envs | B | Host code the caller uses with GymBatch, JointBackend or envs.Scene; none of the three entry modules imports it. Used by: `scene_step_extension`. Tests: 2. |
@@ -92,12 +111,6 @@ again for this pass: none of them is reached by the Sim after the changes above.
 | `scene_entity_snapshot` | envs | B | Host code the caller uses with GymBatch, JointBackend or envs.Scene; none of the three entry modules imports it. Used by: nothing. Tests: 2. |
 | `scene_step_extension` | envs | B | Host code the caller uses with GymBatch, JointBackend or envs.Scene; none of the three entry modules imports it. Used by: nothing. Tests: 4. Wraps an envs.Scene. |
 | `archive_schema` | io | B | Host utility: describe, fingerprint and compare an archive's Data layout. `ns.save` / `ns.load` check compatibility with `archive_model_compat` and `state_archive`, which do not call it. Its own test only. |
-| `environment_clone` | io | B | `Sim.clone` copies rows with `state_branch` (`sim.py`, `Sim.clone`), not with this unit. It adds per-field inherit / reset-from-template policies and generation counters that `Sim.clone` does not offer. Wiring needs an API decision: `Sim.clone(..., inherit=, reset=, template=)`. |
-| `usd_analytic_shapes` | io | B | Reader of analytic shapes in USDA text, callable on its own. `ns.usd.compile` reads Cube, Sphere and Cylinder itself and refuses Capsule; capsule bodies in compile need capsule mass and inertia in `usd_compound_mass` first (open, below). |
-| `usd_mesh_mass` | io | B | Not reachable: rigid compile skips plain Mesh prims, so there is no mesh collider to give mass to. Wiring needs Mesh colliders in `ns.usd.compile` first; this unit then gives their mass and inertia. |
-| `usd_mesh_topology` | io | B | Not reachable. `ns.usd.meshes` reads Mesh prims with `usda_mesh`, which refuses non-triangle faces; this reader triangulates simple planar polygons with a face map. Wiring needs a decision to switch `ns.usd.meshes` (cloth input) to it, with tests that triangle meshes read the same. |
-| `usd_physics_materials` | io | B | Not reachable: materials are bound to Mesh prims, which rigid compile skips. Wiring needs Mesh colliders in compile, then friction / restitution per geom from the bound material. |
-| `usd_regular_terrain` | io | B | Not reachable. Wiring needs `ns.usd.compile` to turn a regular triangle grid Mesh into a height-field geom (today the rigid scene skips Mesh prims). |
 | `raster_camera_bindings` | render | A | table row standalone: raster port and per-camera pixel-interval tables of a resident raster workspace; not composed into a step. build needs the nki package (the simulator toolchain): it builds the raster_setup and raster kernels and traces their ports with the NKI compiler frontend. Host raster port tables; its only in-package consumer is render_resident_batches, itself by-name only. |
 | `ray_batch_bindings` | render | A | table row standalone: routing of dense ray batches to launch ports; not composed into a step. Host ray routing; its only in-package consumer is render_resident_batches, itself by-name only. |
 | `ray_launch_extent` | render | A | table row standalone: environment and ray bounds of one resident ray launch; not composed into a step. Host planning table for a resident program that no step builds; no consumer in the package, only its own test. |
@@ -131,7 +144,7 @@ again for this pass: none of them is reached by the Sim after the changes above.
 - **Four USD readers wait for Mesh colliders in `ns.usd.compile`**: `usd_mesh_mass`, `usd_physics_materials` and
   `usd_regular_terrain` give mass, friction and restitution, or a height field, to Mesh prims, which the rigid
   scene skips today. `usd_mesh_topology` could replace `usda_mesh` behind `ns.usd.meshes` (cloth input) once
-  triangle meshes are shown to read the same. All four are standalone readers until then.
+  triangle meshes are shown to read the same. All four stay callable by name until then.
 - **Capsules in `ns.usd.compile`** (`usd_analytic_shapes`): `usd_compound_mass` has no capsule mass or inertia yet.
 - **`environment_clone` and `interface_control_outcome`** are API decisions: `Sim.clone(..., inherit=, reset=,
   template=)` and a GymBatch `frame_skip` (does `max_episode_steps` count control or physics steps, and what

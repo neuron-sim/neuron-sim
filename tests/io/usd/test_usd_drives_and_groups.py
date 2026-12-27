@@ -164,6 +164,24 @@ def test_collision_groups_with_the_world_sublayers_and_partial_filters(tmp_path)
     assert whole.nexclude == 1
 
 
+@pytest.mark.parametrize('opinion,expected', [('prepend rel', 2), ('rel', 1)], ids=['prepend_composes', 'explicit'])
+def test_a_stronger_layer_prepends_filtered_groups_over_a_sublayer(tmp_path, opinion, expected):
+    # the sublayer filters A against B; the root adds C to A's filtered groups with a prepend list op, which keeps B,
+    # while an explicit list in the root replaces the sublayer's
+    groups = _groups(('A', '</Ball>', '</B>'), ('B', '</Other>', ''), ('C', '</Third>', ''))
+    (tmp_path / 'groups.usda').write_text(HEADER + groups.replace('prepend rel', 'rel'))
+    third = OTHER.replace('"Other"', '"Third"').replace('(0,0,30)', '(0,30,0)')
+    root = tmp_path / 'root.usda'
+    root.write_text(HEADER + '(subLayers=[@groups.usda@] upAxis="Z")' + SCENE + f'def Sphere "Ball" {APIS} '
+                    '{ double radius = 25 float physics:mass = 2 }' + OTHER + third
+                    + f'over "A" {{ {opinion} physics:filteredGroups = [</C>] }}')
+    model = compile_usd(root)
+    assert model.nexclude == expected
+    pairs = {tuple(sorted((model.body(int(item & 0xFFFF)).name, model.body(int(item >> 16)).name)))
+             for item in model.exclude_signature}
+    assert ('/Ball', '/Third') in pairs and (('/Ball', '/Other') in pairs) == (expected == 2)
+
+
 @pytest.mark.parametrize('source,error', [
     (BASE + OTHER + _groups(('Both', '</Missing>', '</Both>')), ValueError),
     (BASE + OTHER + _groups(('Both', '</Ball>', '</Nowhere>')), ValueError),
@@ -172,7 +190,10 @@ def test_collision_groups_with_the_world_sublayers_and_partial_filters(tmp_path)
      ValueError),
     (BASE + OTHER + _groups(('Both', '</Ball>', '</Both>')).replace('CollectionAPI:colliders', 'CollectionAPI:other'),
      NotImplementedError),
-], ids=['dangling_member', 'unknown_group', 'invert', 'other_collection'])
+    (BASE + OTHER + _groups(('Both', '</Ball>', '</Both>')).replace(
+        'rel collection:colliders:includes', 'uniform token collection:colliders:expansionRule = "bogus" '
+        'rel collection:colliders:includes'), ValueError),
+], ids=['dangling_member', 'unknown_group', 'invert', 'other_collection', 'expansion_rule'])
 def test_collision_group_refusals(source, error):
     with pytest.raises(error):
         compile_usd(source)

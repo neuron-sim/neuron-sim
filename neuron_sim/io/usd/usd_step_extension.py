@@ -42,6 +42,7 @@ _JOINTS = {'PhysicsJoint', 'PhysicsFixedJoint', 'PhysicsRevoluteJoint', 'Physics
 # body-pair contact excludes.
 _GROUP = 'PhysicsCollisionGroup'
 _GROUP_RELATIONS = ('physics:filteredGroups', 'collection:colliders:includes', 'collection:colliders:excludes')
+_EXPANSION_RULES = ('explicitOnly', 'expandPrims', 'expandPrimsAndProperties')
 _GROUP_FIELDS = frozenset((*_GROUP_RELATIONS, 'collection:colliders:expansionRule', 'collection:colliders:includeRoot'))
 # Every prim type a rigid stage may hold. Any other type (a camera, a light, a material) is not read.
 _KINDS = frozenset(('Scope', 'Xform', 'PhysicsScene', _GROUP, *_SHAPES, *_JOINTS, *_DEFORMABLE))
@@ -160,7 +161,9 @@ class _Layer(physics._Reader):
                 self.prim(path)
                 self.path = path
                 continue
-            if self.current == 'uniform' or self.current == 'prepend' and kind == _GROUP:
+            # a prepend list op on a collision group relation composes over the weaker layers' targets
+            prepended = self.current == 'prepend' and kind == _GROUP
+            if self.current == 'uniform' or prepended:
                 self.take()
             dtype = self.take()
             if self.current == '[':
@@ -178,6 +181,10 @@ class _Layer(physics._Reader):
                     raise ValueError(f'{path}: invalid {dtype} {key}')
                 continue
             fields[key] = _decode(dtype, key, value)
+            if prepended:
+                if key not in _GROUP_RELATIONS:
+                    raise NotImplementedError(f'{path}: prepend on {key}; only collision group relations compose')
+                fields[key] = tuple(dict.fromkeys((*fields[key], *base.get(key, ()))))
         self.take('}')
         base.update(fields)
 
@@ -235,7 +242,7 @@ def _decode(dtype, key, value):
         targets = value if isinstance(value, list) else [] if value == 'None' else [value]
         if all(isinstance(item, str) and re.fullmatch(r'</[^<>\s]*>', item) for item in targets):
             return tuple(item[1:-1] for item in targets)
-    elif key == 'collection:colliders:expansionRule' and dtype == 'token':
+    elif key == 'collection:colliders:expansionRule' and dtype == 'token' and _token(value) in _EXPANSION_RULES:
         return _token(value)
     elif key == 'collection:colliders:includeRoot' and dtype == 'bool' and value in ('true', 'false', '0', '1'):
         return value in ('true', '1')
