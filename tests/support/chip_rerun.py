@@ -34,12 +34,16 @@ its fixtures included, inside ``runtime.executor.using('trn')``:
 - ``kernel_contract_checks.simulator_only``, the witness the simulator tests open, asks :func:`active`: inside a
   chip module the NumPy reference may still not run in it, and the block must launch on the core (``launch=False``:
   must not launch at all);
-- at teardown the module must have launched at least once, and, for a unit ``test_<operator>`` of an operator that
-  builds kernels of its own, at least one of those launches must be the operator's: its kernel function is defined
-  in the operator or in an operator module it imports to build its kernel, its segment names it, or the operator's
-  code launched it. An operator whose ``build`` returned only data each time the module called it (numbers, arrays
-  and containers of them, as ``cylinder_model_interval``'s slot intervals, which a program the test builds reads)
-  builds no kernel of its own, so a launch of that program is enough.
+- at teardown, once a case of the module that launches ran in this process (a chip test that passed by a launch,
+  or a :func:`launched` block), the module must have launched at least once, and, for a unit ``test_<operator>``
+  of an operator that builds kernels of its own, at least one of those launches must be the operator's: its kernel
+  function is defined in the operator or in an operator module it imports to build its kernel, its segment names
+  it, or the operator's code launched it. An operator whose ``build`` returned only data each time the module
+  called it (numbers, arrays and containers of them, as ``cylinder_model_interval``'s slot intervals, which a
+  program the test builds reads) builds no kernel of its own, so a launch of that program is enough. A process
+  that ran only cases with no launch to make (a capacity guard that refuses before any launch, skipped below or
+  checked by a ``launch=False`` witness) has nothing to check at teardown: the chip suite runs in shards, and a
+  shard may hold only those.
 
 What passes. A chip test passes when the unit's checks pass and a launch reached the core in its body, in a fixture
 it uses (``tests/chip/conftest.py`` records the launches of each fixture setup), through a launcher function a
@@ -105,6 +109,7 @@ class _Run:
         self.callers = set()        # the modules on the Python stack of every launch
         self.codes = set()          # the code objects on the Python stack of every launch
         self.built = []             # what the operator's own build returned, each time the module called it
+        self.cases = 0              # cases of the module that ran in this process and passed by a launch
 
 
 _RUNS = []
@@ -133,6 +138,7 @@ def launched():
     yield block
     block.launches = run.launches - before
     assert block.launches, 'no kernel launch of the block reached the NeuronCore'
+    run.cases += 1
 
 
 @contextmanager
@@ -436,8 +442,9 @@ def _chip_module(request):
             yield run
         finally:
             _RUNS.remove(run)
-    assert run.launches, f'no kernel launch of {run.unit.__name__} reached the NeuronCore'
-    _own_kernel(run)
+    if run.cases:
+        assert run.launches, f'no kernel launch of {run.unit.__name__} reached the NeuronCore'
+        _own_kernel(run)
 
 
 # -- the tests ---------------------------------------------------------------------------------------------------
@@ -522,11 +529,14 @@ def _case(test, whole, inherited):
         assert run is not None, 'a chip test runs inside its module\'s _chip_module fixture'
         launches, idle = run.launches, run.idle
         test(*args, **kwargs)
-        if run.launches > launches or run.idle > idle:
+        if run.launches > launches:
+            run.cases += 1
             return
-        if any(run.setup.get(name) for name in request.fixturenames):
+        if run.idle > idle:
             return
-        if any(_launcher(run, request, name) for name in request.fixturenames):
+        if (any(run.setup.get(name) for name in request.fixturenames)
+                or any(_launcher(run, request, name) for name in request.fixturenames)):
+            run.cases += 1
             return
         pytest.skip(SKIP_IDLE)
 
