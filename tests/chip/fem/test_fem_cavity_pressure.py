@@ -2,9 +2,8 @@
 
 import pytest
 
-from tests.fem.loads import test_fem_cavity_pressure as simulator
-from tests.support.chip_mirror import on_chip
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-test_cavity = on_chip(simulator.test_cavity, level='nki')
+globals().update(rerun('tests.fem.loads.test_fem_cavity_pressure'))

@@ -4,8 +4,8 @@ reference and the same tolerances."""
 
 import pytest
 
-from tests.support.chip_replay_constraint import replay
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-globals().update(replay('tests.constraint.contact_rows.test_pyramid_slot_friction'))
+globals().update(rerun('tests.constraint.contact_rows.test_pyramid_slot_friction'))

@@ -2,9 +2,8 @@
 
 import pytest
 
-from tests.solver.postconstraint import test_tendon_user_body_wrench as simulator
-from tests.support import chip_replay_solver as chip_replay
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-chip_replay.replay_module(simulator, globals())
+globals().update(rerun('tests.solver.postconstraint.test_tendon_user_body_wrench'))

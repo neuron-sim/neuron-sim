@@ -3,8 +3,8 @@ launch on the chip, against the same reference and the same tolerances."""
 
 import pytest
 
-from tests.support.chip_replay import replay
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-globals().update(replay('tests.actuation.core.test_actuator_antagonistic'))
+globals().update(rerun('tests.actuation.core.test_actuator_antagonistic'))

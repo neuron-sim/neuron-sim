@@ -1,10 +1,13 @@
 """sph_divergence on Trainium: the simulator kernel cases of tests/sph/core/test_sph_divergence.py, launched on the chip.
 
 Each case checks the downloaded outputs against the reference with the simulator case's own assertions and
-tolerances; see tests/support/chip_cases.py.
+tolerances; see tests/support/chip_rerun.py.
 """
 
-from tests.sph.core import test_sph_divergence as simulator
-from tests.support.chip_cases import cases
+import pytest
 
-globals().update(cases(simulator))
+from tests.support.chip_rerun import rerun
+
+pytestmark = pytest.mark.chip
+
+globals().update(rerun('tests.sph.core.test_sph_divergence'))

@@ -5,8 +5,13 @@ import numpy as np
 import pytest
 
 from tests.contact.narrowphase import test_native_capsule_cylinder_candidates as simulated
+from tests.support.chip_rerun import launched, rerun
 
 pytestmark = pytest.mark.chip
+
+globals().update(rerun(simulated, exclude={
+    'test_candidates': 'it watches the NKI simulator run; restated below with the launch on the core',
+}))
 
 
 @pytest.mark.parametrize('indices,poses,nenv,start', [
@@ -15,9 +20,8 @@ pytestmark = pytest.mark.chip
     ((3,), ('public', 'deep', 'side_tie', 'diameter', 'separated'), 129, 5),
     ((4, 5), ('public', 'separated'), 7, 2),
 ], ids=['first-missing', '6-13', 'mixed', '11-8'])
-def test_candidates_on_trainium(indices, poses, nenv, start):
+def test_candidates(indices, poses, nenv, start):
     from neuron_sim.contact.narrowphase import native_capsule_cylinder_candidates as device
-    from tests.support import kernel_contract_checks as _testing
 
     specs = [(simulated.WITNESSES[idx], pose) for idx in indices for pose in poses]
     scenes = [simulated._scene(witness, pose, np.float32) for witness, pose in specs]
@@ -27,7 +31,7 @@ def test_candidates_on_trainium(indices, poses, nenv, start):
     kernel = device.build(G=group, geom_size=scenes[0][2], capacity=start + 8, interval=(start, 5), **scenes[0][5])
     geom = [np.stack([case[idx] for case in cases]).reshape(shape) for idx, shape in enumerate(kernel.shapes[:2])]
     seeds = [(-1 - np.arange(np.prod(shape), dtype=np.float32)).reshape(shape) for shape in kernel.shapes[2:]]
-    with _testing.trainium_only() as scope:
+    with launched() as block:
         outputs = kernel.simulate_batch(*geom, *seeds)
-    assert scope.launches == 1
+    assert block.launches == 1
     simulated._check(outputs, seeds, cases, start)

@@ -11,7 +11,7 @@ import numpy as np
 from neuron_sim import ops
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.runtime import launcher, layout, loader
-from tests.support import chip_replay, chip_replay_constraint
+from tests.support import chip_rerun
 from tests.support import fixtures as testing
 
 STAGES = {"subtree_vel": ("mj_fwdPosition", "mj_comVel"), "check_state": (), "velocity": ("mj_fwdPosition",),
@@ -49,10 +49,9 @@ def simulator_only(launch=True):
     """Test-only execution witness; fail even when a fallback agrees numerically.
 
     The reference is never allowed to run. ``launch=False`` is for calls with no kernel work (every sampled
-    output has zero elements): there the simulator must not launch either. ``launch=None`` only bars the reference
-    (a chip helper that counts the device launches itself). Inside ``executor.using('trn')``
-    (a simulator test run again on the chip, ``tests/support/chip_rerun.py``) the witness is the device launch
-    of ``neuron_sim.runtime.executor`` instead of the simulator.
+    output has zero elements): there the simulator must not launch either. Inside a chip module
+    (``tests/support/chip_rerun.py``, a unit's simulator tests run again on a NeuronCore) the witness is a
+    launch on the core instead of the simulator, and so it is inside ``executor.using('trn')``.
     """
     import nki._simulator as backend
 
@@ -64,11 +63,11 @@ def simulator_only(launch=True):
                  if unit.shape == "package" and unit.reference}
     numpy_ref |= {str(root.joinpath(*unit.module.split("."))) + ".py" for unit in units
                   if unit.shape == "module" and unit.reference and not unit.kernel}
-    # Inside a chip replay (tests.support.chip_replay or chip_replay_constraint), or with the executor on 'trn',
-    # launches go to a NeuronCore and the device launch is the witness.
-    replay = chip_replay.witness() or chip_replay_constraint.witness()
-    device = replay is not None or executor.current() == 'trn'
-    witness = replay or (executor._launch_on_device if device else backend.simulate_kernel).__code__
+    chip = chip_rerun.active()
+    device = chip is not None or executor.current() == 'trn'
+    # In a chip module every launch is counted there; elsewhere the witness is the code that launches.
+    witness = None if chip is not None else (executor._launch_on_device if device else backend.simulate_kernel).__code__
+    before = chip.launches if chip is not None else 0
     where = 'the Trainium core' if device else 'NKI simulator'
     called = False
     old = sys.getprofile()
@@ -87,144 +86,22 @@ def simulator_only(launch=True):
         yield
     finally:
         sys.setprofile(old)
+    if chip is not None:
+        called = chip.launches > before
     if launch:
         assert called, f"{where} did not execute"
-    elif launch is not None:
-        assert not called, f"{where} launched for a call with no work"
-
-
-@contextmanager
-def trainium_only(launch=True):
-    """The chip counterpart of :func:`simulator_only`: every standalone launch of the block runs on a NeuronCore.
-
-    The block runs inside ``runtime.executor.using('trn')``; neither the NumPy reference nor the NKI simulator may
-    run in it, and at least one launch must reach the device (none with ``launch=False``).
-    """
-    import nki._simulator as backend
-
-    from neuron_sim.runtime import executor
-
-    root = Path(_conv.__file__).resolve().parents[2]
-    units = [ops.get(name) for name in ops.names(internal=True)]
-    numpy_ref = {str(root.joinpath(*unit.module.split("."), "reference.py")) for unit in units
-                 if unit.shape == "package" and unit.reference}
-    numpy_ref |= {str(root.joinpath(*unit.module.split("."))) + ".py" for unit in units
-                  if unit.shape == "module" and unit.reference and not unit.kernel}
-    witness = backend.simulate_kernel.__code__
-    old = sys.getprofile()
-
-    def observe(frame, event, arg):
-        if event == "call":
-            if frame.f_code.co_filename in numpy_ref:
-                raise AssertionError("trainium launch called the reference")
-            if frame.f_code is witness:
-                raise AssertionError("trainium launch ran the NKI simulator")
-        if old is not None:
-            old(frame, event, arg)
-
-    with executor.using("trn") as scope:
-        sys.setprofile(observe)
-        try:
-            yield scope
-        finally:
-            sys.setprofile(old)
-    if launch:
-        assert scope.launches, "no launch reached the NeuronCore"
     else:
-        assert not scope.launches, "a NeuronCore launch for a call with no work"
-
-
-_FUNCTIONS = {}
-
-
-def launch_function(function, args, returns_tuple=None):
-    """Launch a bare NKI kernel function once on the NeuronCore, as ``nki.simulate(function)(*args)`` in the simulator.
-
-    For the probe kernels that simulator tests build without a ``conv.Kernel``; only inside :func:`trainium_only`.
-    The outputs come back in the function's return order with the shapes it declared, as one array when there is
-    exactly one (a tuple with ``returns_tuple=True``, for a function that returns a 1-tuple).
-    """
-    from tempfile import TemporaryDirectory
-
-    from neuron_sim.runtime import device as _device
-    from neuron_sim.runtime import executor
-    from neuron_sim.sim import Sim
-
-    scope = executor._SCOPE.get()
-    assert scope is not None and scope.device == "trn", "launch_function runs inside trainium_only()"
-    arrays = [np.ascontiguousarray(value) for value in args]
-    shapes = tuple(array.shape for array in arrays)
-    dtypes = tuple(array.dtype for array in arrays)
-    key = function, shapes, dtypes
-    runtime, session = _device._runtime()
-    if key not in _FUNCTIONS:
-        reads = tuple(f"input_{index}" for index in range(len(arrays)))
-        kernel = _conv.Kernel(getattr(function, "__name__", "kernel"), reads, (), 1, {}, 0, function, shapes,
-                              input_dtypes=dtypes)
-        with TemporaryDirectory(prefix="neuron_function_") as folder:
-            compiled, tensors = _device._compile_neff(kernel, folder)
-            model = runtime.NrtpyModel.load_from_neff(compiled.neff_path, core_id=_device._CORE)
-        sources = dict(zip(tensors, range(len(arrays)), strict=True))
-        targets = [(spec.name, tuple(int(axis) for axis in spec.shape)) for spec in compiled.output_specs]
-        _FUNCTIONS[key] = model, sources, targets
-    model, sources, targets = _FUNCTIONS[key]
-    buffers = Sim._buffers(dict.fromkeys(("bytes_in", "uploads", "bytes_out", "downloads"), 0))
-    inputs = {}
-    for name, info in model.input_tensors_info.items():
-        index = sources[name.removesuffix(".must_alias_input")]
-        assert arrays[index].nbytes == info.size and arrays[index].dtype == np.dtype(info.dtype), name
-        inputs[name] = buffers.write(array=arrays[index], name=name, core=_device._CORE).tensor_ref
-    results, outputs = [], {}
-    for name, shape in targets:
-        info = model.output_tensors_info[name]
-        ref = session.allocate_tensor(size=info.size, core_id=_device._CORE, name=name)
-        results.append((runtime.NrtpyTensor(ref, tuple(info.shape), np.dtype(info.dtype), name), shape))
-        outputs[name] = results[-1][0].tensor_ref
-    session.execute(model.model_ref, inputs, outputs)
-    scope.launches += 1
-    CHIP_BODY["launches"] += 1
-    values = tuple(buffers.read(tensor).reshape(shape) for tensor, shape in results)
-    return values if returns_tuple or len(values) != 1 else values[0]
-
-
-CHIP_BODY = {"armed": False, "launches": 0}
-
-
-def on_trainium(monkeypatch, returns_tuple=None):
-    """Run a simulator test body on the chip: its ``simulator_only`` witnesses become :func:`trainium_only`, and a
-    bare ``nki.simulate(function)(*args)`` inside them launches the function with :func:`launch_function`.
-
-    The NKI simulator itself is refused for the rest of the test, whichever way it is reached, and
-    ``tests/chip/conftest.py`` fails the test when no launch reached the NeuronCore.
-    """
-    import nki
-    from nki.framework import _simulate
-
-    from neuron_sim.runtime import executor
-
-    def refuse(self, *args, **kwargs):
-        raise AssertionError("a chip test ran the NKI simulator")
-
-    device = executor._launch_on_device
-
-    def counted(kernel, args):
-        CHIP_BODY["launches"] += 1
-        return device(kernel, args)
-
-    CHIP_BODY.update(armed=True, launches=0)
-    monkeypatch.setattr(_simulate.SimulateKernel, "__call__", refuse)
-    monkeypatch.setattr(executor, "_launch_on_device", counted)
-    monkeypatch.setattr(sys.modules[__name__], "simulator_only", trainium_only)
-    monkeypatch.setattr(nki, "simulate", lambda function: lambda *args: launch_function(function, args,
-                                                                                       returns_tuple))
+        assert not called, f"{where} launched for a call with no work"
+        if chip is not None:
+            chip.idle += 1
 
 
 @contextmanager
 def launches():
     """Record the kernel launches of the block: yields a list that gets the function of each launched kernel.
 
-    Here a launch is a call of ``nki.simulate``; a chip replay (``tests/support/chip_replay_solver.py``) records the
-    block's launches on the NeuronCore instead.
+    Here a launch is a call of ``nki.simulate``. In a chip module (``tests/support/chip_rerun.py``) every launch
+    enters ``nki.simulate`` too, so the list gets the kernels the block launched on the NeuronCore.
     """
     import nki
 

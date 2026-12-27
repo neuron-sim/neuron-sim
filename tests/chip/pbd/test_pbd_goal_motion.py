@@ -1,6 +1,9 @@
 """pbd_goal_motion on Trainium: its simulator tests with every kernel launch on the chip."""
 
-from tests.pbd.boundary import test_pbd_goal_motion as unit
-from tests.support.chip_rerun import export
+import pytest
 
-globals().update(export(unit))
+from tests.support.chip_rerun import rerun
+
+pytestmark = pytest.mark.chip
+
+globals().update(rerun('tests.pbd.boundary.test_pbd_goal_motion'))

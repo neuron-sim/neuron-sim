@@ -2,16 +2,8 @@
 
 import pytest
 
-from tests.fem.core import test_fem_consistent_mass as simulator
-from tests.support.chip_mirror import chip_fixture, on_chip
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-check = chip_fixture(simulator.check, 'nki')
-
-test_off_diagonal = on_chip(simulator.test_off_diagonal)
-test_shared = on_chip(simulator.test_shared)
-test_reversed_translation = on_chip(simulator.test_reversed_translation)
-test_masked_density = on_chip(simulator.test_masked_density)
-test_zero_motion = on_chip(simulator.test_zero_motion)
-test_dynamic_density = on_chip(simulator.test_dynamic_density)
+globals().update(rerun('tests.fem.core.test_fem_consistent_mass'))

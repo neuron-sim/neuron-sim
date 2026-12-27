@@ -5,9 +5,8 @@ The simulator cases of tests/render/core/test_raster_cylinder_depth.py, launched
 
 import pytest
 
-from tests.chip.render.entry import replay
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-# Its cases call the simulator directly through test_raster_setup.execute; here the kernel launches on the chip.
-replay('tests.render.core.test_raster_cylinder_depth', globals(), direct=('execute',))
+globals().update(rerun('tests.render.core.test_raster_cylinder_depth'))

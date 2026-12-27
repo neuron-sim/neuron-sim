@@ -1,6 +1,9 @@
 """pbd_edge_flip on Trainium: its simulator tests with every kernel launch on the chip."""
 
-from tests.pbd.scheduling import test_pbd_edge_flip as unit
-from tests.support.chip_rerun import export
+import pytest
 
-globals().update(export(unit))
+from tests.support.chip_rerun import rerun
+
+pytestmark = pytest.mark.chip
+
+globals().update(rerun('tests.pbd.scheduling.test_pbd_edge_flip'))

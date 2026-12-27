@@ -4,25 +4,29 @@ simulator test's checks."""
 import pytest
 
 from tests.rigid.loads import test_impulse_envelope as simulated
+from tests.support.chip_rerun import launched, rerun
 
 pytestmark = pytest.mark.chip
+
+globals().update(rerun(simulated, exclude={
+    'test_impulse_envelope': 'restated below with the launch count of every frame',
+}))
 
 
 @pytest.fixture
 def launches(monkeypatch):
-    from tests.support import kernel_contract_checks as _testing
-
+    """Counts the launches of each call of the simulator test's ``_launch``; every call must reach the core."""
     counts = []
     launch = simulated._launch
 
-    def on_chip(kernel, fields, level, folder):
+    def counted(kernel, fields, level, folder):
         assert level == 'nki'
-        with _testing.trainium_only() as scope:
+        with launched() as block:
             result = launch(kernel, fields, level, folder)
-        counts.append(scope.launches)
+        counts.append(block.launches)
         return result
 
-    monkeypatch.setattr(simulated, '_launch', on_chip)
+    monkeypatch.setattr(simulated, '_launch', counted)
     return counts
 
 
@@ -38,6 +42,6 @@ def launches(monkeypatch):
     ('invalid', 7, [(0, 1.25)]),
     ('tail', 129, [(0, .5)]),
 ])
-def test_impulse_envelope_on_trainium(launches, case, nenv, times, tmp_path):
+def test_impulse_envelope(launches, case, nenv, times, tmp_path):
     simulated.test_impulse_envelope('nki', case, nenv, times, tmp_path)
     assert launches == [(nenv + 127) // 128] * len(times)

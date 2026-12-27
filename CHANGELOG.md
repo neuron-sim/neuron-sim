@@ -235,7 +235,7 @@ simulator or a chip.
 
 - Every public actuation operator with a kernel now has status `"chip"` (127 promoted from `"simulator"`): each one's
   simulator tests ran again with every kernel launch on a Trainium2 core (`tests/chip/actuation/test_<operator>.py`,
-  built by `tests/support/chip_replay.py`) and passed against the same reference and tolerances.
+  run by `tests/support/chip_rerun.py`) and passed against the same reference and tolerances.
 - Every render operator that was verified in the NKI simulator is now verified on Trainium (status "chip", 62
   operators): the 56 public ones, from `area_lighting` to `two_sided_material`, and the raster building blocks
   `raster_capsule_pixel`, `raster_ellipsoid_pixel`, `raster_plane_sphere_pixel`, `raster_sphere_cylinder_select`,

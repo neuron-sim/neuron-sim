@@ -5,8 +5,8 @@ The simulator cases of tests/render/lighting/test_shadow_stable_cascades.py, lau
 
 import pytest
 
-from tests.chip.render.entry import replay
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-replay('tests.render.lighting.test_shadow_stable_cascades', globals())
+globals().update(rerun('tests.render.lighting.test_shadow_stable_cascades'))

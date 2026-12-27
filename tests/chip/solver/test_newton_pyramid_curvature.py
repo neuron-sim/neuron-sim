@@ -9,14 +9,14 @@ import numpy as np
 import pytest
 
 from tests.solver.newton import test_newton_pyramid_curvature as simulator
-from tests.support import chip_replay_solver as chip_replay
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-chip_replay.replay_module(simulator, globals(), exclude={
+globals().update(rerun(simulator, exclude={
     'test_resident_views': "emits into a caller's context; launches nothing",
     'test_build_contract': 'compile and capacity checks; launches nothing',
-})
+}))
 
 
 def _run(path, level, records):

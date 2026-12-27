@@ -2,11 +2,10 @@
 
 import pytest
 
-from tests.solver.linesearch import test_linesearch_resident as simulator
-from tests.support import chip_replay_solver as chip_replay
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-chip_replay.replay_module(simulator, globals(), exclude={
+globals().update(rerun('tests.solver.linesearch.test_linesearch_resident', exclude={
     'test_nested_plan': 'builds the nested resident plan only; launches nothing',
-})
+}))

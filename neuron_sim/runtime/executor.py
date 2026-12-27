@@ -1,8 +1,8 @@
 """Standalone kernel launches: one built kernel, one physical batch, in the NKI simulator or on a core.
 
 Status: both branches run in tests. Every simulator test of a kernel launched through ``Kernel.simulate_batch``
-takes the simulator branch; ``tests/support/chip_rerun.py`` runs the simulator tests of the PBD operators again
-inside ``using('trn')`` (``tests/chip/pbd``), which takes the device branch on a Trainium core.
+takes the simulator branch; ``tests/support/chip_rerun.py`` runs the simulator tests of an operator again
+inside ``using('trn')`` (``tests/chip/<topic>``), which takes the device branch on a Trainium core.
 
 ``Kernel.simulate_batch`` delegates to :func:`launch`, so every simulator launch passes through the
 simulator branch of this module, those of the simulation step on ``'sim'`` included. Only the device

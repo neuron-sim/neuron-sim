@@ -2,14 +2,8 @@
 
 import pytest
 
-from tests.contact.hfield import test_hfield_sphere_mixed_ranges as simulated
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-
-@pytest.mark.parametrize('count', [1, 129])
-def test_second_pair_on_trainium(monkeypatch, count, tmp_path):
-    from tests.support import kernel_contract_checks as _testing
-
-    _testing.on_trainium(monkeypatch)
-    simulated.test_second_pair('nki', count, tmp_path, monkeypatch)
+globals().update(rerun('tests.contact.hfield.test_hfield_sphere_mixed_ranges'))

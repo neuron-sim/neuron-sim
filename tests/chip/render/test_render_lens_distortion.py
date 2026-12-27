@@ -5,8 +5,8 @@ The simulator cases of tests/render/core/test_render_lens_distortion.py, launche
 
 import pytest
 
-from tests.chip.render.entry import replay
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-replay('tests.render.core.test_render_lens_distortion', globals())
+globals().update(rerun('tests.render.core.test_render_lens_distortion'))

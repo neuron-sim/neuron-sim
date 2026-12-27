@@ -5,26 +5,31 @@ import mujoco
 import numpy as np
 import pytest
 
+from tests.rigid.integrators import test_rk4_contact_stage_handoffs as simulated
 from tests.rigid.integrators.test_rk4_contact_stage_handoffs import (STATE, _c_stages, _check_links, _check_state,
                                                                     _inputs, _kernel, _numpy_ref, _scene, _trace)
-from tests.rigid.integrators import test_rk4_contact_stage_handoffs as simulated
 from tests.rigid.integrators.test_rk4_final_state_behaviour import CASES
+from tests.support.chip_rerun import launched, rerun
 
 pytestmark = pytest.mark.chip
 
+globals().update(rerun(simulated, exclude={
+    'test_stage_handoffs': 'its simulator batch watches the NKI simulator run; restated below on a batch launched '
+                           'on the core',
+}))
+
 
 @pytest.fixture(scope='module')
-def batch():
-    from tests.support import kernel_contract_checks as _testing
+def chip_batch():
     from tests.support.mujoco_reference import metrics
 
     mjm, model, sources, initial = _scene(np.float32, 129)
     kernel = _kernel(model, (initial.nenv + 127) // 128)
     assert kernel.sbuf_peak <= 212984
     args, = kernel.batches(_inputs(model, initial))
-    with _testing.trainium_only() as scope:
+    with launched() as block:
         outputs = kernel.simulate_batch(*args)
-    assert scope.launches == 1
+    assert block.launches == 1
     trace = _trace(model, kernel, outputs, initial)
     _check_links(trace, mjm.opt.timestep)
     numpy_refs, final = _numpy_ref(model, initial)
@@ -37,5 +42,5 @@ def batch():
 
 
 @pytest.mark.parametrize('path', range(len(CASES)), ids=['enter', 'release', 'separated'])
-def test_stage_handoffs_on_trainium(batch, path):
-    simulated.test_stage_handoffs(batch, path)
+def test_stage_handoffs(chip_batch, path):
+    simulated.test_stage_handoffs(chip_batch, path)

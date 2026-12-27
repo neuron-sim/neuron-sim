@@ -2,12 +2,8 @@
 
 import pytest
 
-from tests.support.chip_entry import on_chip  # noqa: F401  (autouse)
-from tests.sensors.observation import test_task_wrench_view as cases
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-
-@pytest.mark.parametrize('name', ['couple', 'offset', 'reverse', 'shared', 'switch', 'tail', 'invalid', 'empty'])
-def test_task_loads(name, tmp_path):
-    cases.test_task_loads('nki', name, tmp_path)
+globals().update(rerun('tests.sensors.observation.test_task_wrench_view'))

@@ -1,16 +1,20 @@
 """cloth_strain_limit on a NeuronCore.
 
 The simulator kernel cases, with every launch on the core, graded against the reference with the simulator
-test's own limits (tests/support/chip_launch_cloth.py).
+test's own limits (tests/support/chip_rerun.py).
 """
 
 import numpy as np
 import pytest
 
 from tests.cloth.core import test_cloth_strain_limit as kernel_cases
-from tests.support.chip_launch_cloth import on_chip
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
+
+globals().update(rerun(kernel_cases, exclude={
+    'test_nki': 'its closed-form reaction is exact there; restated below within the one ulp measured on the chip',
+}))
 
 
 @pytest.mark.parametrize('case', kernel_cases.CASES)
@@ -25,13 +29,8 @@ def test_nki(case):
     from tests.support.kernel_contract_checks import simulator_only
 
     args = kernel_cases._case(case)
-    with on_chip(), simulator_only():
+    with simulator_only():
         state, hit = kernel.cloth_strain_limit(*args, return_hit=True)
     kernel_cases._check(args, state, hit)
     if case == 'both':
         np.testing.assert_array_max_ulp(state.reaction, np.float32([[[-6, 8, 0], [0, 0, 0], [0, 0, 0]]]), maxulp=1)
-
-
-def test_nki_empty():
-    with on_chip():
-        kernel_cases.test_nki_empty()

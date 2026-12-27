@@ -5,8 +5,8 @@ The simulator cases of tests/render/texture/test_normal_texture_frame.py, launch
 
 import pytest
 
-from tests.chip.render.entry import replay
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-replay('tests.render.texture.test_normal_texture_frame', globals())
+globals().update(rerun('tests.render.texture.test_normal_texture_frame'))

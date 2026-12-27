@@ -1,28 +1,27 @@
 """``cable_buoyancy`` on a NeuronCore: the simulator cases of tests/cable/core/test_cable_buoyancy.py, with every
-launch sent to the device by tests/support/chip_replay_cable.py."""
+launch sent to the device by tests/support/chip_rerun.py."""
 
 import numpy as np
 import pytest
 
 from tests.cable.core import test_cable_buoyancy as simulator
-from tests.cable.core.test_cable_buoyancy import dtype, scenario  # noqa: F401
-from tests.support.chip_replay_cable import on_trainium, only, trainium  # noqa: F401
+from tests.support.chip_rerun import launched, rerun
 
 pytestmark = pytest.mark.chip
 
-test_nki = on_trainium(simulator.test_nki)
-test_nki_large_batch = on_trainium(simulator.test_nki_large_batch)
-test_nki_reuse_with_new_loads = on_trainium(simulator.test_nki_reuse_with_new_loads)
+globals().update(rerun(simulator, exclude={
+    'test_nki_vertical_closed_form': 'held to the closed form exactly there; restated below with the kernel bound',
+}))
 
 
-@on_trainium
 def test_nki_vertical_closed_form():
     """The simulator case holds the submerged interval to 0.25 exactly; the chip gives 0.25 - 1.5e-8 (1 ulp,
     from its divide), so the device run is held to the kernel bound of the module's other kernel cases."""
     from neuron_sim.cable.core.cable_buoyancy import kernel as cable
 
     points = np.array([[[0, 0, -1], [0, 0, 3]]], np.float32)
-    result = cable.run(points, np.array([[0, 1]]), 0, [0, 0, -2], 4, 2, [True, False])
+    with launched():
+        result = cable.run(points, np.array([[0, 1]]), 0, [0, 0, -2], 4, 2, [True, False])
     _close(result.submerged_interval, [[[0, .25]]])
     _close(result.displaced_volume, [[2]])
     _close(result.center_of_buoyancy, [[[0, 0, -.5]]])

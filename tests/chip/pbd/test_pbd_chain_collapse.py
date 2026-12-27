@@ -1,6 +1,9 @@
 """pbd_chain_collapse on Trainium: its simulator tests with every kernel launch on the chip."""
 
-from tests.pbd.chains import test_pbd_chain_collapse as unit
-from tests.support.chip_rerun import export
+import pytest
 
-globals().update(export(unit))
+from tests.support.chip_rerun import rerun
+
+pytestmark = pytest.mark.chip
+
+globals().update(rerun('tests.pbd.chains.test_pbd_chain_collapse'))

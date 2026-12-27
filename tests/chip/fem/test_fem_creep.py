@@ -2,12 +2,8 @@
 
 import pytest
 
-from tests.fem.material import test_fem_creep as simulator
-from tests.support.chip_mirror import chip_fixture, on_chip
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-advance = chip_fixture(simulator.advance, 'nki')
-
-test_creep = on_chip(simulator.test_creep)
-test_lost_history = on_chip(simulator.test_lost_history)
+globals().update(rerun('tests.fem.material.test_fem_creep'))

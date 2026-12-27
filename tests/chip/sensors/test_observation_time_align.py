@@ -2,9 +2,8 @@
 
 import pytest
 
-from tests.support.chip_entry import on_chip  # noqa: F401  (autouse)
-from tests.sensors.observation.test_observation_time_align import (  # noqa: F401
-    test_reuse_with_changed_query_and_cursor, test_sampling,
-)
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
+
+globals().update(rerun('tests.sensors.observation.test_observation_time_align'))

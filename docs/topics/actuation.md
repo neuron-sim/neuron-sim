@@ -173,7 +173,7 @@ runs the NKI kernels in the NKI simulator and `"trainium"` on a NeuronCore. See 
   name and inside the step); they also run by name, for example
   `ns.ops.run("dual_chamber_drive", ..., device="trainium")`.
 - Every other kernel of the topic is verified on Trainium by name: `tests/chip/actuation/test_<operator>.py` runs
-  the operator's simulator tests with every kernel launch on a NeuronCore (`tests/support/chip_replay.py`), against
+  the operator's simulator tests with every kernel launch on a NeuronCore (`tests/support/chip_rerun.py`), against
   the same reference and tolerances. Their status is `"chip"`; inside a trainium step they are still refused, as
   the next item says.
 - The drive laws of the drive chain, every `inserts` operator and every other `pd_law` run on the host, on

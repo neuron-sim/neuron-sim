@@ -29,8 +29,7 @@ tests/
   chip/<topic>/test_<unit>.py        tests that run on a Trainium device
   support/                           importable helpers; no test functions
     compiled.py                      compile a kernel for trn2 and run the compiled program without a device
-    chip_cases.py                    a unit's simulator kernel cases rerun on a NeuronCore (tests/chip/sph)
-    chip_launch_cloth.py             run a simulator test body with every standalone launch on a NeuronCore
+    chip_rerun.py                    a unit's simulator tests run again with every kernel launch on a NeuronCore
     mujoco_reference/                the comparison with MuJoCo: reference states, segment table, checks
     contact/ sensors/ solver/        host forms and slot maps that only tests call (not operators of the package)
   assets/                            the measured tolerance tables (see assets/README.md)
@@ -65,6 +64,14 @@ A marker says what a test needs beyond NumPy and MuJoCo.
   their tests `chip`; `pytest --chip -m chip tests` and `tools/run_chip_suite.py` run them all.
 - The fixtures `level` (simulator, compiled, chip) and `software_level` (simulator, compiled) run one
   test once per level, each run carrying its marker.
+- A chip file that runs a unit's simulator tests on a NeuronCore says so in one line,
+  `globals().update(rerun('tests.<topic>.<family>.test_<unit>'))`, with `rerun` from
+  `tests/support/chip_rerun.py`. The unit's inputs, NumPy reference, checks and tolerances stay as they are; the
+  NKI simulator is refused for the whole module, fixtures included, every launch goes to the core, and the
+  module must launch a kernel of the unit's operator. A case passes only when a launch reached the core for it;
+  compiled-level and reference cases are skipped with the reason, and `exclude=` names a test or a case left
+  out, with the reason. A test the chip file adds itself (a check of its own, such as a launch count) puts its
+  device work in `launched()`.
 - The header of every run says which levels are on and which toolchain versions are installed.
 
 ## How to run each level

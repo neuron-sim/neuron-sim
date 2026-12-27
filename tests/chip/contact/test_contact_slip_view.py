@@ -4,27 +4,30 @@
 import pytest
 
 from tests.contact.core import test_contact_slip_view as simulated
-from tests.contact.core.test_contact_slip_view import model  # noqa: F401
+from tests.support.chip_rerun import launched, rerun
 
 pytestmark = pytest.mark.chip
+
+globals().update(rerun(simulated, exclude={
+    'test_motion': 'restated below with the launch count of every frame',
+    'test_motion_with_a_body_table': 'restated below with its launch count',
+}))
 
 
 @pytest.fixture
 def launches(monkeypatch):
-    """Every kernel launch of the simulator test body goes to the NeuronCore; yields the launch count per call."""
-    from tests.support import kernel_contract_checks as _testing
-
+    """Counts the launches of each call of the simulator test's ``_launch``; every call must reach the core."""
     counts = []
     launch = simulated._launch
 
-    def on_chip(kernel, fields, level, folder):
+    def counted(kernel, fields, level, folder):
         assert level == 'nki'
-        with _testing.trainium_only() as scope:
+        with launched() as block:
             result = launch(kernel, fields, level, folder)
-        counts.append(scope.launches)
+        counts.append(block.launches)
         return result
 
-    monkeypatch.setattr(simulated, '_launch', on_chip)
+    monkeypatch.setattr(simulated, '_launch', counted)
     return counts
 
 
@@ -32,11 +35,11 @@ def launches(monkeypatch):
     ('rolling', 1, 1), ('offset', 7, 1), ('reverse', 3, 2), ('same_body', 1, 1),
     ('frame', 5, 2), ('history', 7, 5), ('reset', 129, 2), ('full', 129, 2), ('empty', 1, 1),
 ])
-def test_motion_on_trainium(model, launches, case, nenv, frames, tmp_path):  # noqa: F811
+def test_motion(model, launches, case, nenv, frames, tmp_path):
     simulated.test_motion(model, 'nki', case, nenv, frames, tmp_path)
     assert launches == [(nenv + 127) // 128] * frames
 
 
-def test_motion_with_a_body_table_on_trainium(model, launches):  # noqa: F811
+def test_motion_with_a_body_table(model, launches):
     simulated.test_motion_with_a_body_table(model)
     assert launches == [1]

@@ -5,8 +5,8 @@ The simulator cases of tests/render/export/test_external_camera_packet.py, launc
 
 import pytest
 
-from tests.chip.render.entry import replay
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-replay('tests.render.export.test_external_camera_packet', globals())
+globals().update(rerun('tests.render.export.test_external_camera_packet'))

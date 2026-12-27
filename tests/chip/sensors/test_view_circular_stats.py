@@ -2,7 +2,8 @@
 
 import pytest
 
-from tests.support.chip_entry import on_chip  # noqa: F401  (autouse)
-from tests.sensors.observation.test_view_circular_stats import test_nki  # noqa: F401
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
+
+globals().update(rerun('tests.sensors.observation.test_view_circular_stats'))

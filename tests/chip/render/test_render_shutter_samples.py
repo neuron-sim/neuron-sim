@@ -5,8 +5,8 @@ The simulator cases of tests/render/export/test_render_shutter_samples.py, launc
 
 import pytest
 
-from tests.chip.render.entry import replay
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-replay('tests.render.export.test_render_shutter_samples', globals())
+globals().update(rerun('tests.render.export.test_render_shutter_samples'))

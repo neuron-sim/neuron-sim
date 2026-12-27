@@ -2,9 +2,8 @@
 
 import pytest
 
-from tests.fem.thermal import test_fem_phase_enthalpy as simulator
-from tests.support.chip_mirror import on_chip
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-test_step = on_chip(simulator.test_step, backend='nki')
+globals().update(rerun('tests.fem.thermal.test_fem_phase_enthalpy'))

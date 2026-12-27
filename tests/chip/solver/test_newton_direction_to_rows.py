@@ -2,11 +2,10 @@
 
 import pytest
 
-from tests.solver.newton_directions import test_newton_direction_to_rows as simulator
-from tests.support import chip_replay_solver as chip_replay
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-chip_replay.replay_module(simulator, globals(), exclude={
+globals().update(rerun('tests.solver.newton_directions.test_newton_direction_to_rows', exclude={
     'test_capacity': 'capacity check of the built kernel; launches nothing',
-})
+}))

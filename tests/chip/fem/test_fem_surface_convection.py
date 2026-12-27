@@ -2,9 +2,8 @@
 
 import pytest
 
-from tests.fem.thermal import test_fem_surface_convection as simulator
-from tests.support.chip_mirror import on_chip
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-test_convection = on_chip(simulator.test_convection, level='nki')
+globals().update(rerun('tests.fem.thermal.test_fem_surface_convection'))

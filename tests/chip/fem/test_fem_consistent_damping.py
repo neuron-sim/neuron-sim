@@ -2,10 +2,8 @@
 
 import pytest
 
-from tests.fem.material import test_fem_consistent_damping as simulator
-from tests.support.chip_mirror import on_chip
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-test_damping = on_chip(simulator.test_damping, level='nki')
-test_nki_isolated_free_node = on_chip(simulator.test_nki_isolated_free_node)
+globals().update(rerun('tests.fem.material.test_fem_consistent_damping'))
