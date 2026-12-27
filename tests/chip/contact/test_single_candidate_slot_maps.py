@@ -2,11 +2,10 @@
 
 import pytest
 
-from tests.contact.slots import test_single_candidate_slot_maps as simulator
-from tests.support import chip_replay_solver as chip_replay
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-chip_replay.replay_module(simulator, globals(), exclude={
+globals().update(rerun('tests.contact.slots.test_single_candidate_slot_maps', exclude={
     'test_reject_unsupported_group': 'the build refuses the group before any launch',
-})
+}))

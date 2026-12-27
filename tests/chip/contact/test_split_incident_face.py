@@ -2,11 +2,10 @@
 
 import pytest
 
-from tests.contact.convex_ccd import test_split_incident_face as simulator
-from tests.support import chip_replay_solver as chip_replay
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-chip_replay.replay_module(simulator, globals(), exclude={
+globals().update(rerun('tests.contact.convex_ccd.test_split_incident_face', exclude={
     'test_mixed_contacts': 'checks the kernel contract on host values; it launches nothing',
-})
+}))

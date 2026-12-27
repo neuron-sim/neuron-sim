@@ -37,7 +37,9 @@ its fixtures included, inside ``runtime.executor.using('trn')``:
 - at teardown the module must have launched at least once, and, for a unit ``test_<operator>`` of an operator that
   builds kernels of its own, at least one of those launches must be the operator's: its kernel function is defined
   in the operator or in an operator module it imports to build its kernel, its segment names it, or the operator's
-  code launched it.
+  code launched it. An operator whose ``build`` returned only data each time the module called it (numbers, arrays
+  and containers of them, as ``cylinder_model_interval``'s slot intervals, which a program the test builds reads)
+  builds no kernel of its own, so a launch of that program is enough.
 
 What passes. A chip test passes when the unit's checks pass and a launch reached the core in its body, in a fixture
 it uses (``tests/chip/conftest.py`` records the launches of each fixture setup), through a launcher function a
@@ -102,6 +104,7 @@ class _Run:
         self.kernels = set()        # (module of the kernel function, segment or None) of every launch
         self.callers = set()        # the modules on the Python stack of every launch
         self.codes = set()          # the code objects on the Python stack of every launch
+        self.built = []             # what the operator's own build returned, each time the module called it
 
 
 _RUNS = []
@@ -360,12 +363,49 @@ def _composed(package):
     return found
 
 
+def _data_only(value):
+    """True for numbers, strings, None, NumPy arrays and scalars, and tuples, lists and dicts of them: no kernel."""
+    if value is None or isinstance(value, (bool, int, float, str, np.ndarray, np.generic)):
+        return True
+    if isinstance(value, (tuple, list)):
+        return all(map(_data_only, value))
+    if isinstance(value, dict):
+        return all(map(_data_only, value)) and all(map(_data_only, value.values()))
+    return False
+
+
+@contextmanager
+def _recorded_build(run):
+    """Record what the operator's own ``build`` (the attribute of its kernel role module) returns in the block."""
+    from neuron_sim import ops
+
+    name, _ = _operator(run.unit)
+    role = ops.locate(name, 'kernel') if name is not None else None
+    build = getattr(role, 'build', None) if isinstance(role, types.ModuleType) else None
+    if not callable(build):
+        yield
+        return
+
+    @functools.wraps(build)
+    def recorded(*args, **kwargs):
+        value = build(*args, **kwargs)
+        run.built.append(value)
+        return value
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(role, 'build', recorded)
+        yield
+
+
 def _own_kernel(run):
     """A launch is the operator's when its kernel function is defined in the operator or in an operator it is built
     from (:func:`_composed`), its segment names the operator, or the operator's code is on the Python stack of the
-    launch (an entry that builds and launches it)."""
+    launch (an entry that builds and launches it). An operator whose ``build`` the module called and that returned
+    only data every time builds no kernel of its own (see the module docstring)."""
     name, package = _operator(run.unit)
     if package is None:
+        return
+    if run.built and all(map(_data_only, run.built)):
         return
     packages = _composed(package)
 
@@ -390,7 +430,7 @@ def _chip_module(request):
     from neuron_sim.runtime import executor
 
     run = _Run(request.module.CHIP_RERUN)
-    with executor.using('trn'), _routed(run):
+    with executor.using('trn'), _routed(run), _recorded_build(run):
         _RUNS.append(run)
         try:
             yield run

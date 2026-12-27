@@ -2,9 +2,8 @@
 
 import pytest
 
-from tests.sensors.contact import test_contact_sensor_sparse_force as simulator
-from tests.support import chip_replay_solver as chip_replay
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-chip_replay.replay_module(simulator, globals())
+globals().update(rerun('tests.sensors.contact.test_contact_sensor_sparse_force'))

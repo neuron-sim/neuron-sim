@@ -2,9 +2,8 @@
 
 import pytest
 
-from tests.contact.slots import test_gather_contact_friction as simulator
-from tests.support import chip_replay_solver as chip_replay
+from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-chip_replay.replay_module(simulator, globals())
+globals().update(rerun('tests.contact.slots.test_gather_contact_friction'))
