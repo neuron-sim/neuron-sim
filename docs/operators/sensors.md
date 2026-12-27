@@ -109,7 +109,7 @@ Building blocks are found and called by name like any operator; `ns.ops.list(int
 | `contact_nearest_readout` | Write complete nearest-contact sensor records in contact order. | verified on Trainium |
 | `contact_net_force_write` | Write force-only net contact readings into resident sensor data. | verified on Trainium |
 | `contact_netforce_oriented` | Sum the directed contact forces of matched contacts per sensor in the world frame. | verified on Trainium |
-| `contact_netforce_step` | Write force-only net contact sensors from one decode of the current solve's fixed-slot rows. | verified in the NKI simulator |
+| `contact_netforce_step` | Write force-only net contact sensors from one decode of the current solve's fixed-slot rows. | verified on Trainium |
 | `contact_sensor_flip` | Mark the selected contacts whose geometry pair is in reverse order for each sensor. | verified on Trainium |
 | `contact_sensor_geometry` | Write the distance, position and normal of one selected contact into the sensor data. | verified on Trainium |
 | `contact_sensor_max_record` | Write the full record of the largest-force matched contact for each sensor. | verified on Trainium |
