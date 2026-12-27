@@ -59,10 +59,7 @@ def test_segments(case):
     identical(vars(expected), vars(actual))
 
 
-@pytest.mark.simulator
-def test_islands():
-    """A Newton model that keeps islands on solves in the group as its plan does: island by island."""
-    from neuron_sim.runtime import conv as _conv
+def islands_problem():
     from neuron_sim.runtime.fused import fused_constraint_solve as fused
 
     source = testing.model('boxstack', 0)
@@ -72,10 +69,41 @@ def test_islands():
     frames = testing.staged(source, testing.states(source, 7, 12), 'mj_forward')
     model = loader.put_model(source).cast(np.float32)
     data = loader.put_data(source, frames, model, np.float32)
-    data = data.replace(**{field: np.zeros_like(getattr(data, field)) for field in fused.ASSEMBLY.writes})
+    return model, data.replace(**{field: np.zeros_like(getattr(data, field)) for field in fused.ASSEMBLY.writes})
+
+
+@pytest.mark.simulator
+def test_islands():
+    """A Newton model that keeps islands on solves in the group as its plan does: island by island."""
+    from neuron_sim.runtime import conv as _conv
+    from neuron_sim.runtime.fused import fused_constraint_solve as fused
+
+    model, data = islands_problem()
     rows, _ = _conv.run_segment(model, data, 'constraint_assemble')
     expected, _ = _conv.run_segment(model, rows, 'newton_islands')
     identical(vars(expected), vars(fused.build(model).simulate(data)))
+
+
+@pytest.mark.simulator
+@pytest.mark.parametrize('case', ['islands', CASES[1]])
+def test_early_stores(case):
+    """The fallback for a working set that does not fit: the assembly outputs the solve does not touch are
+    stored right after the assembly. Every output is the same as the segment kernels', and the live peak drops
+    by those outputs."""
+    from neuron_sim.runtime import conv as _conv
+    from neuron_sim.runtime.fused import fused_constraint_solve as fused
+
+    model, data = islands_problem() if case == 'islands' else problem(case, 7)
+    solver = 'newton_islands' if case == 'islands' else case[2]
+    kernel = fused._build(model, 1, early=True)
+    early = fused._early(fused.newton_islands if case == 'islands' else fused.solve_newton)
+    assert {'efc_pos', 'efc_solref', 'efc_solimp'} <= set(early)
+    assert not set(early).intersection(fused.SOLVE.reads + fused.SOLVE.writes)
+    assert kernel.output_names == fused.BINDING.writes
+    assert kernel.live_peak < fused.build(model).live_peak
+    rows, _ = _conv.run_segment(model, data, 'constraint_assemble')
+    expected, _ = _conv.run_segment(model, rows, solver)
+    identical(vars(expected), vars(kernel.simulate(data)))
 
 
 @pytest.mark.simulator

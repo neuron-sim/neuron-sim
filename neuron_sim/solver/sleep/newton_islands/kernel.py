@@ -52,9 +52,15 @@ def _incidence(cx, model, arena):
         mark = len(arena.temps)
         first = int(model.tree_dofadr[tree])
         width = int(model.tree_dofnum[tree])
-        jac = ls._Tile(arena, cx.fields['efc_J'].cols(first, width))
-        magnitude = arena.temp(layout.nefc_max, 1)
-        cx.issue('sum_cols', magnitude.tile, abs(jac).tile)
+        # Column by column: only whether the absolute sum is zero is read, and a sum of absolute values is zero
+        # in any order exactly when every term is, so no nefc x width scratch tile is needed.
+        jac = cx.fields['efc_J'].cols(first, width)
+        magnitude = arena.own(cx.binary('abs', jac.cols(0)))
+        for column in range(1, width):
+            scratch = len(arena.temps)
+            term = arena.own(cx.binary('abs', jac.cols(column)))
+            cx.issue('add', magnitude.tile, magnitude.tile, term.tile)
+            arena.trim(scratch)
         hits = ls._not(magnitude.op('le', 0.))
         for row, owners in fixed.items():
             target = hits.tile.rows(row, 1)
@@ -96,9 +102,30 @@ def _closure(cx, arena, incident):
     return connected
 
 
+def _owners(cx, arena, incident):
+    """The lowest tree each constraint row is incident to, -1 for a row incident to none.
+
+    Every tree a row touches lies in one component (the closure joins them), so the rows of a component are the
+    rows whose lowest tree is one of its members: one rows x 1 tile stands in for the ntree incidence tiles."""
+    owner = arena.temp(*incident[0].tile.shape)
+    cx.issue('fill', owner.tile, owner.tile, -1.)
+    for tree in reversed(range(len(incident))):
+        mark = len(arena.temps)
+        index = incident[tree].op('fill', float(tree))
+        cx.issue('copy_if', owner.tile, index.tile, incident[tree].tile)
+        arena.trim(mark)
+    return owner
+
+
 def _components(cx, model, arena, start):
+    mark = len(arena.temps)
     incident = _incidence(cx, model, arena)
     connected = _closure(cx, arena, incident)
+    owner = _owners(cx, arena, incident)
+    # The incidence tiles and the copies of efc_active and contact_geom they were built from are not read
+    # again: release them before the island solves, whose line search sets the SBUF peak.
+    arena.trim(mark, (*connected, owner))
+    friction_rows = layout_constraint.make_constraint_layout(model).nf
     output = cx.fields
     cx.issue('copy', output['qacc'], output['qacc_smooth'])
     cx.issue('fill', output['solver_niter'], output['solver_niter'], 0)
@@ -111,11 +138,11 @@ def _components(cx, model, arena, start):
             enabled = enabled * component.part(0, root).total().op('le', 0.)
         members = component * enabled
         dofs = arena.own(_conv.gather_static(cx, members.tile, model.dof_treeid))
-        rows = arena.temp(*incident[0].tile.shape)
+        rows = arena.temp(*owner.tile.shape)
         cx.issue('fill', rows.tile, rows.tile, 0.)
-        for tree, edges in enumerate(incident):
+        for tree in range(model.ntree):
             scratch = len(arena.temps)
-            hit = members.part(tree, 1) * edges
+            hit = members.part(tree, 1) * abs(owner + -float(tree)).op('le', 0.)
             cx.issue('copy_if', rows.tile, hit.tile, hit.tile)
             arena.trim(scratch)
         fields = dict(output, factor_mass=output['M'], efc_active=rows.tile,
@@ -124,7 +151,8 @@ def _components(cx, model, arena, start):
         fields['M'] = mass_mask.where(ls._Tile(arena, output['M']), 0.).tile
         for name in ('qacc_smooth', 'qfrc_smooth'):
             fields[name] = dofs.where(ls._Tile(arena, output[name]), 0.).tile
-        for name in ('efc_D', 'efc_aref', 'efc_frictionloss'):
+        # efc_frictionloss is read only on the friction rows (ne to ne + nf); without them it is not masked.
+        for name in ('efc_D', 'efc_aref', 'efc_frictionloss') if friction_rows else ('efc_D', 'efc_aref'):
             fields[name] = rows.where(ls._Tile(arena, output[name]), 0.).tile
         # The island solve borrows the whole efc_J: no masked copy. Every row the solve reads is gated by the
         # component's efc_active, efc_D, efc_aref and efc_frictionloss above, so a row outside the component
