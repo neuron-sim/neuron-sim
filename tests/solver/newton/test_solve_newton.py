@@ -11,6 +11,7 @@ import pytest
 from neuron_sim.primitives.support.static import mass_indices
 from neuron_sim.runtime import flags, layout, loader
 from neuron_sim.runtime.flags import bit, counter_index
+from neuron_sim.runtime.layout_constraint import make_constraint_layout
 from neuron_sim.solver.core.solver_common.static import cone_rows
 from neuron_sim.solver.linesearch.solver_linesearch import reference as public
 from neuron_sim.solver.newton.solve_newton import reference as solver
@@ -464,6 +465,50 @@ def test_chunked():
     compare(model, data, got)
     for name in BINDING.writes:
         np.testing.assert_array_equal(getattr(got, name), getattr(split, name))
+
+
+@pytest.mark.simulator
+def test_line_search_pieces_after_capacity_error(monkeypatch):
+    """A build that does not fit is rebuilt with the line search's plain rows in 24-row pieces: same results."""
+    from neuron_sim.runtime import conv as _conv
+    from neuron_sim.solver.linesearch.solver_linesearch import kernel as line_search
+    from neuron_sim.solver.newton.solve_newton import kernel as solve_newton
+    from tests.support import kernel_contract_checks as _testing
+
+    mjm = testing.model('humanoid')
+
+    def problem():
+        model = loader.put_model(mjm).cast(np.float32)
+        return model, loader.put_data(mjm, testing.staged(mjm, testing.states(mjm, 5), 'mj_forward'), model,
+                                      np.float32)
+
+    model, data = problem()
+    plain = make_constraint_layout(model).nefc_max - int(cone_rows(model).valid.sum())
+    assert plain > 24, plain
+    one_piece = solve_newton.build(model)
+    with _testing.simulator_only():
+        whole = one_piece.simulate(data)
+
+    attempts = []
+    build_once = solve_newton._build_once
+
+    def tight(*args, **kwargs):
+        attempts.append(line_search._PLAIN_IN_ONE_PIECE.get())
+        if attempts[-1]:
+            raise _conv.CapacityError('one piece does not fit')
+        return build_once(*args, **kwargs)
+
+    monkeypatch.setattr(solve_newton, '_build_once', tight)
+    model, data = problem()
+    in_pieces = solve_newton.build(model)
+    with _testing.simulator_only():
+        pieces = in_pieces.simulate(data)
+    assert attempts == [True, False]
+    assert sum(in_pieces.instructions.values()) > sum(one_piece.instructions.values())
+    assert line_search._PLAIN_IN_ONE_PIECE.get()
+    compare(model, data, pieces, 'humanoid')
+    for name in BINDING.writes:
+        np.testing.assert_array_equal(getattr(pieces, name), getattr(whole, name), err_msg=name)
 
 
 @pytest.mark.simulator

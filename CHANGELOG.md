@@ -576,10 +576,9 @@ simulator or a chip.
 - `narrowphase_capsule_capsule` on `"trainium"`: the closest-point weights divide as the reference does. Before, two
   capsules crossing at their centres got a contact normal along a rounding error (0.5 / 1 read 0.49999997) instead of
   the cross product of their axes. `narrowphase_hfield_capsule` shares the weights.
-- Newton solves of large models fit in SBUF again on `"trainium"`: when a Newton solve or the fused constraint solve
-  does not fit with the line search's rows without friction loss in one piece, it is built with those rows in 24-row
-  pieces (same values, more ops). The terrain scene of `tests/chip/contact/test_mesh_terrain_step.py` needed 214,824
-  bytes per partition for the island solve and ran as separate segments; it runs as the fused groups again.
+- Newton solves on `"trainium"`: when a Newton solve or the fused constraint solve does not fit in SBUF with the line
+  search's rows without friction loss in one piece, it is rebuilt with those rows in 24-row pieces (same values, more
+  ops) instead of refusing the build, which sent a fused step back to separate segments.
 - `cg_accepted_residual` and `cg_history_direction` on `"trainium"`: a kernel with a single output returns it in a
   1-tuple, as in the simulator.
 - `drive_dc_bus`, `drive_power_window` and `power_group_batch` on `"trainium"`: their divisions land on the

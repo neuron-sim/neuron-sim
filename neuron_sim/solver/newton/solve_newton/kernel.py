@@ -335,8 +335,7 @@ class _Chunks(_conv.Kernel):
 def _fit_line_search(build):
     """``build()``; when it does not fit in SBUF, ``build()`` again with the line search's rows without friction
     loss in 24-row pieces. In one piece they need full-length temporaries at every probe, which a large model's
-    solve (the island solve or fused constraint solve of a terrain scene) cannot spare; the pieces give the same
-    values in more ops."""
+    solve may not spare; the pieces give the same values in more ops."""
     try:
         return build()
     except _conv.CapacityError:
