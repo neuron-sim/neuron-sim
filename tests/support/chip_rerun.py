@@ -24,10 +24,12 @@ its fixtures included, inside ``runtime.executor.using('trn')``:
 
 - ``executor.launch`` (the body of ``Kernel.simulate_batch``) enters ``nki.simulate(kernel.function)``, so a test
   that counts its launches through ``nki.simulate`` counts device launches, and the kernel runs on the core through
-  ``executor._launch_on_device``, the operator's own compiled program (a kernel whose return form or in-place output
-  that path cannot reproduce takes the bare-function path below, see :func:`_device_path`);
-- ``nki.simulate(function)(*args)`` on a bare kernel function, as some tests and a few kernels call it, compiles the
-  function for trn2 with those inputs and runs it on the core, returning what the simulator would;
+  ``executor._launch_on_device``, the operator's own compiled program (a kernel with an in-place output, which that
+  path refuses, takes the bare-function path below, see :func:`_device_path`);
+- ``nki.simulate(kernel.function)(*args)`` called directly with the inputs of a ``conv.Kernel`` the caller holds
+  takes ``executor._launch_on_device`` as well; ``nki.simulate(function)(*args)`` on any other bare kernel function,
+  as some tests and a few kernels call it, compiles the function for trn2 with those inputs and runs it on the core,
+  returning what the simulator would;
 - the NKI simulator itself is refused for the whole module, so no result of the module can come from it;
 - ``kernel_contract_checks.simulator_only``, the witness the simulator tests open, asks :func:`active`: inside a
   chip module the NumPy reference may still not run in it, and the block must launch on the core (``launch=False``:
@@ -153,20 +155,33 @@ def _function_module(function):
 
 def _device_path(kernel):
     """True when ``executor._launch_on_device`` can stand in for ``nki.simulate`` for this kernel. It cannot when
-
-    - the kernel has one output port and no ``returns_tuple``: the device path returns one array where the function
-      may return a 1-tuple (``resident_act_derivative_pack`` with one output, ``pyramid_slot_row_ranges``);
-    - the compiled program has an in-place output (``constraint_equality_tendon``), which the device path refuses.
-
-    Those launches take :func:`_launch_function`, which builds the return value from the lowered program, as
-    ``nki.simulate`` does, and binds in-place outputs to their inputs."""
+    the compiled program has an in-place output (``constraint_equality_tendon``), which the device path refuses
+    (such kernels need resident execution). Those launches take :func:`_launch_function`, which binds in-place
+    outputs to their inputs and builds the return value from the lowered program, as ``nki.simulate`` does."""
     from neuron_sim.runtime import executor
 
-    writes = kernel.writes if kernel.output_names is None else kernel.output_names
-    if len(writes) == 1 and getattr(kernel, 'returns_tuple', None) is None:
-        return False
     _, sources, _ = executor._compiled(kernel)
     return not any(key.endswith('.must_alias_input') for key in sources)
+
+
+def _held_kernel(function, args, frame):
+    """The built kernel a direct ``nki.simulate(kernel.function)(*args)`` launches, when the calling frame holds it
+    and the arguments are the inputs it was built for (a test that launches a ``conv.Kernel`` itself, as
+    ``executor.launch`` would): that launch takes the operator's own compiled program too. None otherwise."""
+    from neuron_sim.runtime import conv
+
+    for value in frame.f_locals.values():
+        if not isinstance(value, conv.Kernel) or value.function is not function:
+            continue
+        ports = value.reads if value.input_names is None else value.input_names
+        if len(ports) != len(args):         # a kernel emitted into another program, not launched on its own
+            continue
+        shapes = tuple(np.shape(arg) for arg in args)
+        dtypes = tuple(np.asarray(arg).dtype for arg in args)
+        if (shapes == tuple(map(tuple, value.shapes))
+                and dtypes == tuple(map(np.dtype, value.dtypes))):
+            return value
+    return None
 
 
 @contextmanager
@@ -200,6 +215,8 @@ def _routed(run):
                 run.codes.add(frame.f_code)
                 frame = frame.f_back
             kernel = _PENDING.get()
+            if kernel is None and not kwargs:
+                kernel = _held_kernel(function, args, sys._getframe(1))
             if kernel is not None and kernel.function is function and not kwargs and _device_path(kernel):
                 outputs = executor._launch_on_device(kernel, args)
                 run.kernels.add((_function_module(function), kernel.segment))

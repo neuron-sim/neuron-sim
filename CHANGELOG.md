@@ -577,6 +577,9 @@ simulator or a chip.
   as limited.
 - `drive_smooth_allocation` on `"trainium"`: a force clipped to a zero bound has the bound's sign, as `np.clip`
   gives. Before, the chip returned -0 where the bound was +0.
+- A standalone kernel launched on `"trainium"` (`runtime.executor.using('trn')`) whose function returns a 1-tuple
+  (`pyramid_slot_row_ranges`, `pyramid_slot_friction`) returns a 1-tuple there too, as the simulator does. Before,
+  the device returned the bare array and callers that unpack the tuple failed.
 - A kernel called by name on `"trainium"` (`ns.ops.run(..., device="trainium")`, `runtime.executor.using('trn')`)
   returns each output in the shape the kernel declares, as the simulator does. Before, the outputs came back with
   their trailing axes merged (`(128, 33)` for a `(128, 1, 3, 11)` tile), and callers that index the tile failed.
