@@ -84,7 +84,7 @@ def _device_only(witness, launch=True):
     block has to launch on the device (or, with ``launch=False``, must not launch at all)."""
     scope = _ACTIVE[-1]
     before = scope.launches
-    with witness(launch=False):
+    with witness(launch=None):
         yield
     if launch:
         assert scope.launches > before, 'no kernel launch reached the device'

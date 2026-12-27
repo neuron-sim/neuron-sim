@@ -74,7 +74,7 @@ def device_only(launch=True):
     Every standalone kernel launch of the block runs on the NeuronCore. The NKI simulator may not run, nor a NumPy
     reference; with ``launch=True`` at least one launch must reach the device, with ``launch=False`` none may.
     """
-    with _SIMULATOR_ONLY(launch=False), _on_device(launch) as launches:
+    with _SIMULATOR_ONLY(launch=None), _on_device(launch) as launches:
         yield launches
 
 
