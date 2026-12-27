@@ -7,7 +7,7 @@ import numpy as np
 
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.primitives.vector_math import kernel as _math
-from neuron_sim.primitives.prim_recip import emit_div
+from neuron_sim.primitives.prim_recip import emit_div, emit_div_rounded
 from neuron_sim.primitives.prim_rsqrt import emit_normalize3
 from neuron_sim.primitives.prim_trig import emit_atan2
 from neuron_sim.types import Binding, JointType, Model, make_data_class
@@ -219,7 +219,7 @@ def emit(cx, model):
     divisor = cx.temp(count, 6)
     for row in range(count):
         _custom(cx, 'expand', divisor.rows(row, 1), safe, 6)
-    velocity = emit_div(cx, change, divisor)
+    velocity = emit_div_rounded(cx, change, divisor, exact=True)
     cx.issue('fill', divisor, divisor, 0.)
     for row in range(count):
         _custom(cx, 'pick', velocity.rows(row, 1), divisor.rows(row, 1), stationary.ref())

@@ -151,7 +151,7 @@ run time changes it.
 
 <!-- catalogue:total -->
 
-The engine has 1,764 operators: 1,319 public (1,125 verified on Trainium, 13 verified in the NKI simulator, 181 reference only) and 445 building blocks.
+The engine has 1,764 operators: 1,319 public (1,126 verified on Trainium, 12 verified in the NKI simulator, 181 reference only) and 445 building blocks.
 
 <!-- /catalogue:total -->
 
@@ -176,11 +176,11 @@ The engine has 1,764 operators: 1,319 public (1,125 verified on Trainium, 13 ver
 | rigid | 40 | 35 | 0 | 5 | 54 |
 | robotics | 2 | 0 | 0 | 2 | 0 |
 | runtime | 16 | 9 | 0 | 7 | 1 |
-| sensors | 89 | 82 | 1 | 6 | 24 |
+| sensors | 89 | 83 | 0 | 6 | 24 |
 | solver | 123 | 104 | 0 | 19 | 144 |
 | sph | 82 | 77 | 0 | 5 | 2 |
 | terrain | 3 | 0 | 0 | 3 | 0 |
-| **Total** | **1,319** | **1,125** | **13** | **181** | **445** |
+| **Total** | **1,319** | **1,126** | **12** | **181** | **445** |
 
 <!-- /catalogue:status -->
 
