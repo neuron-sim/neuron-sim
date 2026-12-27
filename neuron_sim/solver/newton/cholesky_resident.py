@@ -23,6 +23,7 @@ OPERATOR = Operator(
     device_entry=None,
     status="chip",
     internal=False,
+    standalone=True,
     # build returns a child Plan whose matrix, grad and ndof ports only a parent resident Newton solve
     # supplies, so the unit is not a resident composition that ns.ops.run reaches with a model and its data.
     pattern="emitter",

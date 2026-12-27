@@ -21,6 +21,7 @@ OPERATOR = Operator(
     device_entry=None,
     status="reference",
     internal=False,
+    standalone=True,
 )
 
 

@@ -28,6 +28,7 @@ OPERATOR = Operator(
     device_entry=None,
     status="reference",
     internal=False,
+    standalone=True,
 )
 
 _WRITERS = (sensor_pos_scalar, sensor_pos_frame, sensor_vel_scalar, sensor_vel_frame,

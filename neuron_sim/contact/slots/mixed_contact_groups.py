@@ -23,6 +23,7 @@ OPERATOR = Operator(
     device_entry=None,
     status="chip",
     internal=False,
+    standalone=True,
 )
 
 REAL = dict(pos=3, dist=1, frame=9, friction=5, solref=2, solimp=5, includemargin=1, solreffriction=2)

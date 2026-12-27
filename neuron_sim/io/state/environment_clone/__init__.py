@@ -12,4 +12,5 @@ OPERATOR = Operator(
     device_entry="environment_clone",
     status="chip",
     internal=False,
+    standalone=True,
 )

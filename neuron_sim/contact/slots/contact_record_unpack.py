@@ -23,6 +23,7 @@ OPERATOR = Operator(
     device_entry=None,
     status="chip",
     internal=False,
+    standalone=True,
 )
 
 _NAMES = ('geom', 'dist', 'pos', 'frame', 'friction', 'solref', 'solimp', 'includemargin')
