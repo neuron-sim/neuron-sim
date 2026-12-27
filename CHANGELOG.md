@@ -571,6 +571,17 @@ simulator or a chip.
 
 ### Fixed
 
+- `joint_state_delta` on `"trainium"`: the velocity divides with `prim_recip.emit_div_rounded`, so -14 / 2 reads -7.
+  Before, the chip gave -6.9999995.
+- `narrowphase_capsule_capsule` on `"trainium"`: the closest-point weights divide as the reference does. Before, two
+  capsules crossing at their centres got a contact normal along a rounding error (0.5 / 1 read 0.49999997) instead of
+  the cross product of their axes. `narrowphase_hfield_capsule` shares the weights.
+- Newton solves of large models fit in SBUF again on `"trainium"`: when a Newton solve or the fused constraint solve
+  does not fit with the line search's rows without friction loss in one piece, it is built with those rows in 24-row
+  pieces (same values, more ops). The terrain scene of `tests/chip/contact/test_mesh_terrain_step.py` needed 214,824
+  bytes per partition for the island solve and ran as separate segments; it runs as the fused groups again.
+- `cg_accepted_residual` and `cg_history_direction` on `"trainium"`: a kernel with a single output returns it in a
+  1-tuple, as in the simulator.
 - `drive_dc_bus`, `drive_power_window` and `power_group_batch` on `"trainium"`: their divisions land on the
   float32 quotient (new `prim_recip.emit_div_rounded`, one residual correction after `emit_div`). Before, the chip
   gave 8.999999 for an exact 9, and a power budget of exactly 2 came out 1.9999999, so a request of 2 was flagged

@@ -332,7 +332,23 @@ class _Chunks(_conv.Kernel):
         return {'steps': reports, 'seconds': sum(report['seconds'] for report in reports)}
 
 
+def _fit_line_search(build):
+    """``build()``; when it does not fit in SBUF, ``build()`` again with the line search's rows without friction
+    loss in 24-row pieces. In one piece they need full-length temporaries at every probe, which a large model's
+    solve (the island solve or fused constraint solve of a terrain scene) cannot spare; the pieces give the same
+    values in more ops."""
+    try:
+        return build()
+    except _conv.CapacityError:
+        with ls._plain_rows_in_blocks():
+            return build()
+
+
 def _build(model, group, chunk_size, *, binding=BINDING, emitter=emit):
+    return _fit_line_search(lambda: _build_once(model, group, chunk_size, binding=binding, emitter=emitter))
+
+
+def _build_once(model, group, chunk_size, *, binding, emitter):
     cx = _conv.Context(group)
     rows = layout_constraint.make_constraint_layout(model).nefc_max
     sizes = dict(M=(len(model.M_colind), 1), efc_J=(rows, model.nv),
