@@ -34,7 +34,7 @@ The operators whose units live under `neuron_sim/contact/` (`neuron_sim/contact/
 | `mesh` | Geom-local convex hull, padded hull and height-field tables built once per model precision. | verified on Trainium | in the step |
 | `mixed_contact_groups` | Import one uncapped and one capped condim group from a single contact stream into the slot banks. | verified on Trainium | by name: `kernel = ns.ops.build("mixed_contact_groups", ...)`, then `ns.ops.launch(kernel, device=..., **ports)`. imports packed MuJoCo contact groups into slot banks; Sim never builds packed MuJoCo contacts |
 | `narrowphase_box_box` | Oriented box contact patches and supporting-edge witnesses, compacted into the contact buffer. | verified on Trainium | in the step |
-| `narrowphase_capsule_capsule` | Two segment-witness capsule-capsule candidates per pair, compacted into the contact buffer. | verified in the NKI simulator | in the step |
+| `narrowphase_capsule_capsule` | Two segment-witness capsule-capsule candidates per pair, compacted into the contact buffer. | verified on Trainium | in the step |
 | `narrowphase_capsule_convex` | Signed two-slot capsule contacts with boxes and convex meshes, compacted into the contact buffer. | verified on Trainium | in the step |
 | `narrowphase_capsule_cylinder` | Capsule-cylinder contact candidates through the shared candidate emitter, compacted into contacts when run alone. | verified on Trainium | in the step |
 | `narrowphase_capsule_ellipsoid` | Capsule-ellipsoid contact candidates, one slot per pair, through the shared candidate emitter. | verified on Trainium | in the step |
