@@ -59,7 +59,12 @@ def pbd_transverse_contraction(timestep, position, velocity, acceleration, inv_m
     skipped in any round for singular reference, undefined stretch derivative,
     zero weighted gradient or singular joint solve. Disabled rows are unmarked.
     Reaction is the balancing fixed-node force. Bad live numeric data zero
-    the environment; malformed shared inputs raise before projection.
+    the environment; malformed shared inputs raise before projection. The
+    two rows of a tet are one joint solve; each Jacobi round sums the incident
+    moves of a node and divides the sum by the number of tets at the node with
+    a solved row (times the reciprocal of the count): a plain sum over-shoots
+    by up to a node's tet count, a divergent iteration on a tet mesh.
+    Multipliers and reactions stay unaveraged.
     """
     dtype = position.dtype
     dt = np.asarray(timestep, dtype=dtype)
@@ -117,6 +122,10 @@ def pbd_transverse_contraction(timestep, position, velocity, acceleration, inv_m
         load = np.zeros_like(projected)
         np.add.at(load, (slice(None), tets), (delta[..., None, None] * gradient).sum(axis=2))
         change = weights[..., None] * load
+        count = np.zeros(projected.shape[:-1], dtype)
+        solved = (~skipped).any(axis=-1).astype(dtype)
+        np.add.at(count, (slice(None), tets), np.broadcast_to(solved[..., None], solved.shape + (4,)))
+        change *= np.reciprocal(np.maximum(count, 1))[..., None]
         np.add(projected, change, out=projected, where=change != 0)
         reaction[prediction.fixed] -= load[prediction.fixed]
     recovered = pbd_velocity_recovery(dt, position, projected, weights, usable)

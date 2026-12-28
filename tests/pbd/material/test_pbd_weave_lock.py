@@ -102,7 +102,11 @@ def _replay(timestep, position, velocity, acceleration, inv_mass, material, dire
     angles = np.zeros(lower.shape)
     for env in range(len(position)):
         for iteration in range(iterations + 1):
+            # Each node moves by the mean of the corrections of its faces with a response (bound or not): the plain
+            # sum over-shoots a node with several faces, which diverges on a mesh.
             snapshot = projected[env].copy()
+            total = np.zeros_like(snapshot)
+            counts = np.zeros(len(snapshot))
             for face, nodes in enumerate(triangles):
                 key = env, face
                 if not constraint_valid[key] or not valid[env, nodes].all():
@@ -115,6 +119,7 @@ def _replay(timestep, position, velocity, acceleration, inv_mass, material, dire
                 response = np.sum(weighted * gradient)
                 if not response:
                     continue
+                counts[nodes] += 1
                 previous = loads[key][0] - loads[key][1]
                 loads[key] = 0
                 for side, sign, limit in ((0, 1, lower[key]), (1, -1, upper[key])):
@@ -123,7 +128,8 @@ def _replay(timestep, position, velocity, acceleration, inv_mass, material, dire
                     if sign * (previous + increment) > 0:
                         loads[key][side] = sign * (previous + increment)
                         break
-                projected[env, nodes] += weighted * (loads[key][0] - loads[key][1] - previous)
+                np.add.at(total, nodes, weighted * (loads[key][0] - loads[key][1] - previous))
+            projected[env] += total / np.maximum(counts, 1)[:, None]
     recovered = np.zeros_like(projected)
     recovered[dynamic] = (projected[dynamic] - original[dynamic]) / timestep
     return predicted, projected, recovered, loads, angles

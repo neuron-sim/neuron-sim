@@ -119,12 +119,17 @@ def test_release_at_shared_node(dtype):
     data['min_ratio'][0, 1] = 0.5625
     data['inv_mass'][0] = [0, 0, 0, 1, 0]
     first = _run(data)
+    # Both cells bind at ratio 0.1875 with d(ratio)/dz = 0.5 and response 0.25: the moves 0.125 and 0.75 of node 3
+    # are averaged over its two rows (the plain sum over-shoots a node with several rows, which diverges on a
+    # mesh), 0.375 + 0.4375 = 0.8125. Multipliers are not averaged.
     np.testing.assert_array_equal(first.multiplier, [[0.25, 1.5]])
-    assert first.position[0, 3, 2] == 1.25
+    assert first.position[0, 3, 2] == 0.8125
     data['iterations'] = 2
     second = _run(data)
-    np.testing.assert_array_equal(second.multiplier, [[0, 1.25]])
-    assert second.position[0, 3, 2] == 1
+    # Round 2 at ratio 0.40625: the first cell releases (0.25 -> 0, move -0.125) yet still counts, the second
+    # rises to 2.125 (move 0.3125); node 3 moves by their mean 0.09375 to 0.90625.
+    np.testing.assert_array_equal(second.multiplier, [[0, 2.125]])
+    assert second.position[0, 3, 2] == 0.90625
 
 
 def _det(vertices):
@@ -159,6 +164,7 @@ def _replay(data, env):
     solve = np.zeros(len(cells), bool)
     for iteration in range(data['iterations'] + 1):
         total = np.zeros_like(current)
+        counts = np.zeros(len(current))
         for cell, nodes in enumerate(cells):
             matrix = np.column_stack((np.ones(4), current[nodes]))
             ratios[cell] = np.linalg.det(matrix) / rest[cell]
@@ -175,8 +181,11 @@ def _replay(data, env):
             gap = ratios[cell] - data['min_ratio'][env, cell]
             updated = max(0, (response * multipliers[cell] - gap) / (response + alpha))
             total[nodes] += weighted * (updated - multipliers[cell])
+            counts[nodes] += 1
             multipliers[cell] = updated
-        current += total
+        # Each node moves by the mean of its solved rows' corrections (binding or not); the plain sum over-shoots
+        # a node with several rows, which diverges on a mesh.
+        current += total / np.maximum(counts, 1)[:, None]
     return predicted, current, (current - start) / step, multipliers, ratios, solve
 
 
@@ -340,8 +349,10 @@ def test_projection(level, case, count, rounds, tmp_path, monkeypatch):
     _check(actual, expected, data)
     predicted, position, velocity, multiplier, ratio, solvable = actual
     if case in ('first', 'release'):
-        np.testing.assert_array_equal(expected.multiplier, [[.25, 1.5]] if rounds == 1 else [[0, 1.25]])
-        assert expected.position[0, 3, 2] == (1.25 if rounds == 1 else 1.)
+        # Node 3 moves by the mean of its two rows' moves (see test_release_at_shared_node): the plain sum
+        # over-shoots a node with several rows, which diverges on a mesh.
+        np.testing.assert_array_equal(expected.multiplier, [[.25, 1.5]] if rounds == 1 else [[0, 2.125]])
+        assert expected.position[0, 3, 2] == (.8125 if rounds == 1 else .90625)
         assert multiplier[0, 0] > 0 if rounds == 1 else multiplier[0, 0] == 0
     if case == 'flip':
         assert predicted[0, 3, 2] < 0 < position[0, 3, 2]

@@ -61,10 +61,15 @@ def _reference(data):
         current = projected[env]
         current[:] = predicted[env]
         for _ in range(data['iterations']):
+            # Each node moves by the mean of its solved tets' corrections (both rows of a tet are one joint solve):
+            # the plain sum over-shoots a node with several tets, which diverges on a mesh. Every enabled tet of
+            # these cases has a mobile, regular joint solve.
             load = np.zeros_like(current)
+            counts = np.zeros(len(current))
             for elem, nodes in enumerate(data['tets']):
                 if not data['constraint_valid'][env, elem] or not valid[nodes].all():
                     continue
+                counts[nodes] += 1
                 axes = data['material_axes'][elem].astype(float) if 'material_axes' in data else np.eye(3)
                 residual, gradient = _numerical(data['reference'][nodes], current[nodes], axes,
                                                 data['contraction'][env, elem].astype(float))
@@ -77,7 +82,7 @@ def _reference(data):
                 old += delta
                 for row in range(2):
                     load[nodes] += delta[row] * gradient[row]
-            current[moving] += weights[moving, None] * load[moving]
+            current[moving] += weights[moving, None] * load[moving] / counts[moving, None].clip(1)
             reaction[env, ~moving] -= load[~moving] / dt**2
         speed[env, moving] = (current[moving] - original[env, moving]) / dt
     return predicted, projected, speed, multiplier, reaction

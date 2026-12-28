@@ -1,4 +1,4 @@
-"""Resident Jacobi projection of weighted material frames."""
+"""Resident Jacobi projection of weighted material frames, averaged per node."""
 
 import nki
 import nki.isa as nisa
@@ -6,6 +6,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
+from neuron_sim.pbd.core.pbd_correction_gather import emit_average, emit_count
 from neuron_sim.primitives.vector_math.kernel import _join, emit_cross, emit_dot3, emit_scale_add
 from neuron_sim.pbd.shape.pbd_cluster_targets.kernel import _choose, _scratch
 from neuron_sim.pbd.boundary.pbd_orientation_anchor.kernel import _predict, _scale
@@ -38,11 +39,16 @@ def _material(cx, nodes):
     enabled = op('ge', op('add', *locks), 1.)
     target = [_choose(cx, mask, fields['target_frame'].cols(3 * axis, 3)) for axis, mask in enumerate(locks)]
     masses, coeff = [], []
+    reach = op('fill', enabled, 0.)
     for index, indices in enumerate(nodes.T):
         masses.append(cx.select(enabled, conv.gather_static(cx, fields['inv_mass'], indices), 0.))
         weights = [cx.select(enabled, fields['weights'].cols(index + row * nodes.shape[1]), 0.) for row in range(3)]
         coeff.append([op('sub', weight, weights[0]) for weight in weights[1:]])
-    return locks, target, masses, coeff
+        # A regular group's Jacobian moves this node when it is mobile with a nonzero first-edge coefficient
+        # (pitch and yaw) or, with the second axis locked, a nonzero second-edge coefficient (roll).
+        lever = op('add', op('abs', coeff[-1][0]), op('mul', locks[1], op('abs', coeff[-1][1])))
+        cx.issue('add', reach, reach, op('mul', op('gt', masses[-1], 0.), op('gt', lever, 0.)))
+    return locks, target, masses, coeff, op('gt', reach, 0.)
 
 
 def _geometry(cx, nodes, coeff):
@@ -149,7 +155,7 @@ def _solve(cx, axes, slope, tilt, masses, locks, rotation):
     return moves
 
 
-def _commit(cx, nodes, moves, moving):
+def _commit(cx, nodes, moves, moving, solved):
     position = cx.fields['position']
     total = cx.binary('fill', position, 0.)
     for index, move in enumerate(moves):
@@ -159,6 +165,10 @@ def _commit(cx, nodes, moves, moving):
         for index, particle in enumerate(indices):
             part = total.rows(int(particle), 1)
             cx.issue('add', part, part, moves[index].rows(group, 1))
+    count = cx.binary('fill', cx.fields['inv_mass'], 0.)
+    emit_count(cx, count, solved, nodes)
+    emit_average(cx, total, count)
+    cx.release(count)
     updated = cx.binary('add', position, total)
     nonzero = cx.binary('greater', cx.binary('abs', total), cx.binary('fill', total, 0.))
     for col in range(3):
@@ -197,13 +207,13 @@ def emit(cx, model, constants):
         moving = _predict(cx)
         cx.issue('copy', fields['position'], fields['predicted_position'])
         cx.issue('fill', fields['correction'], fields['correction'], 0.)
-        locks, target, masses, coeff = _material(cx, nodes)
+        locks, target, masses, coeff, reach = _material(cx, nodes)
         for _ in range(iterations):
             with _scratch(cx):
-                axes, _, slope, tilt = _geometry(cx, nodes, coeff)
+                axes, regular, slope, tilt = _geometry(cx, nodes, coeff)
                 rotation = _rotation(cx, axes, target, locks)
                 moves = _solve(cx, axes, slope, tilt, masses, locks, rotation)
-                _commit(cx, nodes, moves, moving)
+                _commit(cx, nodes, moves, moving, cx.binary('mul', regular, reach))
         _report(cx, *_geometry(cx, nodes, coeff), target, locks)
         displacement = cx.binary('sub', fields['position'], _choose(cx, fields['valid'], original))
         step = cx.binary('mul_rows', cx.binary('fill', displacement, 1.), fields['timestep'])

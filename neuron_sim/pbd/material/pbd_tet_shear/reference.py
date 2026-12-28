@@ -44,7 +44,11 @@ def pbd_tet_shear(timestep, position, velocity, acceleration, inv_mass, referenc
 
     Each pair selects two distinct material axes numbered 0..2. Compliance and
     step-local multipliers are (E,T,A); particle and element masks are (E,P)
-    and (E,T). Each round sums all pair and element corrections synchronously.
+    and (E,T). Each round sums all pair and element corrections synchronously
+    and divides each node's sum by the number of (element, pair) rows with a
+    positive response at the node, whatever their strain (times the reciprocal
+    of the count): a plain sum over-shoots by up to a node's row count, a
+    divergent iteration on a tetrahedral mesh. Multipliers stay unaveraged.
     """
     if isinstance(iterations, bool) or not isinstance(iterations, (int, np.integer)) or iterations < 0:
         raise ValueError('expected a nonnegative integer iteration count')
@@ -88,6 +92,10 @@ def pbd_tet_shear(timestep, position, velocity, acceleration, inv_mass, referenc
         corrections = (delta[..., None] * weights)[..., None] * gradients
         total = np.zeros_like(projected)
         np.add.at(total, (slice(None), tets), corrections.sum(axis=2))
+        count = np.zeros(projected.shape[:-1], projected.dtype)
+        solved = (response > 0).sum(axis=2).astype(projected.dtype)
+        np.add.at(count, (slice(None), tets), np.broadcast_to(solved[..., None], solved.shape + (4,)))
+        total *= np.reciprocal(np.maximum(count, 1))[..., None]
         np.add(projected, total, out=projected, where=total != 0)
     recovered = pbd_velocity_recovery(dt, prediction.original_position, projected, inv_mass, valid)
     return TetShearStep(prediction.predicted_position, projected, recovered, multiplier)

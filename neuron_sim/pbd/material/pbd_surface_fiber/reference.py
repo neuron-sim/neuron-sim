@@ -42,6 +42,11 @@ def pbd_surface_fiber(timestep, position, velocity, acceleration, inv_mass, mate
     (F,3) triangles index the rows of (E,F,3,2) UV charts in local order.
     Directions (E,F,2) may change each step. Compliance and enable bits are
     (E,F). Disabled, padded, singular or directionless faces report zero stretch.
+    Each Jacobi round moves a node by the sum of the corrections of its solved
+    faces times the reciprocal of their number; a face is solved when it has a
+    positive response and a nonzero fiber, slack or taut: a plain sum
+    over-shoots by up to a node's face count, a divergent iteration on a mesh.
+    Multipliers stay those of the faces' own solves.
     """
     if not isinstance(iterations, (int, np.integer)) or isinstance(iterations, bool) or iterations < 0:
         raise ValueError('expected nonnegative integer iterations')
@@ -84,6 +89,10 @@ def pbd_surface_fiber(timestep, position, velocity, acceleration, inv_mass, mate
         multiplier = updated
         total = np.zeros_like(projected)
         np.add.at(total, (slice(None), triangles), corrections)
+        solved = (response > 0) & (stretch > 0)
+        count = np.zeros(projected.shape[:-1], projected.dtype)
+        np.add.at(count, (slice(None), triangles), np.broadcast_to(solved[..., None], solved.shape + (3,)))
+        total = total * np.reciprocal(np.maximum(count, 1))[..., None]
         np.add(projected, total, out=projected, where=total != 0)
     recovered = pbd_velocity_recovery(dt, position, projected, inv_mass, valid)
     return SurfaceFiberStep(prediction.predicted_position, projected, recovered, multiplier, stretch)

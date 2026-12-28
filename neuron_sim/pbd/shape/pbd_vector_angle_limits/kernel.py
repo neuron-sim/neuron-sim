@@ -1,4 +1,4 @@
-"""Resident Jacobi XPBD projection for angles between directed particle pairs."""
+"""Resident Jacobi XPBD projection for angles between directed particle pairs, averaged per particle."""
 
 from math import isfinite, pi
 from types import SimpleNamespace
@@ -10,6 +10,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
+from neuron_sim.pbd.core.pbd_correction_gather import emit_average, emit_count
 from neuron_sim.pbd.core.pbd_velocity_recovery import kernel as pbd_velocity_recovery
 from neuron_sim.primitives.vector_math.kernel import emit_cross, emit_dot3
 from neuron_sim.primitives.prim_recip import emit_div, emit_recip
@@ -122,7 +123,12 @@ def _residual(cx, value, lower, upper, *, correction=False):
     return clipped
 
 
-def _commit(cx, position, nodes, gradients, weights, delta):
+def _commit(cx, position, nodes, gradients, weights, delta, solvable):
+    """Move each particle by its summed corrections over its count of solvable rows; a slot of the second pair
+    that repeats a particle of the first pair is not counted again, as in the reference."""
+    count = cx.binary('fill', position.cols(0), 0.)
+    slots = [[int(node) for index, node in enumerate(row) if index < 2 or node not in row[:2]] for row in nodes]
+    emit_count(cx, count, solvable, slots)
     total = cx.binary('fill', position, 0.)
     for gradient, weight in zip(gradients, weights, strict=True):
         factor = cx.binary('mul', weight, delta)
@@ -132,6 +138,8 @@ def _commit(cx, position, nodes, gradients, weights, delta):
         for node, gradient in zip(endpoints, gradients, strict=True):
             target = total.rows(int(node), 1)
             cx.issue('add', target, target, gradient.rows(row, 1))
+    emit_average(cx, total, count)
+    cx.release(count)
     updated = cx.binary('add', position, total)
     magnitude = cx.binary('abs', total)
     cx.issue('fill', total, total, 0.)
@@ -196,7 +204,7 @@ def _project(cx, nodes, iterations):
             delta = cx.binary('sub', updated, multiplier)
             cx.issue('copy', multiplier, updated)
             cx.release(updated)
-            _commit(cx, position, nodes, gradients, weights, delta)
+            _commit(cx, position, nodes, gradients, weights, delta, solvable)
             cx.release(delta)
         for tile in (angle, response, solvable, *gradients):
             cx.release(tile)

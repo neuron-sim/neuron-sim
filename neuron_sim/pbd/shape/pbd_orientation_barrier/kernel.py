@@ -1,4 +1,4 @@
-"""Resident unilateral tetrahedron projections with ordered Jacobi accumulation."""
+"""Resident unilateral tetrahedron projections with per-node averaged Jacobi corrections."""
 
 import nki
 import nki.isa as nisa
@@ -6,6 +6,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
+from neuron_sim.pbd.core.pbd_correction_gather import emit_average, emit_count
 from neuron_sim.primitives.vector_math.kernel import emit_cross, emit_dot3
 from neuron_sim.primitives.prim_recip import emit_div, emit_recip_or
 from neuron_sim.types import Binding
@@ -82,6 +83,10 @@ def _project(cx, nodes, gradients, weights, response, active, alpha):
         for node, correction in zip(endpoints, gradients, strict=True):
             target = total.rows(int(node), 1)
             cx.issue('add', target, target, correction.rows(cell, 1))
+    count = cx.binary('fill', fields['inv_mass'], 0.)
+    emit_count(cx, count, active, nodes)
+    emit_average(cx, total, count)
+    cx.release(count)
     moved = cx.binary('add', position, total)
     magnitude = cx.binary('abs', total)
     moving = _positive(cx, magnitude)

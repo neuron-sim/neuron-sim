@@ -1,4 +1,4 @@
-"""Resident XPBD weave locking with runtime triangle indices and UV charts."""
+"""Resident XPBD weave locking with runtime triangle indices and UV charts, averaged per node."""
 
 from types import SimpleNamespace
 from typing import NamedTuple
@@ -9,6 +9,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
+from neuron_sim.pbd.core.pbd_correction_gather import emit_average
 from neuron_sim.pbd.core.pbd_velocity_recovery import kernel as pbd_velocity_recovery
 from neuron_sim.primitives.vector_math.kernel import emit_cross, emit_dot3
 from neuron_sim.pbd.scheduling.pbd_dynamic_topology.kernel import _equal, _scratch
@@ -147,19 +148,38 @@ def _update(cx, gradients, weights, alpha, bounds):
     cx.issue('sub', delta, delta, old)
     for weight, gradient in zip(weights, gradients, strict=True):
         _scale(cx, gradient, cx.binary('mul', weight, delta))
+    return solvable
 
 
-def _commit(cx, corners, moves):
+def _commit(cx, corners, moves, solvable):
+    """Move each node by the mean of the corrections of its faces with a response, bound or not.
+
+    The runtime triangle table rules out the static row count, so a fourth column carries each face's 0/1
+    response flag through the same masked gather as the moves and sums into the node's count.
+    """
     position = cx.fields['position']
-    total = cx.binary('fill', position, 0.)
+    rows = []
+    for move in moves:
+        row = cx.temp(move.shape[0], 4)
+        cx.issue('copy', row.cols(0, 3), move)
+        cx.issue('copy', row.cols(3), solvable)
+        rows.append(row)
+    summed = cx.temp(position.shape[0], 4)
+    cx.issue('fill', summed, summed, 0.)
     for node in range(position.shape[0]):
         with _scratch(cx):
-            contributions = [cx.binary('mul', move, masks[node])
-                             for move, masks in zip(moves, corners, strict=True)]
-            target = total.rows(node, 1)
+            contributions = []
+            for row, masks in zip(rows, corners, strict=True):
+                contribution = cx.temp(*row.shape)
+                cx.issue('mul', contribution.cols(0, 3), row.cols(0, 3), masks[node])
+                cx.issue('mul', contribution.cols(3), row.cols(3), masks[node].cols(0))
+                contributions.append(contribution)
+            target = summed.rows(node, 1)
             for face in range(moves[0].shape[0]):
                 for contribution in contributions:
                     cx.issue('add', target, target, contribution.rows(face, 1))
+    total = summed.cols(0, 3)
+    emit_average(cx, total, summed.cols(3))
     changed = _positive(cx, cx.binary('abs', total))
     cx.issue('add', total, total, position)
     cx.issue('copy_if', position, total, changed)
@@ -179,8 +199,8 @@ def _step(cx, model):
                 final = iteration == model.iterations
                 gradients = _geometry(cx, corners, coefficients, final)
                 if not final:
-                    _update(cx, gradients, weights, alpha, bounds)
-                    _commit(cx, corners, gradients)
+                    solvable = _update(cx, gradients, weights, alpha, bounds)
+                    _commit(cx, corners, gradients, solvable)
         fields['original_position'] = original
         fields['projected_position'] = fields['position']
         pbd_velocity_recovery.emit(cx, model, ())

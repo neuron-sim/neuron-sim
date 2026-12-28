@@ -1,4 +1,4 @@
-"""Resident two-row XPBD projection in a runtime tetrahedral material frame."""
+"""Resident two-row XPBD projection in a runtime tetrahedral material frame, averaged per node."""
 
 from types import SimpleNamespace
 from typing import NamedTuple
@@ -9,6 +9,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
+from neuron_sim.pbd.core.pbd_correction_gather import emit_average, emit_count
 from neuron_sim.primitives.vector_math import kernel as _math
 from neuron_sim.pbd.scheduling.pbd_frame_history.kernel import _scratch
 from neuron_sim.primitives.prim_recip import emit_recip
@@ -150,15 +151,17 @@ def _solve(cx, gradients, weights, enabled, defined, coefficients, alpha):
     numerator = cx.binary('sub', rhs[1], cx.binary('mul', ratio, rhs[0]))
     right = cx.binary('mul', numerator, _inverse(cx, cx.select(regular, pivot, 1.)))
     left = cx.binary('sub', cx.binary('mul', rhs[0], inverse), cx.binary('mul', ratio, right))
-    delta = []
+    delta, rows = [], None
     for row, value in enumerate((left, right)):
         solved = cx.binary('mul', regular, mobile[row])
+        rows = solved if rows is None else cx.binary('add', rows, solved)
         skipped = cx.binary('sub', enabled, solved)
         flag = cx.fields['no_response'].cols(row)
         cx.issue('copy_if', flag, cx.fields['constraint_valid'], skipped)
         delta.append(cx.select(solved, value, 0.))
         cx.issue('add', multiplier.cols(row), multiplier.cols(row), delta[row])
-    return delta
+    # The two rows are one joint solve: a tet counts once at its nodes when either row is solved.
+    return delta, cx.binary('gt', rows, .5)
 
 
 def _round(cx, nodes, slopes, bases, enabled, coefficients, alpha, mass, fixed, weights):
@@ -169,7 +172,9 @@ def _round(cx, nodes, slopes, bases, enabled, coefficients, alpha, mass, fixed, 
         for row in range(2):
             transverse = _math._scale(cx, bases[row + 1][corner], units[row + 1])
             gradients[row].append(_math.emit_scale_add(cx, transverse, coefficients.cols(row), axial))
-    delta = _solve(cx, gradients, weights, enabled, defined, coefficients, alpha)
+    delta, solved = _solve(cx, gradients, weights, enabled, defined, coefficients, alpha)
+    count = cx.binary('fill', mass, 0.)
+    emit_count(cx, count, solved, nodes)
     position, reaction = cx.fields['projected_position'], cx.fields['reaction']
     load = cx.binary('fill', position, 0.)
     moves = [_math.emit_scale_add(cx, _math._scale(cx, delta[0], first), delta[1], second)
@@ -179,6 +184,7 @@ def _round(cx, nodes, slopes, bases, enabled, coefficients, alpha, mass, fixed, 
             target = load.rows(int(node), 1)
             cx.issue('add', target, target, move.rows(cell, 1))
     change = _math._scale(cx, mass, load)
+    emit_average(cx, change, count)
     updated = cx.binary('add', position, change)
     cx.issue('copy_if', position, updated, cx.binary('mask_bits', change, 0x7fffffff))
     cx.issue('sub', reaction, reaction, _mask(cx, fixed, load))

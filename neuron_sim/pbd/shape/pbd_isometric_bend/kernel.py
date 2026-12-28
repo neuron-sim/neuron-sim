@@ -1,4 +1,4 @@
-"""Resident Jacobi XPBD projection with per-environment reference hinge operators."""
+"""Resident Jacobi XPBD projection, averaged per node, with per-environment reference hinge operators."""
 
 from types import SimpleNamespace
 from typing import NamedTuple
@@ -9,6 +9,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
+from neuron_sim.pbd.core.pbd_correction_gather import emit_average, emit_count
 from neuron_sim.primitives.vector_math.kernel import _release, emit_cross, emit_dot3
 from neuron_sim.primitives.prim_recip import emit_div
 from neuron_sim.primitives.prim_rsqrt import emit_rsqrt
@@ -141,6 +142,8 @@ def _iteration(cx, hinges, stencil, scale, weights, alpha):
     cx.issue('add', response, response, alpha)
     safe = cx.select(solve, response, 1.)
     numerator = cx.select(solve, residual, 0.)
+    count = cx.binary('fill', fields['inv_mass'], 0.)
+    emit_count(cx, count, solve, hinges)
     _release(cx, zero, response, residual, solve)
     delta = emit_div(cx, numerator, safe)
     _release(cx, numerator, safe)
@@ -156,6 +159,10 @@ def _iteration(cx, hinges, stencil, scale, weights, alpha):
             target = change.rows(int(node), 1)
             cx.issue('add', target, target, gradient.rows(row, 1))
     _release(cx, *gradients)
+    # Each node moves by the mean of its solved hinges' corrections (the multipliers above keep the full delta):
+    # a plain sum over-shoots by up to the node's hinge count, a divergent iteration on a mesh.
+    emit_average(cx, change, count)
+    cx.release(count)
     updated = cx.binary('add', position, change)
     cx.issue('mask_bits', change, change, 0x7fffffff)
     cx.issue('copy_if', position, updated, change)

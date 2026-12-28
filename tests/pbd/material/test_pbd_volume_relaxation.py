@@ -249,6 +249,8 @@ def test_shared_replay(dtype, environments, iterations, substeps):
         projected = predicted.copy()
         multiplier = np.zeros_like(material)
         for _ in range(iterations):
+            moves = np.zeros_like(projected)
+            counts = np.zeros(projected.shape[:2])
             for cell, nodes in enumerate(cells):
                 alpha = float(data['compliance'][0, cell]) / step**2
                 normal = gradient[:, cell]
@@ -257,7 +259,11 @@ def test_shared_replay(dtype, environments, iterations, substeps):
                 updated = (material[:, cell] - volume[:, cell] + response * multiplier[:, cell]) / (response + alpha)
                 delta = np.where(enabled[:, cell], updated - multiplier[:, cell], 0.)
                 multiplier[:, cell] += delta
-                projected[:, nodes] += weighted * delta[:, None, None]
+                moves[:, nodes] += weighted * delta[:, None, None]
+                counts[:, nodes] += (enabled[:, cell] & (response > 0))[:, None]
+            # Each node moves by the mean of its solved rows' corrections; the plain sum over-shoots a node with
+            # several rows, which diverges on a mesh.
+            projected += moves / np.maximum(counts, 1)[..., None]
             volume, gradient = _determinants(projected[:, cells])
         velocity = (projected - position) / step
         position = projected

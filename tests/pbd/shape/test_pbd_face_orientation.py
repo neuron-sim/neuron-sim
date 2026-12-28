@@ -99,7 +99,10 @@ def test_compliant_collinear_face(dtype, dt):
     _exact(result.reaction[0, :, 1], np.array([0.125, 0.125, 0, 0], dtype) / dt**2)
 
 
-@pytest.mark.parametrize('rounds,height,loads', [(1, 1, [0.25, 0.75]), (2, 0.5, [0, 0.5]), (3, 0.75, [0, 0.75])])
+# Node 2 carries both faces, so it moves by half their summed loads (the plain sum over-shoots a node with several
+# faces, which diverges on a mesh): 0.5 after round 1; in round 2 face 0 releases its multiplier while face 1 pulls
+# by the same amount; round 3 moves by half of face 1's load. Multipliers keep the full loads.
+@pytest.mark.parametrize('rounds,height,loads', [(1, 0.5, [0.25, 0.75]), (2, 0.5, [0, 1]), (3, 0.625, [0, 1.25])])
 def test_shared_edge_releases_multiplier(dtype, rounds, height, loads):
     case = _reference_case(dtype)
     case['position'][0, 2:] = [[1, 0, 0], [0, 0, 0]]
@@ -110,7 +113,7 @@ def test_shared_edge_releases_multiplier(dtype, rounds, height, loads):
     _exact(result.multiplier, np.array([loads], dtype))
     assert result.position[0, 2, 1] == height
     assert result.velocity[0, 2, 1] == 2 * height
-    assert result.reaction[0, :, 1].sum() == 4 * height
+    assert result.reaction[0, :, 1].sum() == 4 * sum(loads)
 
 
 def _scalar(timestep, position, velocity, acceleration, inv_mass, reference_normal, min_area,
@@ -125,6 +128,10 @@ def _scalar(timestep, position, velocity, acceleration, inv_mass, reference_norm
     for env in range(len(position)):
         for _ in range(iterations):
             snapshot = result[env].copy()
+            # Each node moves by its summed loads over its count of enabled faces with a response, binding or
+            # not: the plain sum over-shoots a node with several faces, which diverges on a mesh.
+            moves = np.zeros_like(snapshot)
+            counts = np.zeros(len(snapshot))
             for face, nodes in enumerate(triangles):
                 if not constraint_valid[env, face] or not valid[env, nodes].all():
                     continue
@@ -147,10 +154,12 @@ def _scalar(timestep, position, velocity, acceleration, inv_mass, reference_norm
                 multiplier[env, face] = new
                 for node, grad in zip(nodes, derivatives, strict=True):
                     load = (new - old) * grad
+                    counts[node] += 1
                     if dynamic[env, node]:
-                        result[env, node] += float(inv_mass[env, node]) * load
+                        moves[node] += float(inv_mass[env, node]) * load
                     else:
                         reaction[env, node] -= load / timestep**2
+            result[env] += moves / np.maximum(counts, 1)[:, None]
     speed = np.zeros_like(original)
     speed[dynamic] = (result[dynamic] - original[dynamic]) / timestep
     return predicted, result, speed, multiplier, reaction

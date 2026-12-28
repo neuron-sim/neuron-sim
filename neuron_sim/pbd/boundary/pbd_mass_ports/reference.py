@@ -4,7 +4,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from neuron_sim.pbd.core.pbd_batch_state.reference import BatchState
+from neuron_sim.pbd.core.pbd_batch_state.static import BatchState
 from neuron_sim.pbd.shape.pbd_momentum_restore.reference import MomentumRestore, pbd_momentum_restore
 from neuron_sim.pbd.core.pbd_predict.reference import pbd_predict
 

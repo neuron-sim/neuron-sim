@@ -50,8 +50,12 @@ def pbd_orientation_anchor(timestep, position, velocity, acceleration, inv_mass,
 
     Shared nodes (C,N) and barycentric weights (E,C,3,N) define three ordered
     material points. Target directions (E,C,3) need not be normalized. Each
-    round sums simultaneous corrections. Reaction is on the target, including
-    the loads supported by fixed nodes, evaluated before each projection.
+    round moves a node by its summed simultaneous corrections times the
+    reciprocal of its count of solved groups (a plain sum over-shoots by up to
+    a node's group count, a divergent iteration on a mesh); multipliers, the
+    per-group correction and the reaction keep the full change. Reaction is on
+    the target, including the loads supported by fixed nodes, evaluated before
+    each projection.
     At antipodes turn about the longer outgoing edge (first on ties).
     """
     dtype = position.dtype
@@ -99,7 +103,8 @@ def pbd_orientation_anchor(timestep, position, velocity, acceleration, inv_mass,
         _, angle, gradient = _swing(points, bary, target)
         response = np.sum(mobility * np.sum(gradient * gradient, axis=-1), axis=-1)
         change = np.zeros_like(angle)
-        np.divide(-angle - alpha * multiplier[rows], response + alpha, out=change, where=response > 0)
+        solved = response > 0
+        np.divide(-angle - alpha * multiplier[rows], response + alpha, out=change, where=solved)
         multiplier[rows] += change
         impulse = gradient * change[:, None, None]
         torque[rows] -= np.cross(points - points[:, :1], impulse).sum(axis=1)
@@ -107,6 +112,9 @@ def pbd_orientation_anchor(timestep, position, velocity, acceleration, inv_mass,
         correction[rows] += delta
         total = np.zeros_like(projected)
         np.add.at(total, slots, delta)
+        count = np.zeros(projected.shape[:-1], dtype)
+        np.add.at(count, slots, np.broadcast_to(solved[:, None], indices.shape))
+        total *= np.reciprocal(np.maximum(count, 1))[..., None]
         projected[prediction.dynamic] += total[prediction.dynamic]
     recovered = pbd_velocity_recovery(dt, position, projected, inv_mass, valid)
     return OrientationAnchor(predicted, projected, recovered, multiplier, correction, torque / (dt * dt))

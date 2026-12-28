@@ -88,6 +88,10 @@ def _replay(data):
     for env, nodes in enumerate(result):
         for sweep in range(data['iterations'] + 1):
             snapshot = nodes.copy()
+            # Each node moves by the mean of its solved pairs' corrections: the plain sum over-shoots a node with
+            # several pairs, which diverges on a mesh.
+            moves = np.zeros_like(nodes)
+            counts = np.zeros(len(nodes))
             for row, pair in enumerate(data['bindings']):
                 if not data['constraint_valid'][env, row] or not data['valid'][env, pair].all():
                     continue
@@ -102,7 +106,9 @@ def _replay(data):
                 change = -(error + alpha * multiplier[env, row]) / (response + alpha)
                 multiplier[env, row] += change
                 for node, grad in zip(pair.flat, gradient, strict=True):
-                    nodes[node] += mass[env, node] * change * grad
+                    moves[node] += mass[env, node] * change * grad
+                    counts[node] += 1
+            nodes += moves / np.maximum(counts, 1)[:, None]
     velocity = np.zeros_like(result)
     velocity[moving] = (result[moving] - original[moving]) / dt
     return predicted, result, velocity, gap, multiplier, inactive

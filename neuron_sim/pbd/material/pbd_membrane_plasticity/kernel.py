@@ -1,4 +1,4 @@
-"""Resident triangular membrane plastic flow and Jacobi XPBD projection."""
+"""Resident triangular membrane plastic flow and Jacobi XPBD projection, averaged per node."""
 
 from types import SimpleNamespace
 from typing import NamedTuple
@@ -9,6 +9,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
+from neuron_sim.pbd.core.pbd_correction_gather import emit_average, emit_count
 from neuron_sim.primitives.vector_math.kernel import _join, _release, _scale, emit_cross, emit_dot3, emit_scale_add
 from neuron_sim.primitives.prim_recip import emit_recip, emit_recip_or
 from neuron_sim.primitives.prim_rsqrt import emit_rsqrt
@@ -255,6 +256,9 @@ def _project(cx, triangles, basis, weights, modes, usable, units, shear, alpha):
     delta = cx.select(enabled, residual, 0.)
     cx.issue('mul', delta, delta, inverse)
     cx.issue('add', multiplier, multiplier, delta)
+    # Each mode is a separate scalar solve: a face contributes one row per mode with a response.
+    rows = cx.binary('add', enabled.cols(0), enabled.cols(1))
+    cx.issue('add', rows, rows, enabled.cols(2))
     _release(cx, prior, residual, response, positive, enabled, inverse)
     corrections = []
     for weight, vectors in zip(weights, zip(*gradients, strict=True), strict=True):
@@ -270,6 +274,10 @@ def _project(cx, triangles, basis, weights, modes, usable, units, shear, alpha):
         for node, correction in zip(nodes, corrections, strict=True):
             target = total.rows(int(node), 1)
             cx.issue('add', target, target, correction.rows(face, 1))
+    count = cx.binary('fill', position.cols(0), 0.)
+    emit_count(cx, count, rows, triangles)
+    emit_average(cx, total, count)
+    _release(cx, count, rows)
     moved = cx.binary('add', position, total)
     magnitude = cx.binary('abs', total)
     changed = _positive(cx, magnitude)

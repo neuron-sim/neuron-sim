@@ -1,4 +1,4 @@
-"""Resident Jacobi XPBD projection of distributed material normals."""
+"""Resident Jacobi XPBD projection of distributed material normals, averaged per node."""
 
 import nki
 import nki.isa as nisa
@@ -6,6 +6,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
+from neuron_sim.pbd.core.pbd_correction_gather import emit_average, emit_count
 from neuron_sim.pbd.core.pbd_distance import kernel as pbd_distance
 from neuron_sim.pbd.core.pbd_velocity_recovery import kernel as pbd_velocity_recovery
 from neuron_sim.primitives.vector_math.kernel import emit_cross, emit_dot3
@@ -180,6 +181,8 @@ def _project(cx, nodes, target, coefficients, masses, alpha):
     multiplier = fields['multiplier']
     zero = cx.binary('fill', response, 0.)
     active = cx.binary('greater', response, zero)
+    count = cx.binary('fill', fields['inv_mass'], 0.)
+    emit_count(cx, count, active, nodes)
     cx.issue('add', response, response, alpha)
     safe = cx.select(active, response, 1.)
     residual = cx.binary('mul', alpha, multiplier)
@@ -206,6 +209,8 @@ def _project(cx, nodes, target, coefficients, masses, alpha):
     cx.issue('sub', torque, torque, moment)
     cx.release(moment)
     cx.release(change)
+    emit_average(cx, total, count)
+    cx.release(count)
     return total
 
 

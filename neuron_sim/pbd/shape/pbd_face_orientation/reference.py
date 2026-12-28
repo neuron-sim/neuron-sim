@@ -31,8 +31,13 @@ def pbd_face_orientation(timestep, position, velocity, acceleration, inv_mass, r
 
     The caller supplies moving (E,F,3) normals each step. Directions are held
     constant during Jacobi rounds; zero normals disable projection. Bounds,
-    compliance and enable bits are (E,F). Reaction is the support force
-    balancing the accumulated constraint load at each fixed node.
+    compliance and enable bits are (E,F). Each round sums the incident loads
+    of a node and moves it by its inverse mass times that sum divided by the
+    number of enabled faces with a response at the node, binding or not (times
+    the reciprocal of the count): a plain sum over-shoots by up to a node's face
+    count, a divergent iteration on a mesh. Multipliers and the reaction keep
+    the full loads. Reaction is the support force balancing the accumulated
+    constraint load at each fixed node.
     """
     if not isinstance(iterations, (int, np.integer)) or isinstance(iterations, bool) or iterations < 0:
         raise ValueError('expected a nonnegative integer iteration count')
@@ -76,7 +81,10 @@ def pbd_face_orientation(timestep, position, velocity, acceleration, inv_mass, r
         multiplier += delta
         load = np.zeros_like(position)
         np.add.at(load, (slice(None), triangles), delta[..., None, None] * gradients)
+        count = np.zeros(weights.shape, position.dtype)
+        np.add.at(count, (slice(None), triangles), np.broadcast_to((response > 0)[..., None], response.shape + (3,)))
         change = weights[..., None] * load
+        change *= np.reciprocal(np.maximum(count, 1))[..., None]
         np.add(projected, change, out=projected, where=change != 0)
         reaction[prediction.fixed] -= load[prediction.fixed]
     recovered = pbd_velocity_recovery(dt, prediction.original_position, projected, inv_mass, valid)

@@ -88,6 +88,10 @@ def _reference(data):
         for _ in range(data['iterations']):
             for family, target in families:
                 before = current[env].copy()
+                # Each node moves by the mean of its solved rows' corrections within the family: the plain sum
+                # over-shoots a node with several rows, which diverges on a mesh.
+                moves = np.zeros_like(before)
+                counts = np.zeros(len(before))
                 for slot, nodes in enumerate(data[family + '_endpoints']):
                     if not data[family + '_valid'][env, slot] or not all(valid[env, nodes]):
                         continue
@@ -103,7 +107,9 @@ def _reference(data):
                     if family == 'volume':
                         delta *= float(data['strength'][env, slot])
                     for node, grad in zip(nodes, gradients, strict=True):
-                        current[env, node] += weights[env, node] * grad * delta / norm
+                        moves[node] += weights[env, node] * grad * delta / norm
+                        counts[node] += 1
+                current[env] += moves / np.maximum(counts, 1)[:, None]
         for node in np.flatnonzero(valid[env] & (weights[env] > 0)):
             velocity[env, node] = (current[env, node] - original[env, node]) / dt
     return predicted, current, velocity
@@ -350,7 +356,12 @@ def test_kernel_two_steps(launch, rounds):
     _run(launch, inputs)
 
 
-def test_shared_sum(launch):
+def test_shared_mean(launch):
+    """Node 1 between two fixed nodes takes the mean of its two full distance corrections, (-1, 0, 0) and
+    (0, 1, 0): (1.5, 0.5, 0) after one round, velocity (-0.5, 0.5, 0) / 0.25 (the plain sum moved it to (1, 1, 0),
+    which over-shoots a node with several rows and diverges on a mesh). The zero-strength tetrahedron is solved
+    with a zero correction in its own family; the angle rows are disabled.
+    """
     inputs = _inputs(np.float32, 1, 1)
     inputs['position'][0, :3] = [[0, 0, 0], [2, 0, 0], [2, 2, 0]]
     inputs['inv_mass'][0, :3] = [0, 1, 0]
@@ -363,7 +374,7 @@ def test_shared_sum(launch):
     inputs['strength'].fill(0)
     inputs['angle_valid'].fill(False)
     _, position, velocity = _run(launch, inputs)
-    for name, result, target in (('position', position, [1, 1, 0]), ('velocity', velocity, [-4, 4, 0])):
+    for name, result, target in (('position', position, [1.5, 0.5, 0]), ('velocity', velocity, [-2, 2, 0])):
         _compare(name, result[:, 1:2], np.array([[target]], np.float32), np.zeros((1, 1), bool))
 
 

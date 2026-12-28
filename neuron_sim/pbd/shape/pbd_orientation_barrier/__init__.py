@@ -4,7 +4,7 @@ from neuron_sim.ops.operator import Operator
 
 OPERATOR = Operator(
     name="pbd_orientation_barrier",
-    summary="Resident unilateral tetrahedron projections with ordered Jacobi accumulation.",
+    summary="Resident unilateral tetrahedron projections with per-node averaged Jacobi corrections.",
     reference=("OrientationBarrierStep", "pbd_orientation_barrier"),
     kernel=("build", "BINDING", "emit"),
     static=(),

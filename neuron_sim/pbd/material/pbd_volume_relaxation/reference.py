@@ -44,7 +44,12 @@ def pbd_volume_relaxation(timestep, position, velocity, acceleration, inv_mass, 
     geometry still ages. Flat, inverted or non-finite predictions freeze M but may be
     projected. Disabled, invalid, repeated-index or zero-rest cells neither
     age nor project. Active history is clamped at entry if bounds changed.
-    Zero response skips projection. Zero iterations still advance time.
+    Zero response skips projection. Zero iterations still advance time. Each
+    round moves a node by its summed corrections divided by the number of
+    projected cells at the node (active with a positive response, whatever
+    their error), times the reciprocal of the count: a plain sum over-shoots
+    by up to a node's cell count, a divergent iteration on a tetrahedral mesh.
+    Multipliers accumulate the unaveraged per-cell changes.
     """
     for count, minimum in ((iterations, 0), (substeps, 1)):
         if not isinstance(count, (int, np.integer)) or isinstance(count, bool) or count < minimum:
@@ -108,6 +113,9 @@ def pbd_volume_relaxation(timestep, position, velocity, acceleration, inv_mass, 
             correction = (weights * change[..., None])[..., None] * gradient
             total = np.zeros_like(projected)
             np.add.at(total, (slice(None), endpoints), correction)
+            count = np.zeros(projected.shape[:-1], projected.dtype)
+            np.add.at(count, (slice(None), endpoints), np.broadcast_to(solvable[..., None], solvable.shape + (4,)))
+            total *= np.reciprocal(np.maximum(count, 1))[..., None]
             np.add(projected, total, out=projected, where=total != 0)
             volume, gradient = _geometry(projected[:, endpoints])
         velocity = pbd_velocity_recovery(step, position, projected, inv_mass, valid)

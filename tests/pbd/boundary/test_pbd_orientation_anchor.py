@@ -52,6 +52,10 @@ def _reference(position, velocity, acceleration, inv_mass, timestep, nodes, weig
     for env, current in enumerate(final):
         for _ in range(iterations):
             before = current.copy()
+            # Each node moves by the mean of its solved groups' corrections: the plain sum over-shoots a node with
+            # several groups, which diverges on a mesh.
+            moves = np.zeros_like(current)
+            counts = np.zeros(len(current))
             for row, indices in enumerate(nodes):
                 if not constraint_valid[env, row] or not valid[env, indices].all():
                     continue
@@ -78,7 +82,9 @@ def _reference(position, velocity, acceleration, inv_mass, timestep, nodes, weig
                 torque[env, row] += turn * step / dt**2
                 delta = mass[:, None] * gradient * step
                 displacement[env, row] += delta
-                current[indices] += delta
+                moves[indices] += delta
+                counts[indices] += 1
+            current += moves / np.maximum(counts, 1)[:, None]
     recovered = np.zeros_like(final)
     recovered[moving] = (final[moving] - start[moving]) / dt
     return predicted, final, recovered, multiplier, displacement, torque

@@ -111,7 +111,10 @@ def _replay(case):
         for slot, nodes in enumerate(case['hinges']):
             target[env, slot] = _rank_one_energy(matrices[slot], matrices[slot] @ rest[env, nodes])
         for _ in range(case['iterations']):
+            # Each node moves by the mean of its solved hinges' corrections (the multiplier keeps the full delta);
+            # the plain sum over-shoots a node with several hinges, which diverges on a mesh.
             change = np.zeros_like(points)
+            counts = np.zeros(len(points))
             for slot, nodes in enumerate(case['hinges']):
                 matrix = matrices[slot]
                 gradient = matrix @ points[nodes]
@@ -122,7 +125,8 @@ def _replay(case):
                 multiplier[env, slot] += delta
                 for node, row in zip(nodes, gradient, strict=True):
                     change[node] += weights[env, node] * delta * row
-            points += change
+                    counts[node] += response > 0
+            points += change / np.maximum(counts, 1)[:, None]
     return predicted, projected, (projected - original) / step, multiplier, target
 
 

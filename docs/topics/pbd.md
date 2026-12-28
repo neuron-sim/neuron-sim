@@ -10,9 +10,11 @@ PBD step simulates, how to switch it on, its state, its terms, queries and tools
 - Free particles with gravity only (`PbdParticles`).
 - Rigid or compliant rows, in several schedules (`Plan` modes `mixed`, `distance`, `compliant`, `frame`,
   `batch`). Modes `mixed` and `distance` project a group of rows together and move each node by the mean of
-  the corrections of its rows; `compliant` and `frame` project row after row.
+  the corrections of its rows; `compliant`, `frame` and `batch` project row after row.
 - Many more constraints as terms after the step: bending, shape matching, volumes, chambers, strain limits,
-  sliders and more.
+  sliders and more. A term that projects its rows together in Jacobi rounds moves each node by the sum of its
+  rows' corrections divided by the number of its rows with a response, binding or not; multipliers and
+  reactions keep the full corrections.
 - Ties to rigid bodies through the PBD-rigid link (`attach=`).
 
 ## How to switch it on

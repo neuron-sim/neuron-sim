@@ -52,7 +52,11 @@ def pbd_isometric_bend(timestep, position, velocity, acceleration, inv_mass, res
     A,B,C,D of (H,4) join ABC and BAD. Compliance and enable bits are (E,H).
     Either zero reference area disables the hinge, not a zero current area.
     Fixed nodes enter the energy but never move. Zero response leaves the
-    multiplier unchanged; multipliers start at zero on each call.
+    multiplier unchanged; multipliers start at zero on each call. Each round
+    moves a node by the sum of its hinges' corrections times the reciprocal of
+    the number of solved hinges at the node (multipliers are not averaged): a
+    plain sum over-shoots by up to a node's hinge count, a divergent iteration
+    on a mesh.
     """
     if not isinstance(iterations, (int, np.integer)) or isinstance(iterations, bool) or iterations < 0:
         raise ValueError('expected a nonnegative integer iteration count')
@@ -90,8 +94,11 @@ def pbd_isometric_bend(timestep, position, velocity, acceleration, inv_mass, res
         delta = np.zeros_like(multiplier)
         np.divide(rest_energy - energy - alpha * multiplier, response + alpha, out=delta, where=response > 0)
         multiplier += delta
-        change = np.zeros_like(position)
+        change = np.zeros_like(projected)
         np.add.at(change, (slice(None), hinges), (delta[..., None] * weights)[..., None] * gradients)
+        count = np.zeros(projected.shape[:-1], projected.dtype)
+        np.add.at(count, (slice(None), hinges), np.broadcast_to((response > 0)[..., None], weights.shape))
+        change *= np.reciprocal(np.maximum(count, 1))[..., None]
         np.add(projected, change, out=projected, where=change != 0)
     recovered = pbd_velocity_recovery(dt, prediction.original_position, projected, inv_mass, valid)
     return IsometricBendStep(prediction.predicted_position, projected, recovered, multiplier, rest_energy)

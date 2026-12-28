@@ -48,13 +48,23 @@ release is made.
   `rigid_cloth_cable_joint` stay refused: they need the bodies at the start of the coming step, and the poses a
   trainium step leaves in the batch are one step behind. The resident cloth program is checked against the host
   step on the simulator; the chip tests have not run yet.
-### Fixed
-
 - PBD modes `mixed` (`PbdCloth`) and `distance` (`PbdElastic(mode="distance")`) move each node by the mean of
   the corrections of its rows in a synchronous group, not their sum. The sum over-shot at every node with more
   than one row: the default `PbdCloth` sheet went NaN within ten steps and a distance-mode bar flew apart in
   one, on every device, and the simulator and chip runs parted from the reference by hundreds of float32
   bounds within a few steps. The tests ran four- and five-node scenes, too small for the over-shoot to diverge.
+- The 32 PBD operators that project their rows in synchronous rounds move each node by the mean of its rows'
+  corrections, not their sum: a row counts at a node when it has a response there, binding or not; multipliers,
+  reactions and loads keep the full corrections. Area, volume, angle, dihedral, hinge, shear, strain, tet, fiber,
+  weave, region, frame, layer and anchor terms, `pbd_mixed_step`, `pbd_multirate`, `pbd_cloth_anchor` and
+  `pbd_fem_interface`. With stiff rows on a 10 x 10 sheet or a small tet box every one but `pbd_face_orientation`
+  diverged within 1 to 125 steps (most within 5); all stay finite over 200 steps now. `pbd_strain_limit`'s
+  `correction` output is the move it applied. `tests/pbd/core/test_pbd_term_trajectory.py` follows eleven of them
+  over 50 steps of a sheet or box on the simulator; its chip twin has not run on a chip yet.
+- `pbd_mass_ports` as a PBD term called the NumPy reference on `"simulator"` and `"trainium"`: its host setup
+  built `pbd_batch_state`'s `Binding` from the reference module. `Binding` and `BatchState` moved to the
+  operator's static module (still importable from the reference), and a simulator-only test runs the term through
+  a `Sim`.
 
 ## [0.1.0] - 2026-12-28
 

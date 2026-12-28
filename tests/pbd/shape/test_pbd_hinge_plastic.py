@@ -167,9 +167,15 @@ def _replay(case, result, dtype, rows=slice(None)):
             response = np.einsum('ehi,ehij,ehij->eh', weights, gradient, gradient)
             delta = (target - angle - alpha * multiplier) / (response + alpha)
             multiplier += delta
+            # Each node moves by the mean of its solved hinges' corrections (the multiplier keeps the full change);
+            # the plain sum over-shoots a node with several hinges, which diverges on a mesh.
+            moves = np.zeros_like(position)
+            counts = np.zeros(position.shape[:2])
             for slot, indices in enumerate(hinges):
                 for corner, node in enumerate(indices):
-                    position[:, node] += (mass[:, node] * delta[:, slot])[:, None] * gradient[:, slot, corner]
+                    moves[:, node] += (mass[:, node] * delta[:, slot])[:, None] * gradient[:, slot, corner]
+                    counts[:, node] += response[:, slot] > 0
+            position += moves / np.maximum(counts, 1)[..., None]
         velocity = (position - start) / step
     for actual, expected in [(result.predicted_position, predicted), (result.position, position),
                              (result.multiplier, multiplier), (result.history.angle, angle),

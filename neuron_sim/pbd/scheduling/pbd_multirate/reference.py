@@ -120,7 +120,9 @@ def _project(group, ids, position, inv_mass, interval, iterations, multiplier, s
         correction = (change[:, None] * weights)[..., None] * gradients
         total = np.zeros_like(position)
         np.add.at(total, (rows, nodes), correction)
-        position += total
+        count = np.zeros(position.shape[:-1], position.dtype)
+        np.add.at(count, (rows, nodes), np.broadcast_to((denominator > 0)[:, None], nodes.shape))
+        position += total * np.reciprocal(np.maximum(count, 1))[..., None]
 
 
 def pbd_multirate(timestep, position, velocity, acceleration, inv_mass, valid, groups, iterations,
@@ -130,7 +132,11 @@ def pbd_multirate(timestep, position, velocity, acceleration, inv_mass, valid, g
     Each group has shared (C,2) or (C,4) topology and (E,C) slot fields.
     Enabled ticks start at zero. A reset or disable drops that group's clock
     and bindings. On tick % period == phase, project for all Jacobi rounds
-    before the next group reads positions. The first interval includes all
+    before the next group reads positions. In each round a node moves by the
+    sum of its solved rows' corrections times the reciprocal of their number
+    (rows with a positive weighted gradient norm, whatever their error): a
+    plain sum over-shoots by up to a node's row count, a divergent iteration
+    on a mesh. Multipliers stay unaveraged. The first interval includes all
     steps since startup; later intervals sum actual steps since the last event.
     History scale is compliance / interval², or -1 / interval² for rigid slots.
     """

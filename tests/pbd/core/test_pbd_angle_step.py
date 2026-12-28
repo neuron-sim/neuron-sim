@@ -51,6 +51,10 @@ def _reference(timestep, position, velocity, acceleration, inv_mass, rest_cosine
     for env in range(len(position)):
         for _ in range(iterations):
             previous = current[env].copy()
+            # Each node moves by the mean of its solved rows' corrections; the plain sum over-shoots a node with
+            # several rows, which diverges on a mesh.
+            moves = np.zeros_like(previous)
+            counts = np.zeros(len(previous))
             for slot, triple in enumerate(endpoints):
                 if not constraint_valid[env, slot] or not all(valid[env, triple]):
                     continue
@@ -64,7 +68,9 @@ def _reference(timestep, position, velocity, acceleration, inv_mass, rest_cosine
                     continue
                 residual = _cosine(triangle) - rest_cosine[env, slot]
                 for side, node in enumerate(triple):
-                    current[env, node] -= derivative[side] * inv_mass[env, node] * residual / norm
+                    moves[node] -= derivative[side] * inv_mass[env, node] * residual / norm
+                    counts[node] += 1
+            current[env] += moves / np.maximum(counts, 1)[:, None]
     recovered = np.zeros_like(current)
     recovered[moving] = (current[moving] - position[moving]) / timestep
     return predicted, current, recovered
@@ -111,13 +117,16 @@ def test_unequal_weights(dtype, target):
     np.testing.assert_array_equal(result.velocity[0, :3], 4 * delta)
 
 
-def test_shared_vertex_sum(dtype):
+def test_shared_vertex_mean(dtype):
     inputs = _reference_inputs(dtype)
     inputs['constraint_valid'][0, 2] = False
     inputs['inv_mass'][0, [0, 2, 3]] = 0
     result = _check(inputs)
-    np.testing.assert_array_equal(result.position[0, 1], [-0.25, -0.5, -0.25])
-    np.testing.assert_array_equal(result.velocity[0, 1], [-1, -2, -1])
+    # The two right angles at the vertex move it by (-1, -1, 0) / 4 and (0, -1, -1) / 4; each node moves by the
+    # mean of its solved rows' corrections (the plain sum over-shoots a node with several rows, which diverges on
+    # a mesh), so the vertex moves by half their sum.
+    np.testing.assert_array_equal(result.position[0, 1], [-0.125, -0.25, -0.125])
+    np.testing.assert_array_equal(result.velocity[0, 1], [-0.5, -1, -0.5])
 
 
 @pytest.mark.parametrize('nenv,rounds', [(1, 0), (7, 1), (7, 2), (129, 4)])
@@ -295,15 +304,17 @@ class AngleCases:
         np.testing.assert_array_equal(position[0, :3], predicted[0, :3] + delta)
         np.testing.assert_array_equal(velocity[0, :3], delta * 4)
 
-    def test_shared_vertex_sum(self, launch):
+    def test_shared_vertex_mean(self, launch):
         inputs = _kernel_inputs()
         inputs['position'][0, 3] = [0, 0, 1]
         inputs['endpoints'][1] = [2, 1, 3]
         inputs['constraint_valid'][0, 2] = False
         inputs['inv_mass'][0, [0, 2, 3]] = 0
         _, position, velocity = _run(launch, inputs)
-        np.testing.assert_array_equal(position[0, 1], [-0.25, -0.5, -0.25])
-        np.testing.assert_array_equal(velocity[0, 1], [-1, -2, -1])
+        # Each node moves by the mean of its solved rows' corrections; the plain sum (-1, -2, -1) / 4 over-shoots a
+        # node with several rows, which diverges on a mesh.
+        np.testing.assert_array_equal(position[0, 1], [-0.125, -0.25, -0.125])
+        np.testing.assert_array_equal(velocity[0, 1], [-0.5, -1, -0.5])
 
     def test_pinned_chain(self, launch):
         inputs = _kernel_inputs(7, 3)

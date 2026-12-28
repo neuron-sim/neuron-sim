@@ -113,20 +113,25 @@ def dense(data, row, seed):
     step = float(data['timestep'])
     prediction = start + np.where(mass[:, None] > 0, step * speed + step**2 * accel, 0)
     jacobian = np.zeros((len(seed), len(start)))
+    incidence = np.zeros_like(jacobian)
     for slot in np.flatnonzero(data['constraint_valid'][row]):
         jacobian[slot, data['particle'][slot]] = 1
         jacobian[slot, 2 + data['face_nodes'][slot]] = -data['weights'][row, slot]
+        incidence[slot, [data['particle'][slot], *(2 + data['face_nodes'][slot])]] = 1
     gram = jacobian @ np.diag(mass) @ jacobian.T
-    system = gram + np.diag(data['compliance'][row].astype(float) / step**2)
-    rhs = -jacobian @ prediction
+    alpha = data['compliance'][row].astype(float)[:, None] / step**2
+    # Each node moves by the mean of its solved links' corrections (a link counts at its particle and at every
+    # face node): the plain sum over-shoots a node with several links, which diverges on a mesh.
+    counts = np.maximum(incidence[np.diag(gram) > 0].sum(axis=0), 1)
     total = seed.astype(float)
+    final = prediction + mass[:, None] * (jacobian.T @ total) / counts[:, None]
     changes = []
     for _ in range(data['iterations']):
-        change = (rhs - system @ total) / np.diag(system)[:, None]
+        change = -(jacobian @ final + alpha * total) / (np.diag(gram)[:, None] + alpha)
         changes.append(change)
         total += change
+        final += mass[:, None] * (jacobian.T @ change) / counts[:, None]
     load = jacobian.T @ total
-    final = prediction + mass[:, None] * load
     support = np.where(mass[:, None] == 0, -load / step**2, 0)
     anchor = -jacobian[:, 2:] @ final[2:]
     return (prediction, final, (final - start) / step, support, anchor, np.diag(gram), changes, total)

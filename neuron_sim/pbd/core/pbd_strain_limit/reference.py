@@ -21,8 +21,13 @@ def pbd_strain_limit(timestep, position, velocity, acceleration, inv_mass, rest_
     """Limit each edge to rest_length * [1 - compression, 1 + stretch].
 
     Shared endpoints (C, 2) index particles (E, P, 3). Lengths, fractional
-    allowances and edge validity are (E, C). Each round sums all violations
-    from one snapshot. Coincident ends have no projection direction.
+    allowances and edge validity are (E, C). Each round projects all violated
+    edges from one snapshot and moves each particle by the sum of their
+    corrections divided by the number of its enabled edges with a response,
+    binding or not (times the reciprocal of the count): a plain sum over-shoots
+    by up to a particle's edge count, a divergent iteration on a mesh, and a
+    count of binding edges only would jump when an edge reaches its bound.
+    Coincident ends have no projection direction.
     """
     if not isinstance(iterations, (int, np.integer)) or isinstance(iterations, bool) or iterations < 0:
         raise ValueError('expected a nonnegative integer iteration count')
@@ -55,6 +60,7 @@ def pbd_strain_limit(timestep, position, velocity, acceleration, inv_mass, rest_
     lower[enabled] = rest_length[enabled] * (1 - compression[enabled])
     upper[enabled] = rest_length[enabled] * (1 + stretch[enabled])
     weights = np.where(valid, inv_mass, 0)
+    movable = enabled & (weights[:, endpoints].sum(axis=-1) > 0)
     projected = prediction.predicted_position.copy()
     first, second = endpoints.T
     for _ in range(iterations):
@@ -63,6 +69,10 @@ def pbd_strain_limit(timestep, position, velocity, acceleration, inv_mass, rest_
         target = np.where(length < lower, lower, upper)
         corrections = pbd_distance(endpoints, projected, weights, target, violated)
         total, _ = pbd_gather_corrections(endpoints, weights, *corrections)
+        count = np.zeros(projected.shape[:-1], projected.dtype)
+        live = movable & (length > 0)
+        np.add.at(count, (slice(None), endpoints), np.broadcast_to(live[..., None], live.shape + (2,)))
+        total *= np.reciprocal(np.maximum(count, 1))[..., None]
         np.add(projected, total, out=projected, where=total != 0)
     recovered = pbd_velocity_recovery(dt, prediction.original_position, projected, inv_mass, valid)
     return StrainLimitStep(prediction.predicted_position, projected, recovered)

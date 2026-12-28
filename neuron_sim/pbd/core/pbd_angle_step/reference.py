@@ -1,4 +1,4 @@
-"""Jacobi projection of three-particle PBD cosine constraints."""
+"""Jacobi projection of three-particle PBD cosine constraints, averaged per node."""
 
 from typing import NamedTuple
 
@@ -34,12 +34,15 @@ def _angle_gradients(points):
 
 def pbd_angle_step(timestep, position, velocity, acceleration, inv_mass, rest_cosine,
                    endpoints, valid, constraint_valid, iterations) -> AngleStep:
-    """Predict (E, P, 3) positions, sum simultaneous corrections and recover velocity.
+    """Predict (E, P, 3) positions, average simultaneous corrections per node and recover velocity.
 
     Each shared (C, 3) index triple has its vertex in the middle. Targets and
     constraint masks are (E, C); masses are inverse and acceleration is already
     mass-scaled. Disabled triples, invalid particles, zero edges and zero
-    weighted gradient norms give no correction. Fixed particles stay put,
+    weighted gradient norms give no correction. Each Jacobi round sums the
+    corrections of a node and multiplies the sum by the reciprocal of the number
+    of solved triples at the node: a plain sum over-shoots by up to a node's
+    triple count, a divergent iteration on a mesh. Fixed particles stay put,
     padding outputs zero, and zero rounds recover from the prediction alone.
     """
     if not isinstance(iterations, (int, np.integer)) or isinstance(iterations, bool) or iterations < 0:
@@ -79,6 +82,8 @@ def pbd_angle_step(timestep, position, velocity, acceleration, inv_mass, rest_co
         corrections = np.where(solved[:, None, None] & movable, corrections, 0)
         total = np.zeros_like(projected)
         np.add.at(total, nodes, corrections)
-        projected += total
+        count = np.zeros(projected.shape[:-1], projected.dtype)
+        np.add.at(count, nodes, np.broadcast_to(solved[:, None], corrections.shape[:-1]))
+        projected += total * np.reciprocal(np.maximum(count, 1))[..., None]
     recovered = pbd_velocity_recovery(dt, prediction.original_position, projected, inv_mass, valid)
     return AngleStep(prediction.predicted_position, projected, recovered)

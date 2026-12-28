@@ -37,8 +37,13 @@ def pbd_vector_angle_limits(timestep, position, velocity, acceleration, inv_mass
     """Project shared (C,4) pairs AB, CD in simultaneous rounds after prediction.
 
     Bounds in radians, compliance and constraint masks are (E,C). Acceleration
-    is mass-scaled. The signed multiplier starts at zero per step (positive
-    lower, negative upper). Final violation is angle minus its clipped value.
+    is mass-scaled. Each round moves a particle by the sum of its rows'
+    corrections divided by the number of its rows with a response, binding or
+    not (a row counts once per distinct particle; times the reciprocal of the
+    count): a plain sum over-shoots by up to a particle's row count, a
+    divergent iteration on a mesh. Multipliers keep the full updates. The
+    signed multiplier starts at zero per step (positive lower, negative upper).
+    Final violation is angle minus its clipped value.
     Disabled rows report zeros. Zero-length pairs report angle zero; collinear
     pairs retain their angle. Neither singularity responds to projection.
     """
@@ -68,6 +73,10 @@ def pbd_vector_angle_limits(timestep, position, velocity, acceleration, inv_mass
     index = active[0][:, None], nodes
     weights = inv_mass[index]
     shared = [(left, right, nodes[:, left] == nodes[:, right]) for left in (0, 1) for right in (2, 3)]
+    # A row moves each of its distinct particles once: a slot that repeats an earlier one does not count.
+    distinct = np.ones(nodes.shape, bool)
+    for _, right, same in shared:
+        distinct[:, right] &= ~same
     alpha = soft / (dt * dt)
     projected = prediction.predicted_position.copy()
     multiplier = np.zeros(shape, position.dtype)
@@ -87,6 +96,9 @@ def pbd_vector_angle_limits(timestep, position, velocity, acceleration, inv_mass
         correction = (weights * (updated - old)[:, None])[..., None] * gradient
         total = np.zeros_like(projected)
         np.add.at(total, index, correction)
+        count = np.zeros(projected.shape[:-1], projected.dtype)
+        np.add.at(count, index, (response > 0)[:, None] & distinct)
+        total *= np.reciprocal(np.maximum(count, 1))[..., None]
         np.add(projected, total, out=projected, where=total != 0)
 
     angles = np.zeros_like(multiplier)

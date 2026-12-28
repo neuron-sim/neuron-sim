@@ -66,9 +66,16 @@ def test_uniaxial(dtype, axis, length):
     result = pbd_membrane_plasticity(**data)
     excess = max(abs(length - 1) - [0.125, 0.25][axis], 0)
     permanent = 1 + np.sign(length - 1) * excess * [0.5, 1][axis]
-    impulse = (permanent - length) / [2, 3][axis]
+    alpha = [1, 2][axis]
+    # Each node moves by the mean of its face's three responsive mode rows (separate scalar solves); only the
+    # stretched mode has an error, so the node takes a third of its step: the plain sum over-shoots on a mesh.
+    impulse = move = 0
+    for _ in range(data['iterations']):
+        step = (permanent - length - move - alpha * impulse) / (1 + alpha)
+        impulse += step
+        move += step / 3
     expected = data['position'].astype(float)
-    expected[0, axis + 1, axis] += impulse
+    expected[0, axis + 1, axis] += move
     check(result.rest, [permanent, 1, 0] if axis == 0 else [1, permanent, 0])
     check(result.multiplier, np.eye(3)[axis] * impulse)
     check(result.position, expected)
@@ -86,8 +93,10 @@ def test_pure_shear(dtype, sign):
     result = pbd_membrane_plasticity(**data)
     shear = sign * 0.475 / 4
     impulse = (shear - sign * 0.6) / (3 * 0.64 + 0.5)
-    expected = np.array([[0, 0, 0], [1, 1.6 * impulse, 0],
-                         [sign * 0.6 + 0.64 * impulse, 0.8 - sign * 0.48 * impulse, 0]])
+    # Each node moves by the mean of its face's three responsive mode rows (separate scalar solves); only the
+    # cosine row has an error, so each node takes a third of its correction: the plain sum over-shoots on a mesh.
+    change = np.array([[0, 0, 0], [0, 1.6 * impulse, 0], [0.64 * impulse, -sign * 0.48 * impulse, 0]]) / 3
+    expected = data['position'] + change
     check(result.position, expected)
     check(result.velocity, (expected - data['position']) * 2)
     check(result.multiplier, [0, 0, impulse])
@@ -114,8 +123,9 @@ def test_swapped_axes(dtype):
     swapped = pbd_membrane_plasticity(**data)
     check(normal.rest, [1.1875, 1, 0])
     check(swapped.rest, [1, 1.25, 0])
-    check(normal.position[0, 1, 0], 1.5 - 0.3125 / 3)
-    check(swapped.position[0, 1, 0], 1.4375)
+    # Each node moves by the mean of its face's three responsive mode rows: a third of the stretched mode's step.
+    check(normal.position[0, 1, 0], 1.5 - 0.3125 / 9)
+    check(swapped.position[0, 1, 0], 1.5 - 0.0625 / 3)
     check(swapped.multiplier, [0, -0.0625, 0])
 
 
@@ -130,7 +140,8 @@ def test_unload_reload_reverse(dtype):
         result = pbd_membrane_plasticity(**data)
         energy += 2 * ((length - previous)**2 - (length - target)**2)
         check(result.rest, [target, 1, 0])
-        check(result.position[0, 1, 0], (target + length) / 2)
+        # The node moves by the mean of its face's three responsive mode rows: a third of the half step.
+        check(result.position[0, 1, 0], length + (target - length) / 6)
         check(result.dissipation, energy)
         previous = target
         data.update(rest=result.rest, dissipation=result.dissipation, failed=result.failed)
@@ -156,11 +167,14 @@ def test_shared_faces(dtype, count, rounds):
     second = np.where(enabled, predicted - 0.125, 1)
     left = np.zeros(count)
     right = np.zeros(count)
+    # Node 1 moves by the mean of the responsive mode rows of its faces: warp and cosine of each enabled face (the
+    # weft rows touch only fixed nodes); the plain sum over-shoots a node with several rows, which diverges on a mesh.
+    rows = np.where(enabled, 4, 2)
     for _ in range(rounds):
-        next_left = (first - current + 0.5 * left) / 1.5
-        next_right = np.where(enabled, (second - current + 0.5 * right) / 2.5, 0)
-        current = predicted + (next_left + next_right) / 2
-        left, right = next_left, next_right
+        step_left = (first - current - left) / 1.5
+        step_right = np.where(enabled, (second - current - 2 * right) / 2.5, 0)
+        current = current + 0.5 * (step_left + step_right) / rows
+        left, right = left + step_left, right + step_right
     check(result.predicted_position[:, 1, 0], predicted)
     check(result.position[:, 1, 0], current)
     check(result.velocity[:, 1, 0], 2 * (current - 1))
@@ -233,7 +247,8 @@ def test_oblique_projection(dtype):
         response = np.trace(gradient.T @ weights @ gradient)
         impulse = -[0.5, 0.25, 0.25][index] / (response + [1, 2, 0.5][index])
         check(result.multiplier[0, 0, index], impulse)
-        expected += impulse * weights @ gradient
+        # Each node moves by the mean of the face's three mode rows (separate scalar solves, all responsive).
+        expected += impulse * weights @ gradient / 3
     check(result.position, expected)
     check(result.velocity, 2 * (expected - data['position'][0]))
     exact(result.dissipation, 0)
@@ -274,7 +289,8 @@ def test_local_failure(dtype):
     exact(result.failed, [[True, False], [False, False]])
     exact(result.rest[0, 0], [1, 1, 0])
     exact(result.dissipation[0, 0], 2)
-    check(result.position[:, 1, 0], [1.5 - 0.3125 / 3, 1.5 - 0.625 / 3])
+    # Node 1 moves by the mean of the mode rows of its unbroken faces (3 rows, then 6): a ninth of one warp step each.
+    check(result.position[:, 1, 0], [1.5 - 0.3125 / 9, 1.5 - 0.625 / 18])
     data.update(failed=result.failed, rest=result.rest, dissipation=result.dissipation)
     data['position'][:, 1, 0] = 1.25
     again = pbd_membrane_plasticity(**data)

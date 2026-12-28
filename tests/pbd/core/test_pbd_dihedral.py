@@ -97,7 +97,9 @@ def _scalar(points, weights, target):
     gradient[0] = -gradient[1:].sum(axis=0)
     error = math.remainder(_angle(points) - float(target), math.tau)
     response = sum(weight * (grad @ grad) for weight, grad in zip(weights, gradient, strict=True))
-    return error, -error * weights[:, None] * gradient / response if response else np.zeros_like(points)
+    if not response:
+        return error, np.zeros_like(points), False
+    return error, -error * weights[:, None] * gradient / response, True
 
 
 def _replay(case, rounds):
@@ -126,21 +128,26 @@ def _replay(case, rounds):
         np.testing.assert_array_equal(result.velocity[~moving], 0)
         if count == rounds:
             break
+        # Each node moves by the mean of its solved hinges' corrections; the plain sum over-shoots a node with
+        # several hinges, which diverges on a mesh.
         total = np.zeros_like(current)
+        counts = np.zeros(current.shape[:-1])
         errors, corrections = [], []
         for row, hinge in zip(env, slot, strict=True):
             indices = hinges[hinge]
-            error, correction = _scalar(current[row, indices], mass[row, indices], case['rest_angle'][row, hinge])
+            error, correction, solved = _scalar(current[row, indices], mass[row, indices],
+                                                case['rest_angle'][row, hinge])
             errors.append(error)
             corrections.append(correction)
             for node, delta in zip(indices, correction, strict=True):
                 total[row, node] += delta
-        residual, delta = _dihedral_corrections(result.position[nodes], case['inv_mass'][nodes],
-                                                case['rest_angle'][env, slot])
+                counts[row, node] += solved
+        residual, delta, _ = _dihedral_corrections(result.position[nodes], case['inv_mass'][nodes],
+                                                   case['rest_angle'][env, slot])
         assert residual.dtype == delta.dtype == dtype
         _check(residual, errors)
         _check(delta, corrections)
-        current += total
+        current += total / np.maximum(counts, 1)[..., None]
 
 
 @pytest.mark.parametrize('count,rounds', [(1, 1), (7, 2), (129, 4)])
@@ -176,8 +183,11 @@ def test_flat_shared_edge(dtype):
     case['inv_mass'][0] = [1, 0, 0, 0, 0]
     case['rest_angle'][0] = [0.5, -0.1875]
     result = pbd_dihedral(**case)
-    np.testing.assert_array_equal(result.position[0, 0], [0, 0, 0.25])
-    np.testing.assert_array_equal(result.velocity[0, 0], [0, 0, 1])
+    # Node 0 gets (0, 0, 1/2) from the first hinge and (0, 0, -1/4) from the second; each node moves by the mean
+    # of its solved hinges' corrections (the plain sum over-shoots a node with several hinges, which diverges on
+    # a mesh), so it moves by half their sum.
+    np.testing.assert_array_equal(result.position[0, 0], [0, 0, 0.125])
+    np.testing.assert_array_equal(result.velocity[0, 0], [0, 0, 0.5])
 
 
 def test_degenerate_neighbor(dtype):
@@ -313,7 +323,7 @@ def _reference(case):
         angle[rows, slots], gradients, active[rows, slots] = _dihedral_gradients(points)
         response = np.sum(weights * np.sum(gradients * gradients, axis=-1), axis=-1)
         solvable[rows, slots] = response > 0
-        error[rows, slots], correction[rows, slots] = _dihedral_corrections(
+        error[rows, slots], correction[rows, slots], _ = _dihedral_corrections(
             points, weights, case['rest_angle'][rows, slots])
     return (*result, angle, error, correction, active, solvable)
 

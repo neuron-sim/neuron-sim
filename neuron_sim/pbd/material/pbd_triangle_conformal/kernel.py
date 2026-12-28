@@ -1,4 +1,4 @@
-"""Resident Jacobi projection of both trace-free triangle metric components."""
+"""Resident Jacobi projection of both trace-free triangle metric components, averaged per node."""
 
 from types import SimpleNamespace
 from typing import NamedTuple
@@ -9,6 +9,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
+from neuron_sim.pbd.core.pbd_correction_gather import emit_average, emit_count
 from neuron_sim.pbd.core.pbd_velocity_recovery import kernel as pbd_velocity_recovery
 from neuron_sim.primitives.vector_math.kernel import _release, _scale, emit_dot3
 from neuron_sim.primitives.prim_recip import emit_div, emit_recip_or
@@ -142,9 +143,11 @@ def _solve(cx, residual, gradients, weights, alpha, multiplier):
             cx.release(term)
     cross = matrix[2]
     diagonal, rhs = [], []
+    solved = cx.binary('fill', zero, 0.)
     for col, value in enumerate(residual):
         response = matrix[col]
         mask = cx.binary('greater', response, zero)
+        cx.issue('add', solved, solved, mask)
         cx.issue('add', response, response, alpha.cols(col))
         diagonal.append(cx.select(mask, response, 1.))
         term = cx.binary('mul', alpha.cols(col), multiplier.cols(col))
@@ -163,7 +166,9 @@ def _solve(cx, residual, gradients, weights, alpha, multiplier):
         cx.issue('add', multiplier.cols(col), multiplier.cols(col), change)
         delta.append(change)
     _release(cx, inverse, cross, *diagonal, *rhs)
-    return delta
+    # One row per face: the two components are one joint solve, counted when either has a response.
+    cx.issue('ge', solved, solved, 0.5)
+    return delta, solved
 
 
 def _project(cx, nodes, iterations):
@@ -175,7 +180,7 @@ def _project(cx, nodes, iterations):
     position = fields['position']
     for _ in range(iterations):
         residual, gradients = _geometry(cx, nodes, inverse)
-        delta = _solve(cx, residual, gradients, weights, alpha, fields['multiplier'])
+        delta, solved = _solve(cx, residual, gradients, weights, alpha, fields['multiplier'])
         moves = []
         for (left, right), weight in zip(gradients, weights, strict=True):
             move = _combine(cx, delta[0], left, delta[1], right)
@@ -190,6 +195,10 @@ def _project(cx, nodes, iterations):
                 target = total.rows(int(node), 1)
                 cx.issue('add', target, target, move.rows(face, 1))
         _release(cx, *moves)
+        count = cx.binary('fill', position.cols(0), 0.)
+        emit_count(cx, count, solved, nodes)
+        emit_average(cx, total, count)
+        _release(cx, count, solved)
         changed = cx.binary('abs', total)
         cx.issue('add', total, position, total)
         cx.issue('copy_if', position, total, changed)

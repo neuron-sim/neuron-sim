@@ -49,6 +49,10 @@ def pbd_hinge_plastic(timestep, position, velocity, acceleration, inv_mass, rest
     of the previous angle, starting at rest_angle. Transfer the predicted
     excess outside [yield_min,yield_max] once per substep, even at zero
     sweeps. Jacobi sweeps share this target and accumulate multipliers.
+    Each sweep moves a node by the sum of its hinges' corrections times the
+    reciprocal of the number of solved hinges at the node (multipliers are not
+    averaged): a plain sum over-shoots by up to a node's hinge count, a
+    divergent iteration on a mesh.
     All diagnostics describe the last substep; history stores final angles.
 
     Material arrays and constraint_valid are (E,H). Integer IDs broadcast
@@ -119,6 +123,9 @@ def pbd_hinge_plastic(timestep, position, velocity, acceleration, inv_mass, rest
             accumulated += change
             total = np.zeros_like(projected)
             np.add.at(total, nodes, (weights * change[:, None])[..., None] * gradient)
+            count = np.zeros(projected.shape[:-1], projected.dtype)
+            np.add.at(count, nodes, np.broadcast_to(solve[:, None], weights.shape))
+            total *= np.reciprocal(np.maximum(count, 1))[..., None]
             np.add(projected, total, out=projected, where=total != 0)
             current, gradient, response, solve = _geometry(projected[nodes], weights, current)
             solve &= usable

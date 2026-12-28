@@ -38,9 +38,12 @@ def pbd_mixed_step(timestep, position, velocity, acceleration, inv_mass, valid,
     """Advance (E, P, 3) particles with already mass-scaled acceleration.
 
     Each round commits distance, signed volume, then cosine bending (vertex
-    second). Within a family, sum corrections from a common snapshot. Shared
-    endpoints have widths 2, 4 and 3; each family's parameters and enable bits
-    are (E, C), possibly C=0. All indexed particles must be valid to contribute.
+    second). Within a family, corrections come from a common snapshot; each
+    node sums the corrections of its solved rows of that family and multiplies
+    the sum by the reciprocal of their number: a plain sum over-shoots by up to
+    a node's row count, a divergent iteration on a mesh. Shared endpoints have
+    widths 2, 4 and 3; each family's parameters and enable bits are (E, C),
+    possibly C=0. All indexed particles must be valid to contribute.
     """
     if not isinstance(iterations, (int, np.integer)) or isinstance(iterations, bool) or iterations < 0:
         raise ValueError('expected a nonnegative integer iteration count')
@@ -70,8 +73,8 @@ def pbd_mixed_step(timestep, position, velocity, acceleration, inv_mass, valid,
     projected = prediction.predicted_position.copy()
     for _ in range(iterations):
         corrections = pbd_distance(distance_endpoints, projected, weights, rest_length, pairs)
-        total, _ = pbd_gather_corrections(distance_endpoints, weights, *corrections)
-        projected += total
+        total, count = pbd_gather_corrections(distance_endpoints, weights, *corrections)
+        projected += total * np.reciprocal(np.maximum(count, 1).astype(dtype))[..., None]
 
         *corners, _, solvable = pbd_volume(volume_endpoints, projected, weights, rest_volume, strength, cells)
         # Disabled, unsolved and fixed corners add 0 * gradient: leave them out, so a NaN corner moves only
@@ -79,7 +82,9 @@ def pbd_mixed_step(timestep, position, velocity, acceleration, inv_mass, valid,
         corners = np.where(solvable[..., None, None] & volume_movable, np.stack(corners, axis=2), 0)
         total.fill(0)
         np.add.at(total, (slice(None), volume_endpoints), corners)
-        projected += total
+        count = np.zeros(projected.shape[:-1], dtype)
+        np.add.at(count, (slice(None), volume_endpoints), np.broadcast_to(solvable[..., None], solvable.shape + (4,)))
+        projected += total * np.reciprocal(np.maximum(count, 1))[..., None]
 
         cosine, gradients, nonzero = _angle_gradients(projected[nodes])
         denominator = np.sum(bend_weights * np.sum(gradients**2, axis=-1), axis=-1)
@@ -91,7 +96,9 @@ def pbd_mixed_step(timestep, position, velocity, acceleration, inv_mass, valid,
         # reach every node of the triple (as the volume sweep above).
         keep = solved[:, None, None] & bend_movable
         np.add.at(total, nodes, np.where(keep, (scale[:, None] * bend_weights)[..., None] * gradients, 0))
-        projected += total
+        count = np.zeros(projected.shape[:-1], dtype)
+        np.add.at(count, nodes, np.broadcast_to(solved[:, None], solved.shape + (3,)))
+        projected += total * np.reciprocal(np.maximum(count, 1))[..., None]
 
     recovered = pbd_velocity_recovery(dt, prediction.original_position, projected, inv_mass, valid)
     return MixedStep(prediction.predicted_position, projected, recovered)

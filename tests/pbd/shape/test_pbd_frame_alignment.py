@@ -105,6 +105,10 @@ def _replay(case):
     for env, current in enumerate(final):
         for _ in range(case['iterations']):
             before = current.copy()
+            # Each node moves by the mean of its solved groups' corrections: the plain sum over-shoots a node with
+            # several groups, which diverges on a mesh.
+            moves = np.zeros_like(current)
+            counts = np.zeros(len(current))
             for group, indices in enumerate(case['nodes']):
                 locks = case['locked'][env, group]
                 if not case['constraint_valid'][env, group] or not locks.any():
@@ -119,7 +123,9 @@ def _replay(case):
                 step = np.linalg.lstsq(jacobian * root, desired, rcond=None)[0]
                 delta = (root * step).reshape(points.shape)
                 correction[env, group] += delta
-                current[indices] += delta
+                moves[indices] += delta
+                counts[indices] += bool(np.any(jacobian * root))
+            current += moves / np.maximum(counts, 1)[:, None]
     return free, final, (final - start) / dt, correction
 
 

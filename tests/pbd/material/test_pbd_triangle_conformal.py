@@ -102,6 +102,8 @@ def _replay(timestep, position, velocity, acceleration, inv_mass, reference, com
     for env in range(len(position)):
         for _ in range(iterations):
             snapshot = projected[env].copy()
+            moves = np.zeros_like(snapshot)
+            counts = np.zeros(len(snapshot))
             for face, nodes in enumerate(triangles):
                 if not constraint_valid[env, face] or not valid[env, nodes].all():
                     continue
@@ -110,14 +112,18 @@ def _replay(timestep, position, velocity, acceleration, inv_mass, reference, com
                 residual = _metric(points, local)
                 gradients = _differences(points, local)
                 alpha = compliance[env, face].astype(float) / timestep**2
-                system = np.diag(alpha)
+                response = np.zeros((2, 2))
                 for index, node in enumerate(nodes):
                     jacobian = gradients[:, index]
-                    system += inv_mass[env, node] * (jacobian @ jacobian.T)
-                delta = np.linalg.solve(system, -residual - alpha * multiplier[env, face])
+                    response += inv_mass[env, node] * (jacobian @ jacobian.T)
+                delta = np.linalg.solve(response + np.diag(alpha), -residual - alpha * multiplier[env, face])
                 multiplier[env, face] += delta
+                counts[nodes] += np.any(np.diag(response) > 0)
                 for index, node in enumerate(nodes):
-                    projected[env, node] += inv_mass[env, node] * (delta @ gradients[:, index])
+                    moves[node] += inv_mass[env, node] * (delta @ gradients[:, index])
+            # Each node moves by the mean of its responsive faces' corrections (one joint solve per face); the plain
+            # sum over-shoots a node with several faces, which diverges on a mesh.
+            projected[env] += moves / np.maximum(counts, 1)[:, None]
     recovered = np.zeros_like(original)
     recovered[dynamic] = (projected[dynamic] - original[dynamic]) / timestep
     return predicted, projected, recovered, multiplier

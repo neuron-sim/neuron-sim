@@ -168,7 +168,11 @@ def test_release_tension(dtype):
     data['direction'][0, 1] = [0, 1]
     data['iterations'] = 2
     result = _run(data)
-    np.testing.assert_array_equal(result.multiplier, [[0, 0.5]])
+    # Node 1 takes the mean of both faces' moves: round one pulls it to 1.25 - (0.25 + 0.75) / 2 = 0.75 with
+    # tensions 0.25 and 0.75; in round two face 0 goes slack (+0.25) and face 1 at stretch 1.25 tightens to
+    # tension 1 (-0.25), so the node stays. The plain sum (1.25 - 1, then + 0.25 + 0.25) reached the same place
+    # with tension 0.5, but over-shoots a node with several faces, which diverges on a mesh.
+    np.testing.assert_array_equal(result.multiplier, [[0, 1]])
     np.testing.assert_array_equal(result.position[0, 1], [0.75, 0, 0])
     np.testing.assert_array_equal(result.stretch, [[0.75, 1.25]])
 
@@ -185,6 +189,10 @@ def _replay(position, velocity, acceleration, timestep, inv_mass, valid, triangl
     for env in range(len(position)):
         for iteration in range(iterations + 1):
             snapshot = projected[env].copy()
+            # Each node moves by the mean of its solved faces' corrections (slack ones included): the plain sum
+            # over-shoots a node with several faces, which diverges on a mesh.
+            moves = np.zeros_like(snapshot)
+            counts = np.zeros(len(snapshot))
             for face, nodes in enumerate(triangles):
                 if not constraint_valid[env, face] or not valid[env, nodes].all():
                     continue
@@ -205,7 +213,9 @@ def _replay(position, velocity, acceleration, timestep, inv_mass, valid, triangl
                 current = max(0, (response * previous + length - 1) / (response + alpha))
                 tension[env, face] = current
                 for local, node in enumerate(nodes):
-                    projected[env, node] -= (current - previous) * mass[local] * gradients[local]
+                    moves[node] -= (current - previous) * mass[local] * gradients[local]
+                    counts[node] += 1
+            projected[env] += moves / np.maximum(counts, 1)[:, None]
     recovered = np.zeros_like(original)
     recovered[moving] = (projected[moving] - original[moving]) / timestep
     return predicted, projected, recovered, tension, stretch
@@ -326,7 +336,10 @@ def test_rebind_direction(run):
 def test_release(run):
     data = _frame(1)
     data['inv_mass'][:] = [0, 1, 0, 0]
-    data['position'][0, 1] = [1.25, 0, 0]
+    # Node 1 moves by the mean of both faces' moves: from 1.125 it reaches 0.75 in round one (tensions 0.125
+    # and 0.625), where face 0 releases with margin (0.125 - 0.25 < 0). From 1.25 the mean would leave face 0
+    # exactly on its release bound (0.25 - 0.25), which the rsqrt-based stretch of the device cannot hit to the bit.
+    data['position'][0, 1] = [1.125, 0, 0]
     data['position'][0, 3] = [-.5, 0, 0]
     result = run(data)
     assert result.multiplier[0, 0] == 0 and result.multiplier[0, 1] > 0

@@ -213,6 +213,10 @@ is a way. The topic and guide pages give more detail.
   float32 Sim, the Euler integrator, no actuator activation state and bodies that hang directly from the
   world. It cannot be used with `ns.randomize.Options` or `ns.rigid.Options(body_override=True)`, on any
   device.
+- PBD `Plan(mode="batch")`, and `mode="frame"` with `warm_start=True`, start each step from the previous step's
+  multipliers. With stiff rows (distance compliance 0 to about 1e-8) on a mesh, for example a 10 x 10 cloth or a
+  5 x 5 x 5 lattice box at dt 2e-3 and 1 to 10 rounds, the run diverges after about 100 steps. Soft rows
+  (compliance 1e-6) and the cold modes (`distance`, `frame` without `warm_start`) stay bounded.
 - `FemPlastic` and `FemViscoelastic` run on the reference device and the simulator only. They get no gravity
   and no material damping, and cannot be mixed with `FemElastic` bodies. `FemPlastic` uses small strains, so a
   large rotation reads as strain.

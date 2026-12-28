@@ -1,4 +1,4 @@
-"""Resident Jacobi projection of unilateral signed triangle areas."""
+"""Resident Jacobi projection of unilateral signed triangle areas, averaged per node."""
 
 from types import SimpleNamespace
 from typing import NamedTuple
@@ -9,6 +9,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
+from neuron_sim.pbd.core.pbd_correction_gather import emit_average, emit_count
 from neuron_sim.pbd.core.pbd_velocity_recovery import kernel as pbd_velocity_recovery
 from neuron_sim.primitives.vector_math.kernel import emit_cross, emit_dot3
 from neuron_sim.primitives.prim_recip import emit_div, emit_recip
@@ -128,7 +129,6 @@ def _project(cx, area, gradients, masses, lower, alpha):
     cx.release(penalty)
     numerator = cx.select(responsive, residual, 0.)
     cx.release(residual)
-    cx.release(responsive)
     delta = emit_div(cx, numerator, safe)
     cx.release(numerator)
     cx.release(safe)
@@ -138,14 +138,17 @@ def _project(cx, area, gradients, masses, lower, alpha):
     cx.release(clipped)
     cx.release(floor)
     cx.issue('add', multiplier, multiplier, delta)
-    return delta
+    return delta, responsive
 
 
 def _round(cx, triangles, weights, fixed, masses, normal, lower, alpha):
     position, reaction = cx.fields['position'], cx.fields['reaction']
     area, gradients = _geometry(cx, position, triangles, normal)
-    delta = _project(cx, area, gradients, masses, lower, alpha)
+    delta, responsive = _project(cx, area, gradients, masses, lower, alpha)
     cx.release(area)
+    count = cx.binary('fill', weights, 0.)
+    emit_count(cx, count, responsive, triangles)
+    cx.release(responsive)
     for gradient in gradients:
         _scale(cx, gradient, delta)
     cx.release(delta)
@@ -161,6 +164,8 @@ def _round(cx, triangles, weights, fixed, masses, normal, lower, alpha):
         cx.issue('copy_if', reaction.cols(axis), support.cols(axis), fixed)
     cx.release(support)
     _scale(cx, load, weights)
+    emit_average(cx, load, count)
+    cx.release(count)
     moved = cx.binary('add', position, load)
     nonzero = cx.binary('abs', load)
     cx.issue('copy_if', position, moved, nonzero)

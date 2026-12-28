@@ -1,4 +1,4 @@
-"""One resident PBD step with ordered distance, volume and bending sweeps."""
+"""One resident PBD step with ordered distance, volume and bending sweeps, each averaged per node."""
 
 import nki
 import nki.isa as nisa
@@ -7,6 +7,7 @@ import numpy as np
 
 from neuron_sim.runtime import conv
 from neuron_sim.pbd.core.pbd_angle_step import kernel as pbd_angle_step
+from neuron_sim.pbd.core.pbd_correction_gather import emit_average, emit_count
 from neuron_sim.pbd.core.pbd_distance import kernel as pbd_distance
 from neuron_sim.pbd.core.pbd_volume import kernel as pbd_volume
 from neuron_sim.primitives.prim_recip import emit_div
@@ -52,7 +53,15 @@ def _project(cx, family, nodes, mass, mask, dynamic):
             cx.issue('copy', column, gated)
             cx.release(gated)
     cx.fields = fields
+    # Each node moves by the mean of its solved rows' corrections (the reference's per-family count).
+    ones = cx.temp(count, 1)
+    cx.issue('fill', ones, ones, 1.)
+    solved = cx.select(solvable, ones, 0.)
+    cx.release(ones)
     cx.release(solvable)
+    hits = cx.binary('fill', mass, 0.)
+    emit_count(cx, hits, solved, nodes)
+    cx.release(solved)
     total = cx.binary('fill', position, 0.)
     for slot, endpoints in enumerate(nodes):
         for node, move in zip(endpoints, moves, strict=True):
@@ -60,6 +69,8 @@ def _project(cx, family, nodes, mass, mask, dynamic):
             cx.issue('add', target, target, move.rows(slot, 1))
     for move in moves:
         cx.release(move)
+    emit_average(cx, total, hits)
+    cx.release(hits)
     # Only dynamic nodes are written: a fixed node's move is gradient * 0, NaN next to a NaN node.
     cx.issue('add', total, position, total)
     for axis in range(3):

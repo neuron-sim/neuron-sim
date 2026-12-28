@@ -15,7 +15,7 @@ OPERATOR = Operator(
     name="pbd_correction_gather",
     summary="Per-particle sums and counts of the endpoint corrections of solvable pairs, in constraint order.",
     reference=(),
-    kernel=("build", "BINDING", "emit", "pbd_correction_gather"),
+    kernel=("build", "BINDING", "emit", "emit_count", "emit_average", "pbd_correction_gather"),
     static=(),
     host=(),
     device_entry="pbd_correction_gather",
@@ -63,6 +63,36 @@ def emit(cx, model, constants):
     cx.release(delta)
     cx.release(active)
     cx.release(movable)
+
+
+def emit_count(cx, count, solved, rows):
+    """Add each row's ``solved`` flag (R, 1) float tile to the ``count`` (P, 1) float tile of every node of the row.
+
+    ``rows`` is the static (R, k) node table of the rows, in row order. The count of a node is then the number of
+    rows of one synchronous round that move it, which :func:`emit_average` divides its summed correction by.
+    """
+    for row, nodes in enumerate(rows):
+        flag = solved.rows(row, 1)
+        for node in nodes:
+            hits = count.rows(int(node), 1)
+            cx.issue('add', hits, hits, flag)
+
+
+def emit_average(cx, total, count):
+    """Scale each node's summed (P, 3) correction by the reciprocal of its (P, 1) float row count, one where zero.
+
+    The product ``total * (1 / count)`` uses the correctly rounded reciprocal, which the NumPy references take as
+    ``total * np.reciprocal(np.maximum(count, 1))``; a count of one leaves the sum exact. ``count`` is left as is.
+    """
+    hits = cx.binary('copy', count)
+    none = cx.binary('le', hits, 0.)
+    cx.issue('add', hits, hits, none)
+    cx.release(none)
+    inverse = cx.binary('recip_exact', hits)
+    cx.release(hits)
+    for axis in range(3):
+        cx.issue('mul', total.cols(axis), total.cols(axis), inverse)
+    cx.release(inverse)
 
 
 def build(m, G=1):

@@ -49,6 +49,11 @@ def pbd_triangle_conformal(timestep, position, velocity, acceleration, inv_mass,
     Compliance and accumulated multipliers are (E,F,2), ordered by tangent
     dot product and half squared-length difference. All faces read the same
     snapshot per round. Singular reference maps and singular blocks contribute zero.
+    Each round sums the corrections at a node and divides the sum by the
+    number of active faces with a response at the node (the two components
+    are one joint solve, so one row per face): a plain sum over-shoots by up
+    to a node's face count, a divergent iteration on a triangle mesh.
+    Multipliers stay unaveraged.
     """
     if not isinstance(iterations, (int, np.integer)) or isinstance(iterations, bool) or iterations < 0:
         raise ValueError('expected a nonnegative integer iteration count')
@@ -85,6 +90,11 @@ def pbd_triangle_conformal(timestep, position, velocity, acceleration, inv_mass,
         corrections = weights[..., None] * np.sum(delta[..., None, None] * gradients, axis=-3)
         total = np.zeros_like(projected)
         np.add.at(total, (slice(None), triangles), corrections)
+        diagonal = np.sum(weights[..., None, :] * np.sum(gradients**2, axis=-1), axis=-1)
+        solved = active & (diagonal > 0).any(axis=-1)
+        count = np.zeros(projected.shape[:-1], projected.dtype)
+        np.add.at(count, (slice(None), triangles), np.broadcast_to(solved[..., None], solved.shape + (3,)))
+        total *= np.reciprocal(np.maximum(count, 1))[..., None]
         np.add(projected, total, out=projected, where=total != 0)
     recovered = pbd_velocity_recovery(dt, prediction.original_position, projected, inv_mass, valid)
     return ConformalStep(prediction.predicted_position, projected, recovered, multiplier)
