@@ -642,8 +642,9 @@ simulator or a chip.
   seam cases with those spacings, and two mixed-boundary transfer cases at a fifth of the lengths (spacing 0.1 on
   x). In one of them a particle's exact path ends on a seam and the simulator samples the constant velocity 0.2 as
   0.19999999 where the reference and trn2 give 0.20000002, so the simulator stops 1.5e-8 inside the face and the
-  reference wraps it to the origin; the comparison reads such a pair at the reference's image only when both lie
-  within the position tolerance of a face. Both statuses stay "chip".
+  reference wraps it to the origin; off the chip the comparison reads such a pair at the reference's image only
+  when both lie within the position tolerance of a face, and on trn2, where the position is the reference's bit for
+  bit, it compares without that reading. Both statuses stay "chip".
 - `narrowphase_sphere_ellipsoid` and `narrowphase_capsule_ellipsoid` on `"trainium"` (status `simulator` -> `chip`):
   the GJK and EPA loops of the ellipsoid pairs seed their inverse square roots and reciprocals with the values the
   NKI simulator's tables give, NumPy's `1 / np.sqrt(x)` and `1 / x` (a GpSimd square root corrected by its exact

@@ -14,6 +14,7 @@ from numpy.testing import assert_array_equal
 
 from neuron_sim.mpm.domain.mpm_mixed_boundary import reference as mixed
 from neuron_sim.mpm.domain.mpm_mixed_boundary import reference as numpy_ref
+from tests.support import chip_rerun
 from tests.support.chip_probe import resources
 
 ORIGIN = np.array([-1., 2., -3.])
@@ -247,9 +248,10 @@ def _seam_image(got, ref, updated, grid):
     one. The NKI simulator samples the constant velocity as 0.19999999, the reference as 0.20000002 (1 ulp each side
     of the float32 0.2, within the velocity tolerance), so the simulator ends at -0.3, 1.5e-8 inside the upper face,
     and the reference at -0.29999998, past it, wrapped to the origin -0.5 (2026-12-28). On trn2 the velocity is
-    0.20000002 and the position -0.5, bit for bit the reference's, so there the reading changes nothing. A shift of
-    one period on a periodic axis of an updated particle is read as the same point only when both positions lie
-    within the position tolerance of a face; any other difference still fails.
+    0.20000002 and the position -0.5, bit for bit the reference's, so the reading is measured off the chip only and
+    a chip run (``tests/chip``) compares without it. A shift of one period on a periodic axis of an updated particle
+    is read as the same point only when both positions lie within the position tolerance of a face; any other
+    difference still fails.
     """
     origin, spacing, shape, periodic = grid
     period = (np.asarray(shape) * spacing).astype(np.float32).astype(float)
@@ -339,7 +341,8 @@ def test_roundtrip(level, nenv, shape, periodic, case, tmp_path, monkeypatch):
     expected = numpy_ref.run(*inputs)
     monkeypatch.setattr(numpy_ref, 'run', lambda *args: pytest.fail('device path called reference'))
     actual = mixed.run(*inputs) if level == 'nki' else _compiled(inputs, expected, tmp_path, monkeypatch)
-    _kernel_compare(actual, expected, inputs[5:9])
+    # The seam reading is measured in the NKI simulator; on trn2 the positions match without it (_seam_image).
+    _kernel_compare(actual, expected, None if chip_rerun.active() else inputs[5:9])
     np.testing.assert_array_equal(actual.node_index >= 0, actual.neighbor_valid)
     assert (actual.node_index[~actual.neighbor_valid] == -1).all()
     assert not actual.weight[~actual.neighbor_valid].any()
