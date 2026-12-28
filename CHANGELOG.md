@@ -616,6 +616,18 @@ simulator or a chip.
   sphere-ellipsoid near-surface normal 2.06e-5 off, where the checks allow 2e-5. Now the chip matches the simulator
   to 6e-8 on those cases (the sphere's bit for bit), 1.28e-5 and 4.6e-6 from the reference. Simulator results are
   unchanged.
+- `mpm_periodic_transfer` wraps a coordinate a fraction of an ulp below a periodic face the same way in the
+  reference, the NKI simulator and on `"trainium"`: onto the face, with no turn. Before, the reference put it on the
+  opposite face with one turn down (`np.float32(-1e-9) % 3` is 3, the period itself) and the kernel left it outside
+  the domain, unwrapped, so the two disagreed by a whole period. Interior particles keep their bits. The operator's
+  status is now "chip": its simulator cases pass on trn2, the history case included. That case had failed because a
+  particle lands exactly on the z seam in exact arithmetic and the chip's fitted velocity is 1 ulp from the
+  reference's (-0.68750006 against -0.68749994), so they wrap it to opposite faces with crossing counts -3 and -2;
+  the comparison now reads the chip position at the reference's image (2.4e-7 apart) instead of a period apart,
+  and accepts a crossing difference of one only where both positions lie within the position tolerance of a face
+  (a kernel that left a particle a period outside the domain with a compensating count would pass otherwise). A
+  new case puts particles on, one ulp beside and several periods out of every face; the chip matches the reference
+  bit for bit there.
 - `joint_state_delta` on `"trainium"`: the velocity divides with `prim_recip.emit_div_rounded`, so -14 / 2 reads -7.
   Before, the chip gave -6.9999995.
 - `narrowphase_capsule_capsule` on `"trainium"`: the closest-point weights divide as the reference does. Before, two
