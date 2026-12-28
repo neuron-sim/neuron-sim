@@ -87,7 +87,7 @@ has one status: verified on Trainium, verified in the NKI simulator, or referenc
 
 <!-- catalogue:total -->
 
-The engine has 1,764 operators: 1,319 public (1,151 verified on Trainium, 11 verified in the NKI simulator, 157 reference only) and 445 building blocks.
+The engine has 1,764 operators: 1,319 public (1,129 verified on Trainium, 12 verified in the NKI simulator, 178 reference only) and 445 building blocks.
 
 <!-- /catalogue:total -->
 

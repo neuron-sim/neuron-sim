@@ -132,9 +132,8 @@ for them):
   array-level entry. Build one with `ns.ops.build(name, ...)` and run it port by port with
   `ns.ops.launch(kernel, device=..., **ports)`. `rk4_warmstart_commit` is the whole free-sphere contact RK4
   program (four stages, the committed state and the warm-start acceleration); the RK4 step
-  (`Options(integrator="rk4")`) uses only its warm-start copy, not the program. `rk4_stage_contact_accel` and
-  `rk4_warmstart_commit` are tested in the NKI simulator; `rk4_transient_contact_velocity` is not verified
-  on any device yet.
+  (`Options(integrator="rk4")`) uses only its warm-start copy, not the program. All three are verified on
+  Trainium: their simulator tests, against the MuJoCo C step, pass with every launch on a NeuronCore.
 
 The full list, with the status of each operator: [operator catalogue](../operators/rigid.md).
 

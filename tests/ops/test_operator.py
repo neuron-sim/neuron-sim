@@ -26,7 +26,7 @@ def test_host_units_without_a_kernel_read_host_code():
 
 
 def test_kernel_units_without_a_reference_do_not_read_reference_only():
-    for name in ('rk4_transient_contact_velocity', 'dense_mass', 'hessian_matrix_engine'):
+    for name in ('hfield_prism_features', 'dense_mass', 'hessian_matrix_engine'):
         operator = ns.ops.get(name)
         assert operator.status == 'reference' and operator.kernel and not operator.reference
         assert operator.verified == _KERNEL_ONLY == 'kernel not verified, no reference'

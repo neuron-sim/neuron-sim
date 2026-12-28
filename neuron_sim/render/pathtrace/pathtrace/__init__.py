@@ -14,6 +14,6 @@ OPERATOR = Operator(
     host=('Stages', 'trace', 'finish', 'compact', 'nearest'),
     device_entry='render',
     reference_entry='render',
-    status='reference',
+    status='chip',
     internal=False,
 )
