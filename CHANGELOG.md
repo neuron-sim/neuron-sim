@@ -7,6 +7,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 change the public interface; a patch release contains fixes only. `docs/release-process.md` describes how a
 release is made.
 
+## [Unreleased]
+
+### Fixed
+
+- On the simulator and trainium, a model whose contact slots' constraint rows do not fit one NeuronCore
+  partition, and that has no `max_contact_points` numeric, gets an automatic cap (the most slots that fit; the
+  deepest contacts are kept and `CONTACT_OVERFLOW` is set past it) instead of a `CapacityError` at build. The
+  quick start's hand (`ns.asset("arm")` on a plane) now builds and steps there unchanged.
+
 ## [0.1.0] - 2026-12-28
 
 First public release. Every test tier ran on this commit's code: the reference tests on the CPU, the simulator

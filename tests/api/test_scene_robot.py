@@ -751,3 +751,19 @@ def test_light_links_with_kv_match_mujoco_in_the_simulator():
     assert sim.mjmodel.opt.integrator == mujoco.mjtIntegrator.mjINT_IMPLICITFAST
     largest = step_against_mujoco(sim, finger, np.array([[0.3, -0.2], [0.1, 0.4]]), 10)
     assert np.isfinite(sim.read("qpos")["qpos"]).all() and largest < 50.0
+
+
+@pytest.mark.simulator
+def test_the_quick_start_hand_builds_and_matches_mujoco_in_the_simulator():
+    # The quick start's defaults, unchanged: its 498 candidate contacts need 2040 constraint rows, more than
+    # a partition holds, so the simulator Sim gets the automatic cap of 113 slots under the contact-overflow
+    # contract; the hand on the plane has 17 to 28 contacts, so every step still matches mj_step.
+    from neuron_sim.runtime.layout_contact import make_contact_layout
+
+    arm, sim = quick_start_hand(device="simulator")
+    assert sim.mjmodel.opt.integrator == mujoco.mjtIntegrator.mjINT_IMPLICITFAST
+    contacts = make_contact_layout(sim._model)
+    assert (contacts.ncand, contacts.ncon_max) == (498, 113)
+    largest = step_against_mujoco(sim, arm, np.array([[0.3], [0.1]]), 3)
+    assert np.isfinite(sim.read("qpos")["qpos"]).all() and largest < 50.0
+    assert not sim.flags()["flags"].any()

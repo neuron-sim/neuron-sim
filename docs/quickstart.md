@@ -24,9 +24,14 @@ rgb = camera.render()["rgb"]                    # uint8, (16, 240, 320, 3)
 print(qpos.shape, rgb.shape)
 ```
 
-This hand scene runs on the cpu device. On `device="simulator"` or `"trainium"` it does not fit one NeuronCore
-yet: its contact rows against the ground plane need more on-chip memory than a partition has, and the build raises
-`CapacityError` naming the sizes. [Tutorial 8](tutorials/08-trainium.md) runs a scene on the chip.
+The scene builds and steps on `device="simulator"` and `"trainium"` too (see [Other devices](#other-devices)).
+The hand's geoms and the ground plane make 274 geom pairs that could hold 498 contacts at once; the constraint
+rows of that many do not fit the on-chip memory of one NeuronCore partition. So on those devices the Sim caps
+the contact slots at 113, the most that fit; the quick start uses 17 to 28 of them, and its steps match the cpu
+device. An environment with more contacts than the slots keeps the deepest and sets its `CONTACT_OVERFLOW` flag
+([Known limits](known-limits.md#contact)). There, the camera needs a resolution of at most 256 pixels a side,
+for example `resolution=(256, 192)`: `camera.render()` refuses `(320, 240)` with a `ValueError`
+([Known limits](known-limits.md#rendering)).
 
 Line by line:
 

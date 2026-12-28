@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from neuron_sim.runtime import device_names, flags, launcher, layout, loader
+from neuron_sim.runtime import device_names, flags, launcher, layout, layout_contact, loader
 from neuron_sim.runtime.accounting import Recorder
 from neuron_sim.runtime.layout_constraint import make_constraint_layout
 from neuron_sim.types import Model
@@ -731,7 +731,8 @@ class Sim:
     device : str, optional
         ``"cpu"`` (the NumPy reference on the host, also ``"reference"``; the default), ``"simulator"``
         (the NKI kernels in the NKI simulator) or ``"trainium"`` (the NKI kernels on a NeuronCore, also
-        ``"trn"``).
+        ``"trn"``). On the simulator and trainium, a model with no ``max_contact_points`` numeric whose
+        contact slots do not fit one partition gets an automatic cap on its slots (docs/known-limits.md).
     dtype : dtype, optional
         ``np.float32`` (default) or ``np.float64``; ``None`` means the default, float32. The simulator and
         trainium need float32.
@@ -780,6 +781,9 @@ class Sim:
             raise InvalidArgumentError("nenv must be a nonnegative integer")
         self._device = code
         self._model, self._mj_model = _load(source, options, dtype)
+        if code in ('sim', 'trn'):
+            # A model whose contact slots do not fit one partition gets the automatic contact cap.
+            self._model = layout_contact.with_automatic_cap(self._model)
         timestep = float(self._model.opt.timestep)
         if not math.isfinite(timestep) or timestep <= 0:
             raise InvalidArgumentError(f"<option timestep> must be a positive finite number of seconds, got "
