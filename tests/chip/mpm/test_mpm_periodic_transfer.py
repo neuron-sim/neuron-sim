@@ -3,7 +3,8 @@
 A particle that ends within rounding of a periodic seam may land on either side of it on the chip and in the
 reference; the unit's comparison reads it at the reference's image (``_seam_shift`` there has the numbers measured
 on trn2), and its ``seams`` case puts particles at rest on, one ulp beside and several periods out of every face, where
-the chip, the NKI simulator and the reference wrap bit for bit alike.
+the chip, the NKI simulator and the reference wrap bit for bit alike, with crossing counts alike, also with spacings
+that are not float32 numbers (``tenths`` 0.1, 0.3, 0.7 and ``odd`` 0.2, 0.6, 1.3).
 """
 
 import pytest

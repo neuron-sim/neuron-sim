@@ -28,12 +28,25 @@ class Transfer(NamedTuple):
 def _wrap(local, period):
     """Whole periods below ``local`` and the remainder in [0, period), from the same floor.
 
-    A coordinate a fraction of an ulp below a seam has a remainder that rounds to the period itself
-    (``np.float32(-1e-9) % 3`` is 3): that is the seam, so it counts one more period and keeps 0.
+    The kernel's operations in its order, rounded to ``local``'s precision: a count of periods floored from the
+    product with the rounded reciprocal of the period, the remainder ``local - turns * period`` with the product
+    rounded, one turn more or less where it leaves [0, period), and a remainder equal to the period, the seam (a
+    coordinate a fraction of an ulp below a face), one more turn and 0. The exact remainder of ``np.divmod`` is not
+    what the kernel computes: with spacing 0.1 and 7 nodes (period 0.7, not a float32 number) a point one ulp below
+    3 periods has the exact remainder 0.7 - 6e-8 with 2 turns, while its count is 3 and 3 * period rounds to the
+    point itself, remainder 0. Both wrap within rounding, a period apart.
     """
-    turns, remainder = np.divmod(local, period)
-    seam = remainder >= period
-    return turns + seam, np.where(seam, remainder.dtype.type(0), remainder)
+    dtype = local.dtype
+    period = np.asarray(period, dtype)
+    inverse = (1 / period.astype(float)).astype(dtype)
+    with np.errstate(invalid='ignore'):
+        turns = np.floor(local * inverse) + dtype.type(0)
+        rest = local - turns * period
+        correction = (rest >= period).astype(dtype) - (rest < 0).astype(dtype)
+        turns = turns + correction
+        rest = rest - correction * period
+        seam = (rest >= period).astype(dtype)
+        return turns + seam, rest - seam * period
 
 
 def _neighbors(coord, active, shape, periodic):
