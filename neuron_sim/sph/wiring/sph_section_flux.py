@@ -45,6 +45,6 @@ def entry(sim, center, half_edges, heat_capacity, start=None, concentration=None
     end['center'] = np.broadcast_to(np.asarray(center, dtype), (shape[0], 3)).copy()
     if start is None:
         start = end
-    result = ops.reference('sph_section_flux')(start, end, start.get('center', end['center']), end['center'],
-                                               half_edges)
+    result = ops.run('sph_section_flux', start, end, start.get('center', end['center']), end['center'], half_edges,
+                     device=sim._device)
     return {**result, 'frame': end}

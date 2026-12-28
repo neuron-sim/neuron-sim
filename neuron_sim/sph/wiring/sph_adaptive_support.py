@@ -3,7 +3,8 @@
 The step reads per-particle smoothing lengths only with ``Options(support='particle')``
 (``sph_dual_support``); ``Options.attach`` refuses this term otherwise. The operator iterates
 ``h = clip(eta * cbrt(mass / density), h_min, h_max)`` on the state the step starts from; the row
-writes ``smoothing_length``. The NumPy reference runs on the host on every device.
+writes ``smoothing_length``. The operator runs on the Sim's device: on ``"cpu"`` its NumPy reference, on
+``"simulator"`` and ``"trainium"`` its kernel (the periodic form below runs on the host, on every device).
 
 With ``Options(advance='periodic')`` the pair offsets take minimum images in the box of the SPH
 ``Config`` (``box_size`` and ``periodic``), as ``sph_periodic_multires`` pairs them, so a particle
@@ -36,8 +37,8 @@ def entry(sim, pos, mass, valid, smoothing_length, h_min, h_max, eta, iterations
         result = _adaptive_support(pos, mass, valid, smoothing_length, h_min, h_max, eta, iterations,
                                    box=(config.box_size, config.periodic))
     else:
-        result = ops.reference('sph_adaptive_support')(pos, mass, valid, smoothing_length, h_min, h_max, eta,
-                                                       iterations)
+        result = ops.run('sph_adaptive_support', pos, mass, valid, smoothing_length, h_min, h_max, eta, iterations,
+                         device=sim._device)
     dtype = np.asarray(pos).dtype
     updated = np.asarray(result['smoothing_length'], dtype)
     if stray.any():

@@ -45,6 +45,6 @@ def entry(sim, start, center, normal, radius, target, frame, applied_mass, lower
         tracks &= np.asarray(start['valid'], bool)
     if 'particle_id' in start:
         tracks &= np.asarray(start['particle_id']) == state['particle_id']
-    return ops.reference('sph_flux_control')(
-        start_pos, pos, mass, tracks, center, normal, radius, target,
-        state['dt'] if dt is None else dt, frame, applied_mass, lower, upper, kp, ki, history, reset)
+    return ops.run(
+        'sph_flux_control', start_pos, pos, mass, tracks, center, normal, radius, target,
+        state['dt'] if dt is None else dt, frame, applied_mass, lower, upper, kp, ki, history, reset, device=sim._device)

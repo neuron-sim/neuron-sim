@@ -32,4 +32,4 @@ def entry(sim, normal, box_size, center=None, history=None):
         history = {name: np.full_like(current[name], -1 if name in ('particle_id', 'generation') else 0)
                    for name in FRAME}
         history['center'] = current['center'].copy()
-    return ops.reference('sph_periodic_section')(history, current, box_size, normal)
+    return ops.run('sph_periodic_section', history, current, box_size, normal, device=sim._device)

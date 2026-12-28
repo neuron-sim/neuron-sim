@@ -25,7 +25,7 @@ def test_stray_particle_keeps_the_stored_density():
     fluid = _fluid()
     fluid['pos'][0, 2] = np.nan
     fluid['density'][0, 2] = 0
-    assert_array_equal(fluid_density(fluid, .5), fluid['density'])
+    assert_array_equal(fluid_density(fluid, .5, 'reference'), fluid['density'])
 
 
 def test_bad_mass_particle_keeps_the_stored_density():
@@ -33,18 +33,18 @@ def test_bad_mass_particle_keeps_the_stored_density():
     fluid['mass'][1, 0] = 0
     fluid['mass'][1, 3] = np.nan
     fluid['density'][1, [0, 3]] = 0
-    assert_array_equal(fluid_density(fluid, .5), fluid['density'])
+    assert_array_equal(fluid_density(fluid, .5, 'reference'), fluid['density'])
 
 
 def test_unstepped_row_is_recomputed_without_its_stray_particle():
     fluid = _fluid()
     fluid['density'][1] = 0
     fluid['pos'][1, 2] = np.nan
-    actual = fluid_density(fluid, .5)
+    actual = fluid_density(fluid, .5, 'reference')
     assert_array_equal(actual[0], fluid['density'][0])
     present = fluid['valid'][1:].copy()
     present[0, 2] = False
     pos = np.where(present[..., None], fluid['pos'][1:], 0).astype(np.float32)
-    expected = _carried.fluid_density(pos, fluid['mass'][1:], present, .5)
+    expected = _carried.fluid_density(pos, fluid['mass'][1:], present, .5, device='reference')
     assert_array_equal(actual[1], expected[0])
     assert (actual[1][present[0]] > 0).all()

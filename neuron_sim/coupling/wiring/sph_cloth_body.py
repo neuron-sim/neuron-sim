@@ -54,7 +54,7 @@ def _step(model, data, *, parameters, device):
 
     position, velocity, mass, valid = (fed(value) for value in (data.sph_position, data.sph_velocity,
                                                                 data.sph_mass, data.sph_valid))
-    density = _carried.fluid_density(position, mass, valid, parameters['smoothing_length'])
+    density = _carried.fluid_density(position, mass, valid, parameters['smoothing_length'], device=device)
     result = ops.run('sph_cloth_body', pos=position, vel=velocity, mass=mass, fluid_density=density, valid=valid,
                      node_pos=fed(data.cloth_position), node_vel=fed(data.cloth_velocity),
                      node_mass=fed(data.cloth_mass), fixed=fed(data.cloth_fixed), xpos=fed(body.xpos),
@@ -90,7 +90,8 @@ def declare(sim, *, sph, cloth, triangles, sample_face, barycentric, surface_den
         raise NotImplementedError('coupling Options.links: the sph-cloth-rigid step runs on the host; device '
                                   '"trainium" has no program for it')
     nenv, dtype = sim._data.nenv, np.dtype(sim._data.dtype)
-    initial = {**_carried.particles('sph-cloth-rigid', sph, nenv, dtype, smoothing_length),
+    initial = {**_carried.particles('sph-cloth-rigid', sph, nenv, dtype, smoothing_length,
+                                           device=sim._device),
                **_carried.nodes('sph-cloth-rigid', 'cloth', cloth, nenv, dtype, CLOTH)}
     initial['cloth_reaction'] = np.zeros_like(initial['cloth_position'])
     spec, initial['qfrc_coupling'] = _rigid.state(nenv, sim._model.nv, dtype)

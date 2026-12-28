@@ -5,6 +5,8 @@ Constants as for ``sph_heat_transport`` (``conductivity``, ``heat_capacity``, ``
 sweeps. The row writes ``temperature``.
 """
 
+from functools import partial
+
 import numpy as np
 
 from neuron_sim import ops
@@ -27,7 +29,7 @@ def entry(sim, dt, conductivity, heat_capacity, fixed, boundary_heat_rate, itera
     conductivity, heat_capacity, boundary_heat_rate = (
         by_particle(value, shape, dtype) for value in (conductivity, heat_capacity, boundary_heat_rate))
     fixed = by_particle(fixed, shape, bool)
-    conduct = ops.reference('sph_implicit_heat')
+    conduct = partial(ops.run, 'sph_implicit_heat', device=sim._device)
 
     def call(rows, radius):
         return conduct(pos[rows], fields['mass'][rows], fields['density'][rows], fields['temperature'][rows],

@@ -5,6 +5,8 @@ particles that keep their fractions). The row writes ``concentration`` and the l
 ``cumulative_exchange``.
 """
 
+from functools import partial
+
 from neuron_sim import ops
 from neuron_sim.sph.wiring._frame import frame
 from neuron_sim.sph.wiring._groups import by_particle, by_support
@@ -21,7 +23,7 @@ def entry(sim, concentration, cumulative_exchange, dt, diffusivity, fixed):
     fields = frame(sim)
     pos = fields['pos']
     fixed = by_particle(fixed, pos.shape[:2], bool)
-    transport = ops.reference('sph_scalar_transport')
+    transport = partial(ops.run, 'sph_scalar_transport', device=sim._device)
 
     def call(rows, radius):
         return transport(pos[rows], fields['mass'][rows], fields['density'][rows], concentration[rows], radius,

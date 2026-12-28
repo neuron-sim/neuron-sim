@@ -17,15 +17,15 @@ from neuron_sim.cloth.wiring import _glue
 def run(sim, count, face_id, faces, seam_id, seam_active, position, velocity, fixed, angle, total, stiffness,
         damping):
     model, _ = _glue.cloth(sim)
-    rotation = ops.reference('cloth_seam_rotation')
     angle = np.array(angle)
     for row in range(len(count)):
         live, order = count[row], seam_id[row]
-        result = rotation(position[row:row + 1, :live], velocity[row:row + 1, :live],
-                          _glue.seam_frames(model, faces[row], face_id[row], order), 0.,
-                          stiffness=_glue.by_id(stiffness, order, model.nseam),
-                          damping=_glue.by_id(damping, order, model.nseam), fixed=fixed[row:row + 1, :live],
-                          active=seam_active[row:row + 1], previous_angle=angle[row:row + 1])
+        result = ops.run(
+            'cloth_seam_rotation', position[row:row + 1, :live], velocity[row:row + 1, :live],
+            _glue.seam_frames(model, faces[row], face_id[row], order), 0.,
+            stiffness=_glue.by_id(stiffness, order, model.nseam), damping=_glue.by_id(damping, order, model.nseam),
+            fixed=fixed[row:row + 1, :live], active=seam_active[row:row + 1], previous_angle=angle[row:row + 1],
+            device=sim._device)
         angle[row] = result.angle[0]
         total = _glue.add_force(total, row, live, result.node_force)
     return {'angle': angle, 'total': total}

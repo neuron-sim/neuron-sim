@@ -35,9 +35,9 @@ def entry(sim, field, probe_pos, radius):
     tail = values.shape[2:]
     probe_pos = np.asarray(probe_pos, pos.dtype)
     probe_pos = np.broadcast_to(probe_pos, (nenv, *probe_pos.shape[-2:]))
-    result = ops.reference('sph_multiscale_probe')(
-        pos, fields['mass'], fields['density'], fields['valid'], fields['smoothing_length'],
-        values.reshape(nenv, nparticle, -1), probe_pos, radius)
+    result = ops.run(
+        'sph_multiscale_probe', pos, fields['mass'], fields['density'], fields['valid'], fields['smoothing_length'],
+        values.reshape(nenv, nparticle, -1), probe_pos, radius, device=sim._device)
     shape = probe_pos.shape[:2]
     return {**result, 'value': result['value'].reshape(*shape, *tail),
             'gradient': result['gradient'].reshape(*shape, *tail, 3)}

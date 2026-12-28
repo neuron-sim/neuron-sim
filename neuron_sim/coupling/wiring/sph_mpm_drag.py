@@ -42,7 +42,8 @@ def entry(sim, device, *, drag, region=True):
                            where=grid_mass[..., None] > 0)
         points = frame['particle_valid'][rows]
         node, weight, mask = _joined.mpm_stencil(frame['particle_position'][rows], points, origin, spacing, shape)
-        particle[rows] += _joined.mpm_gather(change, node, weight, mask, points, np.zeros_like(particle[rows]))
+        particle[rows] += _joined.mpm_gather(change, node, weight, mask, points, np.zeros_like(particle[rows]),
+                                             device)
     sim.solver('sph').write(vel=velocity.astype(fluid['vel'].dtype))
     sim.solver('mpm').write(particle_velocity=particle)
     return {'vel': velocity, 'particle_velocity': particle}

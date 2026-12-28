@@ -25,6 +25,8 @@ Term state without a value for a new particle (``concentration``, ``component_ma
 carries ``concentration`` and its ledgers.
 """
 
+from functools import partial
+
 import numpy as np
 
 from neuron_sim import ops
@@ -57,18 +59,19 @@ def strays(state):
     return np.asarray(state['valid'], bool) & ~live
 
 
-def run(operator, state, planes, samples, rate, dt, budget, cursor, next_id, **options):
-    """The open-boundary operator ``operator`` on ``state``, leaving out the ``strays`` particles.
+def run(operator, state, planes, samples, rate, dt, budget, cursor, next_id, *, device, **options):
+    """The open-boundary operator ``operator`` on ``state`` on ``device`` (the Sim's: on ``"cpu"`` its NumPy
+    reference, on ``"simulator"`` and ``"trainium"`` its kernel), leaving out the ``strays`` particles.
 
     Without such a particle this is one call for the batch. Otherwise the batch is processed one environment
     at a time, each on a view without its stray slots, and the results are scattered back: a stray slot keeps
     its state, is not removed and receives no new particle. Free slots are still filled in ascending order, so
     an environment without a stray particle gets exactly the batch result.
     """
-    reference = ops.reference(operator)
+    launch = partial(ops.run, operator, device=device)
     stray = strays(state)
     if not stray.any():
-        return reference(state, planes, samples, rate, dt, budget, cursor, next_id, **options)
+        return launch(state, planes, samples, rate, dt, budget, cursor, next_id, **options)
     nenv, capacity = stray.shape
     budget = np.asarray(budget)
     rate = np.broadcast_to(np.asarray(rate), budget.shape)
@@ -78,10 +81,10 @@ def run(operator, state, planes, samples, rate, dt, budget, cursor, next_id, **o
     for env in range(nenv):
         keep = np.flatnonzero(~stray[env])
         view = {name: np.asarray(field)[env:env + 1, keep] for name, field in state.items()}
-        rows.append((keep, reference(view, planes, {name: np.asarray(record)[env:env + 1]
-                                                    for name, record in samples.items()},
-                                     rate[env:env + 1], dt[env:env + 1], budget[env:env + 1],
-                                     cursor[env:env + 1], next_id[env:env + 1], **options)))
+        rows.append((keep, launch(view, planes, {name: np.asarray(record)[env:env + 1]
+                                                 for name, record in samples.items()},
+                                  rate[env:env + 1], dt[env:env + 1], budget[env:env + 1],
+                                  cursor[env:env + 1], next_id[env:env + 1], **options)))
     first = rows[0][1]
     result = {}
     for key, value in first.items():
@@ -158,5 +161,5 @@ def entry(sim, budget, cursor, dt):
     state = solver.read(*names)
     next_id = solver.read('next_id')['next_id']
     result = run('sph_open_boundary', state, inlets['planes'], records(samples, state), inlets['rate'], dt, budget,
-                 cursor.astype(np.int64), next_id)
+                 cursor.astype(np.int64), next_id, device=sim._device)
     return commit(solver, result, names)

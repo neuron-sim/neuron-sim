@@ -115,6 +115,11 @@ The cloth topic has no queries. The full list, with the status of each operator:
   thermal terms, the chamber terms, ...) run on every device. On trainium the cloth program then takes
   `cloth_applied_force` (it adds it to the step and zeroes it, as the host step does) and device memory carries the
   optional fields; a cloth without such a term keeps the plain program and allocates neither.
+- The operators of the terms and variants run on the Sim's device: on cpu their NumPy references, on the
+  simulator and trainium their kernels (the wired step around them runs on the host). `cloth_seam_vent`, a kernel
+  without an array-level entry, is built once per slot topology and launched port by port. One exception:
+  `membrane='tension_field'` runs the NumPy reference of `cloth_orthotropic` on every device, because no kernel
+  returns the orthotropic stress that the `cloth_tension_field` kernel takes as input.
 - `cloth_restart` runs on every device.
 - The cloth-rigid link behind `attach=` runs on all three devices.
 

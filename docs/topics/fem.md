@@ -119,7 +119,9 @@ Typical ones:
 - `sim.query("fem_stable_step", max_substeps=..., safety=...)`: the stable explicit step and substep plan of
   the elastic material.
 - `sim.query("fem_stress_recovery", owner=..., weights=..., normal=...)`: Cauchy stress at elements, nodes and
-  surface points.
+  surface points. The Green strain, the StVK stress and the recovery run on the Sim's device (kernels on the
+  simulator and trainium); the deformation gradient and the first Piola stress have no kernel of their own and
+  run their NumPy references.
 - `sim.tool("fem_restart", action=..., saved=..., reset=...)`: checkpoint export and restore.
 
 The full list, with the status of each operator: [operator catalogue](../operators/fem.md).
@@ -137,7 +139,8 @@ constant.
 - Load terms (they add to `external_force`), terms that keep term state (`ns.fem.TERM_FIELDS`), and the
   `stress`, `nodal` and `advance` options need the host advance: on cpu, and on the simulator, where the
   advance runs on the host and the terms and options launch their kernels in the simulator. Trainium refuses
-  them. `fem_linear_implicit` has no array-level kernel entry and runs its NumPy reference on both devices.
+  them. `fem_linear_implicit` has no array-level kernel entry: on the simulator its kernel is built for the rest
+  mesh and the round count and launched port by port.
   The `fem_thermal_clock` kernel shares one element density across the environments of a launch, so in the
   simulator the advance launches it once per distinct density row; environments with the same density share
   a launch.

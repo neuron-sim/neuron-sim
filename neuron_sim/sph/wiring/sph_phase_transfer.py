@@ -5,6 +5,8 @@ Constants: ``component`` (the channel of ``component_mass``), ``saturation`` (sc
 own cross-material pairs. The row writes ``component_mass``.
 """
 
+from functools import partial
+
 from neuron_sim import ops
 from neuron_sim.sph.wiring._groups import by_particle, by_support
 
@@ -20,7 +22,7 @@ def entry(sim, component_mass, dt, component, saturation, partition, rate):
     fields = sim.solver('sph').read('pos', 'material_id', 'mass', 'valid', 'support')
     pos = fields['pos']
     saturation = by_particle(saturation, pos.shape[:2], pos.dtype)
-    transfer = ops.reference('sph_phase_transfer')
+    transfer = partial(ops.run, 'sph_phase_transfer', device=sim._device)
 
     def call(rows, radius):
         result = transfer(pos[rows], fields['material_id'][rows], fields['mass'][rows], component_mass[rows],

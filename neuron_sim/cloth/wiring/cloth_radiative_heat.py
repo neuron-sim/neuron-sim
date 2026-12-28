@@ -14,16 +14,15 @@ from neuron_sim.cloth.wiring import _glue
 
 def run(sim, count, face_id, faces, position, temperature, heat_capacity, emissivity, radiation_temperature):
     model, _ = _glue.cloth(sim)
-    radiation = ops.reference('cloth_radiative_heat')
     dt = _glue.timestep(sim)
     updated = np.array(temperature)
     for row in range(len(count)):
         live, order = count[row], face_id[row]
         if not _glue.finite(position[row, :live], updated[row, :live]):
             continue
-        result = radiation(position[row:row + 1, :live], faces[row], updated[row:row + 1, :live],
-                           _glue.by_side(emissivity, order, model.nface),
-                           _glue.by_side(radiation_temperature, order, model.nface),
-                           heat_capacity[row:row + 1, :live], dt)
+        result = ops.run(
+            'cloth_radiative_heat', position[row:row + 1, :live], faces[row], updated[row:row + 1, :live],
+            _glue.by_side(emissivity, order, model.nface), _glue.by_side(radiation_temperature, order, model.nface),
+            heat_capacity[row:row + 1, :live], dt, device=sim._device)
         updated[row, :live] = result.temperature[0]
     return {'temperature': updated}

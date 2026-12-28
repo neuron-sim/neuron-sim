@@ -53,7 +53,7 @@ def _step(model, data, *, parameters, options, device):
 
     position, velocity, mass, valid = (fed(value) for value in (data.sph_position, data.sph_velocity,
                                                                 data.sph_mass, data.sph_valid))
-    density = _carried.fluid_density(position, mass, valid, parameters['smoothing_length'])
+    density = _carried.fluid_density(position, mass, valid, parameters['smoothing_length'], device=device)
     result = ops.run('sph_cable_body', position, velocity, mass, density, valid, fed(data.cable_position),
                      fed(data.cable_velocity), fed(data.cable_inv_mass),
                      parameters['edges'], parameters['rest_length'], parameters['stiffness'], parameters['damping'],
@@ -87,7 +87,8 @@ def declare(sim, *, sph, cable, edges, rest_length, stiffness, damping, smoothin
         raise NotImplementedError('coupling Options.links: the sph-cable-rigid step runs on the host; device '
                                   '"trainium" has no program for it')
     nenv, dtype = sim._data.nenv, np.dtype(sim._data.dtype)
-    initial = {**_carried.particles('sph-cable-rigid', sph, nenv, dtype, smoothing_length),
+    initial = {**_carried.particles('sph-cable-rigid', sph, nenv, dtype, smoothing_length,
+                                           device=sim._device),
                **_carried.nodes('sph-cable-rigid', 'cable', cable, nenv, dtype, CABLE)}
     initial['cable_reaction'] = np.zeros_like(initial['cable_position'])
     spec, initial['qfrc_coupling'] = _rigid.state(nenv, sim._model.nv, dtype)

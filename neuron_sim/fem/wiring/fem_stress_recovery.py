@@ -13,7 +13,10 @@ def run(sim, reference, tets, material_id, material_index, lame_lambda, lame_mu,
     Piola stress from the operators of the elastic advance on that gradient (``fem_green_strain``,
     ``fem_stvk_stress``, ``fem_first_piola``): the elastic stress the next step applies, without the
     viscous part. The stored ``first_piola`` field is not used: it belongs to the positions the last step
-    started from. Material IDs per tetrahedron select the node patches.
+    started from. Material IDs per tetrahedron select the node patches. ``fem_green_strain``,
+    ``fem_stvk_stress`` and ``fem_stress_recovery`` run on ``device`` (the Sim's): on ``'reference'`` their NumPy
+    references, on ``'sim'`` and ``'trn'`` their kernels. ``fem_tet_deformation`` and ``fem_first_piola`` have no
+    kernel of their own and run their NumPy references on every device.
 
     Surface points are optional: ``owner`` (point,) tetrahedron indices (-1 for none), ``weights``
     (point, 4) barycentrics and ``normal`` (point, 3) or (env, point, 3) current normals. Without them
@@ -35,9 +38,9 @@ def run(sim, reference, tets, material_id, material_index, lame_lambda, lame_mu,
     reference = np.asarray(reference, dtype)
     tets = np.asarray(tets)
     gradient, volume, _ = ops.reference('fem_tet_deformation')(reference, tets, position)
-    strain = ops.reference('fem_green_strain')(gradient, valid)
-    second = ops.reference('fem_stvk_stress')(strain, np.asarray(lame_lambda, dtype)[material_index],
-                                              np.asarray(lame_mu, dtype)[material_index], valid)
+    strain = ops.run('fem_green_strain', gradient, valid, device=device)
+    second = ops.run('fem_stvk_stress', strain, np.asarray(lame_lambda, dtype)[material_index],
+                     np.asarray(lame_mu, dtype)[material_index], valid, device=device)
     first = ops.reference('fem_first_piola')(gradient, second, valid)
     owner = np.zeros(0, np.int64) if owner is None else np.asarray(owner)
     if weights is None:

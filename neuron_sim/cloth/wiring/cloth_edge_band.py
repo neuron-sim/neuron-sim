@@ -13,8 +13,8 @@ def run(sim, position, velocity, faces, node_id, fixed, count, total, stiffness,
     model, _ = _glue.cloth(sim)
     for row, live in enumerate(count):
         nodes = slice(row, row + 1), slice(None, live)
-        result = ops.reference('cloth_edge_band')(
-            _glue.node_reference(model, node_id[row], live), position[nodes], velocity[nodes], faces[row],
-            stiffness, damping=damping, pretension=pretension, fixed=fixed[nodes])
+        result = ops.run(
+            'cloth_edge_band', _glue.node_reference(model, node_id[row], live), position[nodes], velocity[nodes],
+            faces[row], stiffness, damping=damping, pretension=pretension, fixed=fixed[nodes], device=sim._device)
         total = _glue.add_force(total, row, live, result.node_force)
     return {'total': total}

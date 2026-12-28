@@ -44,8 +44,8 @@ is refused.
 A term or option that uses the term state (``external_force`` and the other fields of
 ``fem_step_state.TERM_FIELDS``) runs on the host advance only: on device cpu, and on device simulator, where the
 advance runs on the host and the terms and the ``stress``, ``nodal`` and ``advance`` options launch their kernels
-in the simulator (``fem_linear_implicit`` has no array-level kernel entry and runs its NumPy reference); device
-trainium refuses it. That covers every ``stress``, ``nodal`` and ``advance`` option, every load term (they add to
+in the simulator (``fem_linear_implicit`` has no array-level kernel entry: its kernel is built for the rest mesh
+and the round count and launched port by port); device trainium refuses it. That covers every ``stress``, ``nodal`` and ``advance`` option, every load term (they add to
 ``external_force``) and the heat terms that keep term state. The heat terms that read and write only the
 ``FIELDS`` state (``fem_aniso_conduction``, ``fem_damping_heat``, ``fem_heat_transfer``,
 ``fem_implicit_heat``, ``fem_interface_heat``, ``fem_surface_convection``, ``fem_surface_radiation``,

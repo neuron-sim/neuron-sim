@@ -29,7 +29,7 @@ def entry(sim, device, *, edges, smoothing_length, axial_drag, transverse_drag, 
     live = _joined.live(fed)
     held = _joined.flat(fed['fixed']) | ~live | (inverse <= 0) | bad[:, None]
     result = ops.run('sph_cable_exchange', fluid['pos'], fluid['vel'], fluid['mass'],
-                     _joined.fluid_density(fluid, smoothing_length),
+                     _joined.fluid_density(fluid, smoothing_length, device),
                      fluid['valid'], _joined.flat(fed['position']).astype(dtype),
                      _joined.flat(fed['velocity']).astype(dtype), np.where(held, 0, inverse).astype(dtype), edges,
                      smoothing_length, axial_drag, transverse_drag, dtype.type(sim._model.opt.timestep),

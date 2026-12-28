@@ -18,7 +18,7 @@ def step(mesh, wiring, data, result, fields, row):
     count, order = data.count[row], data.face_id[row]
     values = {key: _glue.by_face(value, order, mesh.nface)
               for key, value in wiring.parameters_of('cloth_thermal_metric').items()}
-    membrane = ops.reference('cloth_thermal_metric')(
-        _glue.face_uv(mesh, wiring.uv, order), data.position[row:row + 1, :count], data.faces[row],
-        fields['cloth_temperature'][row:row + 1, :count], **values)
+    membrane = ops.run(
+        'cloth_thermal_metric', _glue.face_uv(mesh, wiring.uv, order), data.position[row:row + 1, :count],
+        data.faces[row], fields['cloth_temperature'][row:row + 1, :count], **values, device=wiring.device)
     result.triangle_force[row] = membrane.face_force[0]

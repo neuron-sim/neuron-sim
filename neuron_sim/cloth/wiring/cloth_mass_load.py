@@ -17,9 +17,9 @@ def run(sim, position, faces, face_id, node_id, fixed, count, total, density, ac
     for row, live in enumerate(count):
         nodes = slice(row, row + 1), slice(None, live)
         order, nface = face_id[row], len(face_id[row])
-        result = ops.reference('cloth_mass_load')(
-            _glue.node_reference(model, node_id[row], live), position[nodes], faces[row],
+        result = ops.run(
+            'cloth_mass_load', _glue.node_reference(model, node_id[row], live), position[nodes], faces[row],
             _glue.by_id(density, order, nface), fixed[nodes], acceleration,
-            _glue.by_id(traction, order, nface) if np.ndim(traction) == 2 else traction)
+            _glue.by_id(traction, order, nface) if np.ndim(traction) == 2 else traction, device=sim._device)
         total = _glue.add_force(total, row, live, result.body_force + result.face_force)
     return {'total': total}

@@ -23,5 +23,5 @@ def entry(sim, probe_pos, radius):
     solver = sim.solver('sph')
     if 'concentration' in solver.fields:
         carried['concentration'] = solver.read('concentration')['concentration']
-    return ops.reference('sph_field_probes')(pos, fields['mass'], fields['density'], fields['valid'], probe_pos,
-                                             radius, **carried)
+    return ops.run('sph_field_probes', pos, fields['mass'], fields['density'], fields['valid'], probe_pos, radius,
+                   **carried, device=sim._device)

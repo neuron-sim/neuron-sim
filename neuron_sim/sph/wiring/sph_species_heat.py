@@ -6,6 +6,8 @@ Constants: ``specific_heat`` (``(S,)``, J/kg/K), ``conductivity`` and ``fixed`` 
 ``concentration`` and ``temperature``.
 """
 
+from functools import partial
+
 from neuron_sim import ops
 from neuron_sim.sph.wiring._frame import frame
 from neuron_sim.sph.wiring._groups import by_particle, by_support
@@ -24,7 +26,7 @@ def entry(sim, concentration, temperature, dt, specific_heat, conductivity, diff
     shape = pos.shape[:2]
     conductivity = by_particle(conductivity, shape, pos.dtype)
     fixed = by_particle(fixed, shape, bool)
-    species_heat = ops.reference('sph_species_heat')
+    species_heat = partial(ops.run, 'sph_species_heat', device=sim._device)
 
     def call(rows, radius):
         result = species_heat(pos[rows], fields['mass'][rows], fields['density'][rows], concentration[rows],

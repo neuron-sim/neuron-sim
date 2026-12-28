@@ -51,8 +51,8 @@ def _step(model, data, *, bindings, endpoints, smoothing_length, reference_densi
     if bad.all():
         return data
     fields = {name: _joined.stand_in(getattr(data, name), bad) for name in INPUTS}
-    _, _, density = ops.reference('sph_density')(fields['sph_position'], fields['sph_mass'], fields['sph_valid'],
-                                                 smoothing_length)
+    _, _, density = ops.run('sph_density', fields['sph_position'], fields['sph_mass'], fields['sph_valid'],
+                            smoothing_length, device=device)
     nenv, count = data.sph_valid.shape
     samples = len(bindings)
     pair = np.stack(np.meshgrid(np.arange(count), np.arange(samples), indexing='ij'), axis=-1).reshape(-1, 2)

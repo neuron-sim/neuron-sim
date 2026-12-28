@@ -39,7 +39,7 @@ def entry(sim, budget, cursor, concentration, cumulative_exchange, cumulative_he
     state.update(heat_capacity=by_particle(heat_capacity, pos.shape[:2], pos.dtype), concentration=concentration,
                  cumulative_exchange=cumulative_exchange, cumulative_heat=cumulative_heat)
     result = run('sph_open_enthalpy', state, inlets['planes'], records(samples, state), inlets['rate'], dt, budget,
-                 cursor.astype(np.int64), next_id, history_fields=('cumulative_heat',))
+                 cursor.astype(np.int64), next_id, history_fields=('cumulative_heat',), device=sim._device)
     commit(solver, result, names)
     updated = result['state']
     result.update({name: updated[name] for name in ('concentration', 'cumulative_exchange', 'cumulative_heat')})

@@ -105,7 +105,7 @@ def entry(sim, source_pos, mass_rate, source_vel, source_temperature, source_spe
         config = solver.options.config
         result = _volume_sources(*arguments, min_mass=floor, box=(config.box_size, config.periodic))
     else:
-        result = ops.reference('sph_volume_sources')(*arguments, min_mass=floor)
+        result = ops.run('sph_volume_sources', *arguments, min_mass=floor, device=sim._device)
     result['valid'] = fields['valid'] & (result['mass'] > 0)
     latent = np.broadcast_to(np.asarray(source_latent_heat, np.float64), np.shape(mass_rate))
     if not np.isfinite(latent).all():

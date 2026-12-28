@@ -12,7 +12,7 @@ from neuron_sim.cloth.wiring import _glue
 
 
 def run(position, velocity, faces, face_id, fixed, count, total, pressure_minus, pressure_plus, flow_minus,
-        flow_plus, porosity, impedance):
+        flow_plus, porosity, impedance, device='reference'):
     for row, live in enumerate(count):
         nodes = slice(row, row + 1), slice(None, live)
         order, nface = face_id[row], len(face_id[row])
@@ -24,8 +24,9 @@ def run(position, velocity, faces, face_id, fixed, count, total, pressure_minus,
         def flow(value):
             return face(value) if np.ndim(value) == 2 else value
 
-        result = ops.reference('cloth_permeability')(
-            position[nodes], velocity[nodes], faces[row], face(pressure_minus), face(pressure_plus),
-            flow(flow_minus), flow(flow_plus), face(porosity), face(impedance), fixed=fixed[nodes])
+        result = ops.run(
+            'cloth_permeability', position[nodes], velocity[nodes], faces[row], face(pressure_minus),
+            face(pressure_plus), flow(flow_minus), flow(flow_plus), face(porosity), face(impedance), fixed=fixed[nodes],
+            device=device)
         total = _glue.add_force(total, row, live, result.node_force)
     return {'total': total}

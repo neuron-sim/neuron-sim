@@ -17,7 +17,6 @@ from neuron_sim.cloth.wiring import _glue
 def run(sim, count, face_id, faces, position, velocity, temperature, heat_capacity, warp, weft, shear,
         reference_temperature, alpha_warp, alpha_weft):
     model, _ = _glue.cloth(sim)
-    heat = ops.reference('cloth_dissipation_heat')
     dt = _glue.timestep(sim)
     updated = np.array(temperature)
     for row in range(len(count)):
@@ -27,8 +26,9 @@ def run(sim, count, face_id, faces, position, velocity, temperature, heat_capaci
         face = {key: _glue.by_face(value, order, model.nface) for key, value in dict(
             warp=warp, weft=weft, shear=shear, reference_temperature=reference_temperature,
             alpha_warp=alpha_warp, alpha_weft=alpha_weft).items()}
-        result = heat(_glue.face_uv(model, _glue.uv(sim), order), position[row:row + 1, :live],
-                      velocity[row:row + 1, :live], faces[row], updated[row:row + 1, :live],
-                      heat_capacity[row:row + 1, :live], dt, **face)
+        result = ops.run(
+            'cloth_dissipation_heat', _glue.face_uv(model, _glue.uv(sim), order), position[row:row + 1, :live],
+            velocity[row:row + 1, :live], faces[row], updated[row:row + 1, :live], heat_capacity[row:row + 1, :live],
+            dt, **face, device=sim._device)
         updated[row, :live] = result.temperature[0]
     return {'temperature': updated}

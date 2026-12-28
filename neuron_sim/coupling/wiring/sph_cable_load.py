@@ -32,7 +32,7 @@ def entry(sim, device, *, edges, cuts, radius, smoothing_length, reference_densi
     live = _joined.live(fed)
     held = _joined.flat(fed['fixed']) | ~live | (inverse <= 0) | bad[:, None]
     result = ops.run('sph_cable_load', samples, fluid['pos'], fluid['vel'], fluid['mass'],
-                     _joined.fluid_density(fluid, smoothing_length),
+                     _joined.fluid_density(fluid, smoothing_length, device),
                      fluid['valid'], _joined.flat(fed['position']).astype(dtype),
                      _joined.flat(fed['velocity']).astype(dtype), np.where(held, 0, inverse).astype(dtype), live,
                      edge_valid, sample_valid, held, smoothing_length=smoothing_length,

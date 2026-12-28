@@ -5,6 +5,8 @@ The conductivity tensor of each particle is the declared state ``principal`` (E,
 (total J/K of a particle), a scalar or ``(E, N)``. The row writes ``temperature``.
 """
 
+from functools import partial
+
 from neuron_sim import ops
 from neuron_sim.sph.wiring._frame import frame
 from neuron_sim.sph.wiring._groups import by_particle, by_support
@@ -22,7 +24,7 @@ def entry(sim, principal, rotation, dt, heat_capacity):
     fields = frame(sim)
     pos = fields['pos']
     heat_capacity = by_particle(heat_capacity, pos.shape[:2], pos.dtype)
-    conduct = ops.reference('sph_tensor_conduction')
+    conduct = partial(ops.run, 'sph_tensor_conduction', device=sim._device)
 
     def call(rows, radius):
         return conduct(pos[rows], fields['mass'][rows], fields['density'][rows], fields['temperature'][rows],

@@ -64,7 +64,8 @@ def _check(sim, density):
 
 def _fresh(sim):
     fluid = sim.solver('sph').read('pos', 'mass', 'valid')
-    return _carried.fluid_density(fluid['pos'], fluid['mass'], fluid['valid'], BOUNDARY['smoothing_length'])
+    return _carried.fluid_density(fluid['pos'], fluid['mass'], fluid['valid'], BOUNDARY['smoothing_length'],
+                                  device='reference')
 
 
 def test_sph_cloth_pressure_before_the_first_step():
@@ -94,6 +95,6 @@ def test_fluid_density_keeps_stepped_rows():
     mass = np.ones((2, 2), np.float32)
     valid = np.ones((2, 2), bool)
     stored = np.array([[0, 0], [3, 4]], np.float32)
-    density = _joined.fluid_density(dict(pos=position, mass=mass, density=stored, valid=valid), .5)
-    assert_allclose(density[0], _carried.fluid_density(position, mass, valid, .5)[0])
+    density = _joined.fluid_density(dict(pos=position, mass=mass, density=stored, valid=valid), .5, 'reference')
+    assert_allclose(density[0], _carried.fluid_density(position, mass, valid, .5, device='reference')[0])
     assert_allclose(density[1], stored[1])

@@ -102,6 +102,8 @@ class Config:
     parameters  keyword parameters of the selected operators, by operator name.
     fields      optional state fields that are ports of the step (read and written back).
     timestep    the frozen ``dt`` of the cloth advance (see :func:`timestep`).
+    device      the Sim's device (``'reference'``, ``'sim'``); the step variants run their operators there: on
+                ``'reference'`` the NumPy references, on ``'sim'`` the kernels.
     """
 
     selection: Mapping
@@ -110,6 +112,7 @@ class Config:
     parameters: Mapping
     fields: tuple
     timestep: object = None
+    device: str = 'reference'
 
     def variant(self, option):
         """The glue function of the operator selected for ``option``, or None for the default."""
@@ -514,11 +517,12 @@ def _initial(model, snapshot, name, axes, kind, value, parameters):
     return result
 
 
-def wire(options, model, snapshot, rows, table, timestep=None):
+def wire(options, model, snapshot, rows, table, timestep=None, device='reference'):
     """Check a cloth selection and return what it adds to the advance.
 
     ``rows`` are the resolved ``(name, stage, constants)`` terms, ``table`` the cloth ``OPERATORS``,
-    ``timestep`` the frozen ``dt`` of the advance (kept in the step configuration).
+    ``timestep`` the frozen ``dt`` of the advance and ``device`` the Sim's device (both kept in the step
+    configuration).
     ``cloth_chamber_energy`` is refused together with ``cloth_chamber_exchange`` or ``cloth_seam_vent``:
     they share ``cloth_gas`` in different units.
     """
@@ -560,6 +564,6 @@ def wire(options, model, snapshot, rows, table, timestep=None):
     config = None
     if selection or step:
         steps = MappingProxyType({option: table[name].entry for option, name in selection.items()})
-        config = Config(MappingProxyType(dict(selection)), steps, material, parameters, step, timestep)
+        config = Config(MappingProxyType(dict(selection)), steps, material, parameters, step, timestep, device)
     return Wiring(specs, MappingProxyType(initial), step, MappingProxyType(dict(selection)),
                   MappingProxyType({name: tuple(value) for name, value in users.items()}), config, material)

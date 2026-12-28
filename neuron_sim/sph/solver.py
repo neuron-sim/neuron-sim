@@ -404,8 +404,9 @@ OPERATORS = {
         'before',
         reads={'pos': 'state.sph_pos', 'vel': 'state.sph_vel', 'mass': 'state.sph_mass', 'valid': 'state.sph_valid',
                'temperature': 'state.sph_temperature', 'material_params': 'state.sph_material_params',
-               'dt': 'state.sph_dt'}, constants=('reference_temperature', 'thermal_expansion', 'gravity'),
-        entry=sph_thermal_buoyancy.entry, writes={'vel': 'state.sph_vel'}),
+               'dt': 'state.sph_dt', 'device': 'device'},
+        constants=('reference_temperature', 'thermal_expansion', 'gravity'), entry=sph_thermal_buoyancy.entry,
+        writes={'vel': 'state.sph_vel'}),
     'sph_thermal_resample': Stage(
         'tool', reads={'sim': 'sim'}, constants=('request', 'request_valid', 'heat_capacity'),
         entry=sph_thermal_resample.entry),

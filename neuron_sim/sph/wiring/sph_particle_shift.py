@@ -1,14 +1,16 @@
 """Glue of ``sph_particle_shift``: particle shifting after each SPH step.
 
 Evaluates the frame of the state the step left (``_frame.frame``) and, per group of
-environments that share a support radius (``_groups.by_support``), calls the NumPy reference of
-``sph_particle_shift`` with the support as the kernel radius and the frame's pairs and
+environments that share a support radius (``_groups.by_support``), runs ``sph_particle_shift`` on
+the Sim's device (its kernel on ``"simulator"`` and ``"trainium"``) with the support as the kernel radius and the frame's pairs and
 densities. Free-surface normals come from the color gradient of ``sph_surface_tension`` on the
 same frame (zero tension, zero time step): particles whose gradient norm exceeds
 ``surface_threshold`` get the outward normal (minus the inward gradient), the others count as
 interior. No particle is held fixed. Positions and velocities are written; the shifted
 ``density`` is a frame value and is only returned.
 """
+
+from functools import partial
 
 import numpy as np
 
@@ -28,8 +30,8 @@ def entry(sim, strength, max_shift, surface_threshold):
     """
     fields = frame(sim)
     ids, flags = neighbor_lists(fields['pair'], fields['pair_valid'], fields['valid'].shape[1])
-    tension = ops.reference('sph_surface_tension')
-    shift = ops.reference('sph_particle_shift')
+    tension = partial(ops.run, 'sph_surface_tension', device=sim._device)
+    shift = partial(ops.run, 'sph_particle_shift', device=sim._device)
 
     def group(rows, radius):
         pos, vel, mass, density, valid = (fields[name][rows] for name in ('pos', 'vel', 'mass', 'density', 'valid'))

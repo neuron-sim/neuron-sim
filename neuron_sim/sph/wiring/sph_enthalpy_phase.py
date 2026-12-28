@@ -6,6 +6,8 @@ The row writes ``enthalpy`` (total J per particle) and ``vel``; the derived temp
 fraction are returned and not written.
 """
 
+from functools import partial
+
 from neuron_sim import ops
 from neuron_sim.sph.wiring._frame import frame
 from neuron_sim.sph.wiring._groups import by_particle, by_support
@@ -26,7 +28,7 @@ def entry(sim, enthalpy, dt, specific_heat, solidus, liquidus, latent_heat, cond
     shape, dtype = pos.shape[:2], pos.dtype
     materials = [by_particle(value, shape, dtype) for value in (
         specific_heat, solidus, liquidus, latent_heat, conductivity, solid_viscosity, liquid_viscosity)]
-    phase = ops.reference('sph_enthalpy_phase')
+    phase = partial(ops.run, 'sph_enthalpy_phase', device=sim._device)
 
     def call(rows, radius):
         return phase(pos[rows], fields['vel'][rows], fields['mass'][rows], fields['density'][rows], enthalpy[rows],

@@ -39,7 +39,7 @@ def entry(sim, device, *, triangles, sample_face, barycentric, surface_density, 
     cable_mass = np.where(cable_fixed, 0, 1 / np.where(cable_fixed, 1, inverse)).astype(dtype)
     cloth_fixed = cloth['fixed'] | ~_joined.cloth_present(cloth) | (cloth['mass'] <= 0)
     result = ops.run('sph_cloth_cable_step', fluid['pos'], fluid['vel'], fluid['mass'],
-                     _joined.fluid_density(fluid, smoothing_length),
+                     _joined.fluid_density(fluid, smoothing_length, device),
                      fluid['valid'], cloth['position'].astype(dtype), cloth['velocity'].astype(dtype),
                      np.where(cloth_fixed, 0, cloth['mass']).astype(dtype), cloth_fixed, np.asarray(triangles),
                      np.asarray(sample_face), np.asarray(barycentric, dtype), surface_density, smoothing_length,

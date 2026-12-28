@@ -2,13 +2,16 @@
 
 Evaluates the current frame (``_frame.frame``), turns its pairs into directed neighbor lists
 (``_frame.neighbor_lists``) and, per group of environments that share a support radius
-(``_groups.by_support``), calls the NumPy reference of ``sph_wetting`` with the support as the
-kernel radius, the wall samples and boundary pairs of the SPH inputs, ``material_id`` as the
+(``_groups.by_support``), runs ``sph_wetting`` on the Sim's device (its kernel on ``"simulator"``
+and ``"trainium"``) with the support as the kernel radius, the wall samples and boundary pairs of the SPH inputs, ``material_id`` as the
 material and sample volumes ``boundary_mass / rest_density``. The contact force kicks the
-velocity through the reference of ``sph_particle_step`` (velocity output only); the step then
+velocity through the NumPy reference of ``sph_particle_step`` (velocity output only; that operator
+has no kernel entry of its own, its device form is part of the fused step kernels); the step then
 advances positions with it. The wall ``reaction`` is returned and not written. Needs wall
 samples (``Config(nboundary=...)``).
 """
+
+from functools import partial
 
 import numpy as np
 
@@ -33,7 +36,7 @@ def entry(sim, dt, boundary_pos, boundary_mass, boundary_valid, wall_id, boundar
     dtype = fields['mass'].dtype
     volume = (boundary_mass / np.asarray(rest_density, dtype)).astype(dtype)
     ids, flags = neighbor_lists(fields['pair'], fields['pair_valid'], fields['valid'].shape[1])
-    wetting = ops.reference('sph_wetting')
+    wetting = partial(ops.run, 'sph_wetting', device=sim._device)
     advance = ops.reference('sph_particle_step')
 
     def group(rows, radius):
