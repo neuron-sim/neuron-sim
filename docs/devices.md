@@ -89,11 +89,14 @@ refused when they are attached, with a message that names them. Among them:
 - **sph**: the step variants, such as `viscosity_model="implicit"` and `pressure="dual"`;
 - **pbd**: the `advance` variants;
 - **fem**: material history, and terms that need the host FEM advance;
-- **cloth**: the options that run in the wired cloth step, and terms that need extra cloth state;
-- **cable**: the advance variants (simulator only) and terms that need added state;
-- **coupling**: every term, temperature, variant and slider of a link with a coupling step, and the terms of
-  joined links that need cloth load or thermal fields or cable node temperatures, `pbd_fem_interface` and
-  `rigid_fem_cable_joint` (the other terms of joined links run on trainium; see
+- **cloth**: the step variants (`membrane`, `bending`, `stitch`, `integrator`, `friction_heat`), which run in the
+  wired host step, and the terms that write cloth state the step owns (`position`, `mass`, ...); the terms that add
+  force to `cloth_applied_force` or write only the optional fields run, the resident batch then carrying those
+  fields;
+- **cable**: the advance variants (simulator only), terms that need added state other than
+  `cable_node_temperature`, and `cable_plastic_heat`;
+- **coupling**: every term, temperature, variant and slider of a link with a coupling step, and the joined-link
+  terms `rigid_fem_cable_joint` and `rigid_cloth_cable_joint` (the other terms of joined links run on trainium; see
   [Coupling](topics/coupling.md#devices));
 - **sensors**: the sensor terms of the sample-and-hold schedule;
 - **render**: the lighting inserts, the texture lookup variants, clipping, multisampling, shadow maps other
@@ -140,9 +143,8 @@ A few operators have a single path:
 
 - the rigid term `resident_mocap_sequence` runs on `"simulator"` only;
 - the `load_steps` setting of `ns.solver.Options` (TGS) runs on `"trainium"` only;
-- the terms of links joined with a cable need the cable topic (simulator and trainium); those that need the
-  cable node temperatures or the cloth load and thermal fields are refused on trainium, so they run on
-  `"simulator"` only;
+- the terms of links joined with a cable need the cable topic (simulator and trainium); `rigid_fem_cable_joint`
+  and `rigid_cloth_cable_joint` are refused on trainium, so they run on `"simulator"` only;
 - the sensor `writeback` kernels of `ns.sensors.Options` and the per-environment `materials` of
   `ns.render.Options` run on the kernel devices only (`writeback` on simulator and trainium, `materials` on
   trainium).

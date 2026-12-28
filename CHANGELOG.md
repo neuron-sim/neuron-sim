@@ -15,6 +15,14 @@ release is made.
   copy the joined state to and from the device); the other 19 are refused with what trainium lacks (cloth load or
   thermal fields, cable node temperatures, `pbd_fem_interface`'s host stage, `rigid_fem_cable_joint`'s state copy).
   Checked against cpu on the simulator; `tests/chip/coupling/test_joined_resident.py` has not run on a chip yet.
+- On `"trainium"` 17 of those 19 now attach too, 36 of 38 in all: the resident cloth program takes `cloth_applied_force`
+  and the resident batch carries the optional cloth fields (so the cloth load, thermal, chamber and seam terms that
+  write only those attach there), the resident cable batch carries `cable_node_temperature` (`cable_heat`,
+  `cable_convection`, `cable_radiation`, `cable_dissipation_heat`, `cable_bending_heat`), each only when a term needs
+  it, and `pbd_fem_interface`'s start stage has a kernel (it also runs on the simulator). `rigid_fem_cable_joint` and
+  `rigid_cloth_cable_joint` stay refused: they need the bodies at the start of the coming step, and the poses a
+  trainium step leaves in the batch are one step behind. The resident cloth program is checked against the host
+  step on the simulator; the chip tests have not run yet.
 
 ## [0.1.0] - 2026-12-28
 

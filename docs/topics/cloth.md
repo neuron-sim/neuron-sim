@@ -108,9 +108,13 @@ The cloth topic has no queries. The full list, with the status of each operator:
 ## Devices
 
 - The base step runs on cpu, the simulator and trainium, in float32 only.
-- A variant other than the default, a term that adds force or needs extra state, and a term that writes the
-  cloth state itself (`cloth_strain_limit`) run on the host: cpu and the simulator. Attaching them on
-  trainium raises `NotImplementedError`.
+- A variant other than the default and a term that writes the cloth state the step owns (`cloth_strain_limit`,
+  `cloth_moisture_mass`, ...) run on the host: cpu and the simulator. Attaching them on trainium raises
+  `NotImplementedError`.
+- The terms that add force to `cloth_applied_force` (the load terms) or write only the optional fields (the
+  thermal terms, the chamber terms, ...) run on every device. On trainium the cloth program then takes
+  `cloth_applied_force` (it adds it to the step and zeroes it, as the host step does) and device memory carries the
+  optional fields; a cloth without such a term keeps the plain program and allocates neither.
 - `cloth_restart` runs on every device.
 - The cloth-rigid link behind `attach=` runs on all three devices.
 

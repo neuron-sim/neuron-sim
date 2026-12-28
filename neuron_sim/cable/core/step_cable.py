@@ -40,8 +40,9 @@ def _host_only(*args, **kwargs):
 
 
 def extension(model, *, device='sim', variants=None, state=()):
-    """Declare only static capacities, not a batch or its controls; ``state`` adds further declared fields
-    (host path only)."""
+    """Declare only static capacities, not a batch or its controls; ``state`` adds further declared fields: the
+    added step state of the selected operators. On trainium the resident program neither reads nor writes them:
+    the batch carries them for the host terms that do (``cable.solver._RESIDENT_ADDED`` says which)."""
     from neuron_sim.cable.core import cable_step_entry as entry
     device = canonical(device)
     dims = schema.dimensions(model)
@@ -61,9 +62,7 @@ def extension(model, *, device='sim', variants=None, state=()):
         state = tuple(spec for spec in state if spec.name in resident.BINDING.reads)
         if variants:
             raise NotImplementedError('cable: step variants are not in the resident cable program')
-        if extra:
-            raise NotImplementedError('cable: added step state is not in the resident cable program')
-        return step_extension.StepExtension(resident.BINDING, 'advance', state=state)
+        return step_extension.StepExtension(resident.BINDING, 'advance', state=state + extra)
     state += extra
     if variants:
         build = partial(entry.build, variants=dict(variants))

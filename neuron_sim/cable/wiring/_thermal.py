@@ -3,6 +3,8 @@ live chains of the committed snapshot."""
 
 import numpy as np
 
+from neuron_sim.runtime import attach
+
 
 def timestep(sim):
     """The model timestep, the ``dt`` of the cable advance."""
@@ -27,3 +29,10 @@ def advance(sim, temperature, call, nodes=(), segments=()):
             group.place(out.setdefault(name, np.zeros(grid + value.shape[2:], value.dtype)), value,
                         segment=name in segments)
     return out, snapshot
+
+
+def controls(sim):
+    """The controls of the stepped frame (env, cable, node, 14): the host batch, or on trainium a copy from the
+    resident batch (``sim.read``), as the cable's ``load`` reads them."""
+    name = attach.field(sim, 'cable', 'controls')
+    return sim.read(name)[name] if getattr(sim, '_adapter', None) else getattr(sim._data, name)

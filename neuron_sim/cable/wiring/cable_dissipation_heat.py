@@ -10,7 +10,7 @@ def run(sim, device, temperature, expansion, reference_temperature, heat_capacit
     shared by all cables. Returns the new temperature, the heat per node, the dissipated power and the
     thermal reference length per segment on the cable grid (the reference length is not fed back)."""
     dt = _thermal.timestep(sim)
-    controls = sim._data.controls
+    controls = _thermal.controls(sim)
     out, _ = _thermal.advance(sim, temperature, lambda group, snapshot, nodes: ops.run(
         'cable_dissipation_heat', group.nodes(snapshot['position']), group.nodes(snapshot['velocity']),
         group.edges, group.segments(snapshot['reference_length']), group.segments(controls[..., 8]),

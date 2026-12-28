@@ -253,3 +253,105 @@ def test_build_by_name_from_a_sim_model():
     assert isinstance(root, resident_plan.Plan)
     assert root.inputs == expected.inputs and root.outputs == expected.outputs
     assert [stage.name for stage in root.steps] == [stage.name for stage in expected.steps]
+
+
+def _run_applied(plan, initial, applied, launch):
+    """One step of ``plan`` (built with ``applied=True``) from ``initial`` with ``cloth_applied_force`` ``applied``,
+    through the resident handles as ``_run`` takes them; returns the stepped frame and the committed accumulator."""
+    from neuron_sim.cloth.core.cloth_resident import APPLIED
+    from neuron_sim.runtime import device as _device, resident_plan as _resident_plan
+
+    runtime = SimpleNamespace(NrtpyTensor=_Tensor)
+    with patch.object(_device, '_runtime', return_value=(runtime, _Session(launch))), patch.object(
+            _resident_plan, '_compile', _compile):
+        bound = plan.upload(initial, True, applied)
+        old = dict(bound.data.tensors)
+        bound.run()
+        data = bound.data
+        assert all((data.tensors[name] is not old[name]) == (name in plan.program.commits) for name in old)
+        fields = {key: _device.read_field(data, key) for key in state.STATE + state.SCRATCH}
+        return plan.model.data_class(initial.nenv, np.float32, **fields), _device.read_field(data, APPLIED)
+
+
+def _wired_reference(material, initial, applied):
+    """The wired host step of devices "cpu" and "simulator" for a cloth that keeps ``cloth_applied_force`` and
+    selects no step variant (``cloth_step_entry.reference.run`` with that field the only step field)."""
+    from types import MappingProxyType
+
+    from neuron_sim.cloth.core.cloth_step_entry import reference as entry_reference
+    from neuron_sim.cloth.wiring import _glue
+    from neuron_sim.types import make_data_class
+
+    names = state.STATE + state.SCRATCH
+    wired = make_data_class((*names, _glue.APPLIED))
+    data = wired(initial.nenv, np.float32, **{name: getattr(initial, name) for name in names},
+                 cloth_applied_force=np.array(applied, np.float32))
+    empty = MappingProxyType({})
+    config = _glue.Config(empty, empty, None, empty, (_glue.APPLIED,), DT)
+    model = SimpleNamespace(stat={entry_reference.BINDING.segment: material, _glue.CONFIG_KEY: config})
+    result = entry_reference.run(model, data)
+    stepped = material[0].data_class(initial.nenv, np.float32, **{name: getattr(result, name) for name in names})
+    return stepped, getattr(result, _glue.APPLIED)
+
+
+def _forces(initial, seed):
+    """An added force on every node slot, the empty ones too (which the step must leave out)."""
+    return np.random.default_rng(seed).uniform(-2, 2, initial.position.shape).astype(np.float32)
+
+
+@pytest.mark.simulator
+@pytest.mark.parametrize('scene', ['panel', 'strip'])
+def test_applied_force(scene, launch):
+    """The resident program with ``cloth_applied_force`` (the trainium form of a cloth with a load term) steps as
+    the wired host step of the cpu and simulator devices: the force is added to the external force of the live node
+    slots and the accumulator is committed as zero."""
+    from neuron_sim.cloth.core import cloth_resident
+    from neuron_sim.cloth.core.cloth_step_entry import kernel as entry
+    from neuron_sim.cloth.core.cloth_step_entry import host
+
+    if scene == 'panel':
+        points = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, -1, 0]], np.float32)
+        model = state.bind(cloth.bind(points, np.zeros_like(points), np.array([[0, 1, 2], [1, 0, 3]]), 1., 2., 4,
+                                      fixed=[True, False, True, False]))
+        material = dict(dt=DT, **PLAIN)
+        plan = cloth_resident.build(entry.bind(model, **material), applied=True)
+        initial = _panel(plan, 7)
+    else:
+        model = state.bind(binding(np.float32))
+        material = dict(dt=DT, damping=.125, crease=CREASE, seam=SEAM, **AIR, **MODULI)
+        plan = cloth_resident.build(entry.bind(model, **material), applied=True)
+        ids = np.arange(129)
+        initial = state.pack(model, shuffled(model.binding, ids, masks(ids + 1), 341))
+    applied = _forces(initial, 7)
+    assert (initial.count < initial.position.shape[1]).any() or scene == 'panel'
+    actual, committed = _run_applied(plan, initial, applied, launch)
+    expected, zeroed = _wired_reference(host.bind_material(model, **material), initial, applied)
+    _compare(actual, expected)
+    equal(committed, 0.)
+    equal(zeroed, 0.)
+    unloaded, _ = _wired_reference(host.bind_material(model, **material), initial, np.zeros_like(applied))
+    moving = ~initial.fixed & (np.arange(initial.position.shape[1]) < initial.count[:, None])
+    assert not np.array_equal(actual.position[moving], unloaded.position[moving])
+
+
+@pytest.mark.simulator
+def test_applied_force_only_when_asked():
+    """A program built without ``applied`` (every cloth that keeps no added force) is the plain cloth program: the
+    same leaves, the same SBUF per leaf and no ``cloth_applied_force`` port. With it, only the nodes leaf grows, and
+    it still fits a partition."""
+    from neuron_sim.cloth.core import cloth_resident
+    from neuron_sim.cloth.core.cloth_step_entry import kernel as entry
+    from neuron_sim.runtime import conv as _conv
+
+    model = state.bind(binding(np.float32))
+    bound = entry.bind(model, dt=DT, damping=.125, crease=CREASE, seam=SEAM, **AIR, **MODULI)
+    plain, applied = cloth_resident.build(bound), cloth_resident.build(bound, applied=True)
+    assert plain.binding == cloth_resident.BINDING and 'cloth_applied_force' not in plain.program.specs
+    assert applied.program.commits['cloth_applied_force'] == 'next_cloth_applied_force'
+    sizes = {leaf.path: leaf.kernel.sbuf_peak for leaf in plain.program.steps}
+    grown = {leaf.path: leaf.kernel.sbuf_peak for leaf in applied.program.steps}
+    assert grown.keys() == sizes.keys()
+    assert all(grown[path] == sizes[path] for path in sizes if path != 'nodes')
+    assert sizes['nodes'] < grown['nodes'] <= _conv.CAPACITY
+    with pytest.raises(ValueError, match='applied=True'):
+        plain.upload(state.pack(model, cloth.create(model.binding, np.arange(2))), True, np.zeros((2, 1, 3)))

@@ -1,4 +1,10 @@
-"""G=1 cloth leaves over private cloth device fields and material-order controls."""
+"""G=1 cloth leaves over private cloth device fields and material-order controls.
+
+``build(..., applied=True)`` adds the optional cloth field ``cloth_applied_force`` (node, 3) to the program, as the
+wired host step of the cpu and simulator devices takes it: the nodes leaf adds it, on the live node slots, to the
+external force of the step and commits it as zero. Without it (the default) the program and its SBUF use are those
+of the plain cloth step, so a scene without a cloth load term pays nothing.
+"""
 
 from dataclasses import dataclass, replace
 
@@ -20,7 +26,7 @@ OPERATOR = Operator(
     name="cloth_resident",
     summary="Resident cloth advance as G=1 leaves over private device fields and material-order controls.",
     reference=(),
-    kernel=("build", "BINDING", "Plan", "public_plan"),
+    kernel=("build", "BINDING", "APPLIED", "binding", "Plan", "public_plan"),
     static=(),
     host=(),
     device_entry=None,
@@ -30,6 +36,14 @@ OPERATOR = Operator(
 )
 
 BINDING = replace(entry.BINDING, segment='cloth_resident')
+APPLIED = 'cloth_applied_force'
+
+
+def binding(base=BINDING, applied=False):
+    """``base`` with ``cloth_applied_force`` read and written when ``applied``."""
+    if not applied:
+        return base
+    return replace(base, reads=base.reads + (APPLIED,), writes=base.writes + (APPLIED,))
 
 
 def _faces(cx, model):
@@ -66,6 +80,11 @@ def _nodes(cx, model):
     external = fields['wind_force'] if model.nface else cx.binary('fill', fields['position'], 0.)
     if model.nseam:
         external = cx.binary('add', external, fields['seam_force'])
+    applied = {}
+    if APPLIED in fields:
+        # the wired host step adds the accumulator on the live slots after the stitch and air forces, then zeroes it
+        external = cx.binary('add', external, batch._choose(cx, live, fields[APPLIED], 0.))
+        applied[APPLIED] = cx.binary('fill', fields[APPLIED], 0.)
     total = cx.binary('add', external, fields['membrane_force']) if model.nface else external
     if model.nhinge:
         total = cx.binary('add', total, fields['hinge_force'])
@@ -76,7 +95,7 @@ def _nodes(cx, model):
     motion = cloth_node_step.emit(cx, (model.nnode, empty, empty))
     result = dict(zip(cloth_node_step.BINDING.writes, motion, strict=True))
     result['velocity'] = batch._choose(cx, live, result['velocity'], fields['velocity'])
-    return dict(external_force=external, **result)
+    return dict(external_force=external, **result, **applied)
 
 
 def _kernel(name, model, inputs, constants, emit, *, cast_integers=True):
@@ -129,9 +148,11 @@ class Plan:
     model: state.ClothModel
     program: resident.Program
     parameters: dict
+    binding: object = BINDING
 
-    def upload(self, snapshot, face_live=True):
-        """One initial transfer. face_live is a material-order, per-environment input."""
+    def upload(self, snapshot, face_live=True, applied=None):
+        """One initial transfer. face_live is a material-order, per-environment input; ``applied`` the
+        ``cloth_applied_force`` (nenv, nnode, 3) of a program built with it (zero when None)."""
         state._check(self.model, snapshot)
         if not snapshot.nenv:
             raise ValueError('expected nonempty cloth snapshot')
@@ -139,7 +160,13 @@ class Plan:
         arrays = dict(vars(snapshot), **self.parameters, face_live=np.asarray(face_live, bool))
         rows = np.arange(snapshot.nenv + (-snapshot.nenv) % 128).reshape(-1, 128)
         rows[rows >= snapshot.nenv] = 0
-        for name in (*state.STATE, *state.SCRATCH, *self.parameters, 'face_live'):
+        extra = (APPLIED,) if APPLIED in self.binding.reads else ()
+        if extra:
+            value = np.zeros_like(snapshot.position) if applied is None else applied
+            arrays[APPLIED] = np.asarray(value, np.float32).reshape(snapshot.position.shape)
+        elif applied is not None:
+            raise ValueError('this cloth program takes no cloth_applied_force; build it with applied=True')
+        for name in (*state.STATE, *state.SCRATCH, *extra, *self.parameters, 'face_live'):
             array = arrays[name]
             if name in self.parameters or name == 'face_live':
                 shape = (self.model.nface,) if name == 'face_live' else array.shape
@@ -152,7 +179,7 @@ class Plan:
         return resident.Bound(self.program, data)
 
 
-def build(m, G=1):
+def build(m, G=1, *, applied=False):
     """Specialize the formal emitters without registering private fields in layout.table.
 
     ``m`` is a bound material (``cloth_step_entry.kernel.bind``) or a cloth model (bound with the default
@@ -160,12 +187,14 @@ def build(m, G=1):
     model of a Sim with cloth attached gives instead the public ``resident_plan.Plan`` of the attached
     cloth advance (``public_plan`` of its frozen material), the root that
     ``ns.ops.run('cloth_resident', model, data, device='trainium')`` runs on the Sim's device batch.
+    With ``applied`` the program also takes and commits ``cloth_applied_force`` (module docstring).
     """
     if not isinstance(m, (batch.Bound, state.ClothModel)):
         return entry.build_resident(m, G)
     model, params = (m if isinstance(m, batch.Bound) else entry.bind(m)).model
     if G != 1 or not model.nnode:
         raise ValueError('resident cloth requires G=1 and positive node capacity')
+    public = binding(BINDING, applied)
     sizes = batch._specs(model.binding)
     loads = batch._load_specs(model.binding)
     sizes.update(loads, dt=sizes['mass'], damping=sizes['mass'], face_live=(model.nface, 1, True))
@@ -175,6 +204,9 @@ def build(m, G=1):
         shape = layout.field_shapes(field, model)[0]
         if 0 not in shape:
             specs[field.name] = resident.Tensor(shape, np.float32 if field.kind == 'real' else np.int32)
+    if applied:
+        sizes[APPLIED] = sizes['position']
+        specs[APPLIED] = specs['position']
 
     def stage(name, emit, ports):
         constants = {key: sizes[key] for key in ports if key in params}
@@ -190,7 +222,7 @@ def build(m, G=1):
         outputs = {}
         for port in kernel.writes:
             value = 'next_' + port
-            if port in BINDING.writes:
+            if port in public.writes:
                 commits[port] = value
                 specs[value] = specs[port]
             else:
@@ -213,18 +245,20 @@ def build(m, G=1):
             history.append('face_live')
         stage('history', _history, history)
     forces = [key for key in ('wind_force', 'membrane_force', 'hinge_force', 'seam_force') if key in sizes]
-    stage('nodes', _nodes, ('position', 'velocity', 'mass', 'fixed', 'count', 'dt', 'damping', *forces))
+    stage('nodes', _nodes, ('position', 'velocity', 'mass', 'fixed', 'count', 'dt', 'damping', *forces,
+                            *((APPLIED,) if applied else ())))
     for key in state.SCRATCH:
         specs.pop(key, None)
-    return Plan(model, resident.Program(tuple(steps), specs, slots, commits), parameters)
+    return Plan(model, resident.Program(tuple(steps), specs, slots, commits), parameters, public)
 
 
 def public_plan(plan):
     """Keep packed materials private and publish all nonempty cloth state writes."""
     program = plan.program
+    ports = plan.binding
     specs = program.specs
     sizes = batch._specs(plan.model.binding)
-    unchanged = {key: sizes[key] for key in BINDING.writes if key in specs and key not in program.commits}
+    unchanged = {key: sizes[key] for key in ports.writes if key in specs and key not in program.commits}
 
     def prepare(cx, model):
         result = dict(cx.fields)
@@ -251,7 +285,7 @@ def public_plan(plan):
     values.update({commits[key]: specs[key] for key in unchanged})
     for leaf in program.steps:
         auxiliary = {port: specs[value] for port, value in (leaf.inputs | leaf.outputs).items()
-                     if port not in BINDING.reads + BINDING.writes}
+                     if port not in ports.reads + ports.writes}
         steps.append(resident.Stage(leaf.path, leaf.kernel, leaf.inputs, leaf.outputs, auxiliary=auxiliary))
-    inputs = {key: key for key in BINDING.reads if key in specs}
+    inputs = {key: key for key in ports.reads if key in specs}
     return resident.Plan(inputs, values, tuple(steps), commits)
