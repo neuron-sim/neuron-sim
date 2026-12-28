@@ -16,6 +16,7 @@ particle is the frame's ``material_id`` when the frame carries it, else the cons
 import numpy as np
 
 from neuron_sim import ops
+from neuron_sim.mpm.wiring import _ports
 from neuron_sim.mpm.wiring.advance import environment_table
 
 __all__ = ['CONSTANTS', 'OPTIONAL', 'READS', 'run']
@@ -35,6 +36,15 @@ def run(step, center, half_extent, region_velocity, acceleration, gradient, regi
     tables.append(environment_table(enabled, nenv, np.bool_, 2))
     material = getattr(frame, 'material_id', material)
     material = np.ascontiguousarray(np.broadcast_to(np.asarray(material, np.int32), frame.particle_mass.shape))
+    if step.device != 'reference':
+        sizes = dict(nparticle=material.shape[1], nneighbor=frame.node_index.shape[2], nnode=step.nnode,
+                     nregion=tables[0].shape[1])
+        result = _ports.call(
+            'mpm_spatial_load', step.device, nenv, sizes, frame.particle_position, frame.particle_mass, material,
+            step.active, frame.node_index, frame.weight, frame.neighbor_valid, frame.grid_momentum, *tables, step.time,
+            step.dt, grid_force=step.force)
+        step.force = step.force + result.grid_force
+        return
     load = ops.reference('mpm_spatial_load')
     force = np.zeros_like(step.force)
     for row, time in enumerate(step.time):

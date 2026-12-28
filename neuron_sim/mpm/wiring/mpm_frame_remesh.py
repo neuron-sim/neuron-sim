@@ -15,13 +15,19 @@ The frame stores world fields, which ``mpm_moving_grid`` (at a zero time step) e
 commits (whole-batch write), with its ids and the per-particle fields carried as history. The other
 environments are left as they were.
 
+Both operators run on the Sim's device: their NumPy references on ``'cpu'``; on ``'simulator'`` and ``'trainium'``
+the kernel of ``mpm_moving_grid`` (built for the frame's capacity and grid geometry, launched port by port) and
+that of ``mpm_frame_remesh``.
+
 Returns the ``mpm_frame_remesh`` Result.
 """
+
+from functools import partial
 
 import numpy as np
 
 from neuron_sim import ops
-from neuron_sim.mpm.wiring import _resample, mpm_joint_resample
+from neuron_sim.mpm.wiring import _ports, _resample, mpm_joint_resample
 
 __all__ = ['run']
 
@@ -32,26 +38,46 @@ def _frames(value, nenv, dtype):
                    for item, width in zip(value, (3, 4, 3, 3), strict=True)))
 
 
-def _remesh(particles, particle_id, particle_fraction, history_valid, frame, current, cell, material, survivors,
-            parent_id, count, fraction, offset, *, grid_shape, origin, spacing):
+def _local(device, particles, frame, spacing, grid_shape):
+    """``(local_position, relative_velocity, relative_affine)`` of ``mpm_moving_grid`` at a zero time step on
+    ``device``: the NumPy reference on ``'reference'``, on a device the kernel built for the frame's capacity and
+    this grid geometry."""
+    position, mass, velocity, affine, valid = (particles.particle_position, particles.particle_mass,
+                                               particles.particle_velocity, particles.affine, particles.particle_valid)
+    if device == 'reference':
+        local = ops.reference('mpm_moving_grid')(position, mass, velocity, affine, valid, frame, frame, spacing,
+                                                 grid_shape, 0)
+        return local.local_position, local.relative_velocity, local.relative_affine
+    kernel = ops.locate('mpm_moving_grid', 'kernel')
+    nenv, nparticle = mass.shape
+    grid = kernel.Grid(nparticle, tuple(np.broadcast_to(np.asarray(spacing, float), (3,))),
+                       tuple(int(size) for size in grid_shape))
+    packed = kernel.pack_frame(frame, nenv)
+    outputs = _ports.launch('mpm_moving_grid', device, nenv, {'m': grid},
+                            {'position': position, 'mass': mass, 'velocity': velocity, 'affine': affine,
+                             'valid': valid, 'frame': packed, 'frame_out': packed, 'dt': 0})
+    local = _ports.shaped(outputs, local_position=position, relative_velocity=velocity, relative_affine=affine)
+    return local['local_position'], local['relative_velocity'], local['relative_affine']
+
+
+def _remesh(device, particles, particle_id, particle_fraction, history_valid, frame, current, cell, material,
+            survivors, parent_id, count, fraction, offset, *, grid_shape, origin=(0, 0, 0), spacing=1):
     valid = particles.particle_valid
     if frame is None:
         frame = _frames((origin, (1, 0, 0, 0), (0, 0, 0), (0, 0, 0)), len(valid), particles.particle_mass.dtype)
         current = frame
-    local = ops.reference('mpm_moving_grid')(
-        particles.particle_position, particles.particle_mass, particles.particle_velocity, particles.affine,
-        valid, frame, frame, spacing, grid_shape, 0)
+    position, velocity, affine = _local(device, particles, frame, spacing, grid_shape)
     particles = particles._replace(
-        particle_position=np.where(valid[..., None], local.local_position, particles.particle_position),
-        particle_velocity=np.where(valid[..., None], local.relative_velocity, particles.particle_velocity),
-        affine=np.where(valid[..., None, None], local.relative_affine, particles.affine))
-    return ops.reference('mpm_frame_remesh')(
-        particles, particle_id, particle_fraction, history_valid, frame, current, cell, material, survivors,
-        parent_id, count, fraction, offset, spacing, grid_shape, origin)
+        particle_position=np.where(valid[..., None], position, particles.particle_position),
+        particle_velocity=np.where(valid[..., None], velocity, particles.particle_velocity),
+        affine=np.where(valid[..., None, None], affine, particles.affine))
+    return ops.run('mpm_frame_remesh', particles, particle_id, particle_fraction, history_valid, frame, current, cell,
+                   material, survivors, parent_id, count, fraction, offset, spacing, grid_shape, origin, device=device)
 
 
-def _static(particles, particle_id, particle_fraction, history_valid, *requests, grid_shape, origin, spacing):
-    return _remesh(particles, particle_id, particle_fraction, history_valid, None, None, *requests,
+def _static(device, particles, particle_id, particle_fraction, history_valid, *requests, grid_shape,
+            origin=(0, 0, 0), spacing=1):
+    return _remesh(device, particles, particle_id, particle_fraction, history_valid, None, None, *requests,
                    grid_shape=grid_shape, origin=origin, spacing=spacing)
 
 
@@ -72,10 +98,10 @@ def run(sim, cell, material, survivors, parent_id, count, fraction, offset, fram
                 np.asarray(parent_id, particle_id.dtype), np.asarray(count, np.int64), np.asarray(fraction, dtype),
                 np.asarray(offset, dtype)]
     if frame is None:
-        call, batch = _static, batch + requests
+        call, batch = partial(_static, state.device), batch + requests
     else:
         moving = _frames(frame, nenv, dtype)
-        call, batch = _remesh, batch + [moving, moving if current is None else _frames(current, nenv, dtype)] + requests
+        call, batch = partial(_remesh, state.device), batch + [moving, moving if current is None else _frames(current, nenv, dtype)] + requests
     result = _resample.batched(state, call, batch, grid_shape=state.layout.dimensions.grid_shape)
     fields = _resample.unpack(state, result.world, names)
     fields['particle_id'] = result.particle_id

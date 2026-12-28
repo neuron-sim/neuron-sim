@@ -16,7 +16,7 @@ from functools import partial
 
 import numpy as np
 
-from neuron_sim import ops
+from neuron_sim.mpm.wiring import _ports
 
 __all__ = ['CONSTANTS', 'OPTIONAL', 'READS', 'run']
 
@@ -32,12 +32,12 @@ def run(step, flip_min, flip_max):
 def _gather(step, flip_min, flip_max):
     """The blended velocity; sets ``Step.moving`` and ``Step.position`` from the operator."""
     frame = step.frame
-    before = ops.reference('mpm_grid_update')(
-        frame.grid_mass, frame.grid_momentum, np.zeros_like(frame.grid_momentum), np.zeros_like(step.gravity),
-        step.dt)
-    result = ops.reference('mpm_adaptive_transfer')(
-        frame.particle_position, frame.particle_mass, frame.particle_velocity, frame.node_index, frame.weight,
-        step.active, frame.neighbor_valid, np.zeros_like(step.active), frame.grid_mass, before, step.velocity,
-        step.dt, flip_min, flip_max)
+    before = _ports.grid_update(step, frame.grid_mass, frame.grid_momentum)
+    result = _ports.stage(
+        step, 'mpm_adaptive_transfer', (
+            frame.particle_position, frame.particle_mass, frame.particle_velocity, frame.node_index, frame.weight,
+            step.active, frame.neighbor_valid, np.zeros_like(step.active), frame.grid_mass, before, step.velocity,
+            step.dt, flip_min, flip_max),
+        velocity=frame.particle_velocity, position=frame.particle_position, updated=step.active)
     step.moving, step.position = result.updated, result.position
     return result.velocity

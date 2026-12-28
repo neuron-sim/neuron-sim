@@ -10,8 +10,8 @@ from types import MappingProxyType
 
 import numpy as np
 
-from neuron_sim import ops
 from neuron_sim.render.lighting.render_shadow_step.static import POINT
+from neuron_sim.render.wiring import tiles
 
 
 def table(value, model):
@@ -61,14 +61,15 @@ def axes(direction):
     return np.stack((right, np.cross(forward, right), forward), -1)
 
 
-def run(chosen, light_xpos, light_xdir, position, normal, valid, visibility):
-    """``visibility`` (E,...,L) with each profiled light scaled by its light_profile intensity."""
+def run(chosen, light_xpos, light_xdir, position, normal, valid, visibility, device='reference'):
+    """``visibility`` (E,...,L) with each profiled light scaled by its light_profile intensity, computed on
+    ``device`` (the NumPy reference on ``'reference'``, else the kernel on tiles of pixels: ``tiles.run``)."""
     dtype = position.dtype
     visibility = visibility.copy()
     for light, profile in zip(chosen['lights'], chosen['profiles'], strict=True):
         rotation = axes(np.asarray(light_xdir, dtype)[:, [light]])
-        shaded = ops.reference('light_profile')(position, normal, valid,
-                                                light_xpos=np.asarray(light_xpos, dtype)[:, [light]],
-                                                light_xmat=rotation, profile=profile[None].astype(dtype))
+        shaded = tiles.run('light_profile', device, valid, position, normal, valid,
+                           light_xpos=np.asarray(light_xpos, dtype)[:, [light]], light_xmat=rotation,
+                           profile=profile[None].astype(dtype), env=('light_xpos', 'light_xmat'))
         visibility[..., light] *= shaded.intensity[..., 0]
     return visibility

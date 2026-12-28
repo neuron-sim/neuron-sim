@@ -10,9 +10,7 @@ particle: the added field ``temperature`` is advanced by it. Constants: ``yield_
 power are not kept.
 """
 
-import numpy as np
-
-from neuron_sim import ops
+from neuron_sim.mpm.wiring import _ports
 
 __all__ = ['CONSTANTS', 'OPTIONAL', 'READS', 'run']
 
@@ -24,12 +22,12 @@ READS = ()
 def run(step, yield_stress, plastic_viscosity, regularization, heat_capacity):
     """Return ``(piola, tau, slot_force, grid_force, material_valid)`` of the stress stage."""
     frame = step.frame
-    velocity = ops.reference('mpm_grid_update')(
-        frame.grid_mass, frame.grid_momentum, np.zeros_like(frame.grid_momentum), np.zeros_like(step.gravity),
-        step.dt)
-    result = ops.reference('mpm_yield_fluid')(
-        velocity, frame.node_index, frame.weight_gradient, frame.reference_volume * frame.volume_ratio,
-        yield_stress, plastic_viscosity, regularization, heat_capacity, frame.temperature, step.dt, step.active,
-        frame.neighbor_valid)
+    velocity = _ports.grid_update(step, frame.grid_mass, frame.grid_momentum)
+    result = _ports.stage(
+        step, 'mpm_yield_fluid', (
+            velocity, frame.node_index, frame.weight_gradient, frame.reference_volume * frame.volume_ratio,
+            yield_stress, plastic_viscosity, regularization, heat_capacity, frame.temperature, step.dt, step.active,
+            frame.neighbor_valid),
+        stress=frame.stress, temperature=frame.temperature, grid_force=frame.grid_force)
     step.set(stress=result.stress, temperature=result.temperature)
     return frame.piola, frame.tau, frame.slot_force, result.grid_force, step.active

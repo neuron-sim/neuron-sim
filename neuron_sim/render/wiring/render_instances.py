@@ -21,11 +21,18 @@ def run(xpos, xmat, sim, device, *, bodyid, local_pos, local_mat, scale, instanc
                  instance_id=np.asarray(instance_id))
     if visible is not None:
         visible = np.asarray(visible, bool)
+    return place(sim._model, device, xpos, xmat, table, visible)
+
+
+def place(model, device, xpos, xmat, table, visible=None):
+    """``render_instances`` of the instance ``table`` (keywords ``bodyid``, ``local_pos``, ``local_mat``,
+    ``scale``, ``instance_id``) at the body poses ``xpos``, ``xmat`` on ``device``: the NumPy reference on
+    ``"reference"``; on a device the kernel built for ``model`` and the table, launched there."""
     if device == 'reference':
         return ops.reference('render_instances')(xpos, xmat, visible=visible, **table)
     from neuron_sim.runtime import executor
 
-    kernel = ops.build('render_instances', sim._model, **table)
+    kernel = ops.build('render_instances', model, **table)
     frame = SimpleNamespace(nenv=len(xpos), xpos=xpos, xmat=xmat)
     if visible is not None:
         frame.visible = visible

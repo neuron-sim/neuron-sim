@@ -22,7 +22,8 @@ from types import MappingProxyType
 
 import numpy as np
 
-from neuron_sim import ops
+from neuron_sim.render.wiring import render_instances as wiring_render_instances
+from neuron_sim.render.wiring import tiles
 from neuron_sim.render.wiring.statics import geom_count, geom_rows
 
 _ARRAYS = ('bodyid', 'local_pos', 'local_mat', 'scale', 'matid', 'constants', 'depth', 'edge', 'opacity',
@@ -108,19 +109,26 @@ def _check_values(chosen, nbinding):
                                f'largest value is {float(np.finfo(np.float32).max):g}')
 
 
-def run(chosen, xpos, xmat, position, valid, geomid, rgb, specular, shininess, normal):
-    """``(rgb, specular, shininess, normal)`` per pixel after compositing the decals."""
+def run(chosen, xpos, xmat, position, valid, geomid, rgb, specular, shininess, normal, model=None,
+        device='reference'):
+    """``(rgb, specular, shininess, normal)`` per pixel after compositing the decals.
+
+    On ``device``: the NumPy references on ``'reference'``; on a device the decal boxes are placed by the
+    render_instances kernel built for ``model`` (``render_instances.place``) and composited by the surface_decal
+    kernel on tiles of pixels (``tiles.run``)."""
     dtype = position.dtype
     xpos = np.asarray(xpos, dtype)
     count = chosen['bodyid'].size
-    placed = ops.reference('render_instances')(
-        xpos, np.asarray(xmat, dtype).reshape(*xpos.shape, 3), chosen['bodyid'], chosen['local_pos'].astype(dtype),
-        chosen['local_mat'].astype(dtype), chosen['scale'].astype(dtype), np.arange(count), chosen['visible'])
+    table = dict(bodyid=chosen['bodyid'], local_pos=chosen['local_pos'].astype(dtype),
+                 local_mat=chosen['local_mat'].astype(dtype), scale=chosen['scale'].astype(dtype),
+                 instance_id=np.arange(count))
+    placed = wiring_render_instances.place(model, device, xpos, np.asarray(xmat, dtype).reshape(*xpos.shape, 3),
+                                           table, chosen['visible'])
     material = np.stack((rgb, np.stack((specular, shininess, np.zeros_like(specular)), -1)), -2)
-    composited = ops.reference('surface_decal')(
-        position, normal, material, geomid, valid, placed.world, placed.visible, chosen['depth'].astype(dtype),
+    composited = tiles.run(
+        'surface_decal', device, valid, position, normal, material, geomid, valid, placed.world, placed.visible, chosen['depth'].astype(dtype),
         chosen['edge'].astype(dtype), chosen['opacity'].astype(dtype), chosen['object_mask'], chosen['order'],
         chosen['matid'], chosen['lod'].astype(dtype), chosen['atlas'], chosen['layout'], chosen['bindings'],
-        chosen['constants'].astype(dtype))
+        chosen['constants'].astype(dtype), env=(5, 6))
     surface = composited.material
     return surface[..., 0, :], surface[..., 1, 0], surface[..., 1, 1], composited.world_normal

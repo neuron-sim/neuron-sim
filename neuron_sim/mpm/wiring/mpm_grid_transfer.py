@@ -12,8 +12,11 @@ the particles. The grid moved is the step's grid after the grid solve and the bo
 particle-to-grid deposit (``grid_momentum``). The particles are the frame's (positions at the end
 of the step), or ``position`` when given ((nenv, nparticle, 3)). ``source_valid`` and
 ``target_valid`` (boolean, (nenv, [region,] node)) select nodes on each level; every node when
-omitted. The operator's NumPy reference runs on the host on every device.
+omitted. The operator runs on the Sim's device, once per environment: its NumPy reference on ``'cpu'``, its
+kernel on ``'simulator'`` and ``'trainium'``.
 """
+
+from functools import partial
 
 import numpy as np
 
@@ -38,7 +41,7 @@ def run(sim, grid_position, grid_mass, grid_momentum, grid_velocity, particle_po
         target_valid = np.ones((nenv, int(np.prod(target_shape))), bool)
     if position is None:
         position = particle_position
-    transfer = ops.reference('mpm_grid_transfer')
+    transfer = partial(ops.run, 'mpm_grid_transfer', device=sim._device)
     results = []
     for row in range(nenv):
         rows = slice(row, row + 1)

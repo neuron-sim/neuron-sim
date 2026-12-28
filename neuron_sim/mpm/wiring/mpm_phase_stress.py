@@ -16,9 +16,7 @@ scalars or (nenv, nparticle). Written: ``grid_force``, ``slot_force``, ``stress`
 Enthalpy is not changed: a heat term (``Options(terms=...)``) advances it.
 """
 
-import numpy as np
-
-from neuron_sim import ops
+from neuron_sim.mpm.wiring import _ports
 
 __all__ = ['CONSTANTS', 'OPTIONAL', 'READS', 'run']
 
@@ -30,17 +28,20 @@ READS = ()
 def run(step, specific_heat, solidus, liquidus, latent_heat, liquid_bulk):
     """Return ``(piola, tau, slot_force, grid_force, material_valid)`` of the stress stage."""
     frame = step.frame
-    velocity = ops.reference('mpm_grid_update')(
-        frame.grid_mass, frame.grid_momentum, np.zeros_like(frame.grid_momentum), np.zeros_like(step.gravity),
-        step.dt)
-    gradient = ops.reference('mpm_deformation_update')(
-        velocity, frame.node_index, frame.weight_gradient, frame.deformation_gradient, step.dt, step.active,
-        frame.neighbor_valid)[0]
-    result = ops.reference('mpm_phase_stress')(
-        frame.particle_mass, specific_heat, solidus, liquidus, latent_heat, frame.enthalpy,
-        frame.deformation_gradient, gradient, frame.reference_gradient, frame.has_reference, frame.reference_volume,
-        frame.bulk_modulus, frame.shear_modulus, liquid_bulk, frame.viscosity, frame.node_index,
-        frame.weight_gradient, step.active, frame.neighbor_valid, step.nnode)
+    velocity = _ports.grid_update(step, frame.grid_mass, frame.grid_momentum)
+    gradient = _ports.stage(
+        step, 'mpm_deformation_update', (velocity, frame.node_index, frame.weight_gradient, frame.deformation_gradient,
+                                         step.dt, step.active, frame.neighbor_valid),
+        velocity_gradient=frame.deformation_gradient)[0]
+    result = _ports.stage(
+        step, 'mpm_phase_stress', (
+            frame.particle_mass, specific_heat, solidus, liquidus, latent_heat, frame.enthalpy,
+            frame.deformation_gradient, gradient, frame.reference_gradient, frame.has_reference,
+            frame.reference_volume, frame.bulk_modulus, frame.shear_modulus, liquid_bulk, frame.viscosity,
+            frame.node_index, frame.weight_gradient, step.active, frame.neighbor_valid), (step.nnode,),
+        stress=frame.stress, pressure=frame.pressure, reference_gradient=frame.reference_gradient,
+        has_reference=frame.has_reference, liquid_fraction=frame.liquid_fraction, slot_force=frame.slot_force,
+        grid_force=frame.grid_force, valid=frame.material_valid)
     step.set(stress=result.stress, pressure=result.pressure, reference_gradient=result.reference_gradient,
              has_reference=result.has_reference, liquid_fraction=result.liquid_fraction)
     return frame.piola, frame.tau, result.slot_force, result.grid_force, result.valid

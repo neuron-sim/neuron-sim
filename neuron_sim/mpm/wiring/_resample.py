@@ -11,8 +11,9 @@ columns and are rounded back. :func:`unpack` turns a resampled record into frame
 The operators take one grid origin and spacing per call. :func:`groups` reads them from
 ``grid_position`` (node ``(0, 0, 0)`` and its three axis neighbours, as the fiber advance does) and
 groups the environments that share them; :func:`batched` calls an operator once per group and
-places the results back in environment order. Everything runs the NumPy references on the host, on
-every device (on ``'trainium'`` the frame is read from and written into the resident batch). The fiber
+places the results back in environment order. The frame is read and written on the host (on ``'trainium'``
+from and into the resident batch); the tools run their operators on the Sim's device (``Frame.device``): the
+NumPy references on ``'cpu'``, the kernels on ``'simulator'`` and ``'trainium'``. The fiber
 frame (group slots) is not resampled. A model whose wide step keeps its bucket order (``mpm_rebucket``,
 on the simulator and trainium) owns ``particle_id``, so :func:`write` refuses the tools that give new
 identities there (NotImplementedError); ``mpm_history_remap`` writes no identity and runs.
@@ -33,13 +34,15 @@ HISTORY = ('volume_ratio', 'plastic_ratio', 'lame_lambda', 'shear_modulus', 'bul
 
 
 class Frame(NamedTuple):
-    """The attached MPM frame: ``fields`` by name, its ``layout`` and the per-particle added fields."""
+    """The attached MPM frame: ``fields`` by name, its ``layout``, the per-particle added fields and the Sim's
+    ``device`` code (``'reference'``, ``'sim'`` or ``'trn'``), on which the tool runs its operators."""
 
     solver: object
     fields: dict
     layout: object
     added: tuple
     tool: str = 'mpm resample'
+    device: str = 'reference'
 
 
 def _particle_axes(name):
@@ -62,7 +65,7 @@ def frame(sim, tool):
     fields = solver.read()
     extra = [name for name in solver.fields if name not in BASE]
     added = tuple(name for name in extra if _particle_axes(name)[:1] == ('particle',))
-    return Frame(solver, fields, layout, added, tool)
+    return Frame(solver, fields, layout, added, tool, sim._device)
 
 
 def columns(current, exclude=()):

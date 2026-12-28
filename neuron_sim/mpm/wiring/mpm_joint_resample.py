@@ -13,8 +13,13 @@ of the new particles. With ``temperature`` attached, ``mpm_thermal_remesh`` carr
 merged sources to their survivor and from each parent to its children (it is then not merge history, so
 merged particles may differ in temperature); the material curves are then required keywords.
 
+The operators run on the Sim's device: their NumPy references on ``'cpu'``, their kernels on ``'simulator'`` and
+``'trainium'``.
+
 Returns ``{'resample': <mpm_joint_resample Result>, 'thermal': <mpm_thermal_remesh Result or None>}``.
 """
+
+from functools import partial
 
 import numpy as np
 
@@ -35,6 +40,18 @@ def species(current):
     return fraction, _resample.columns(current)
 
 
+def _joint(device, particles, *requests, grid_shape, origin=(0, 0, 0), spacing=1):
+    """``mpm_joint_resample`` on ``device`` through its flat entry (``run``, the kernel's on a device), returned as
+    the reference's ``Result`` (particle fields in the dtypes of ``particles``, the grid ``(env, *grid_shape)``)."""
+    flat = ops.run('mpm_joint_resample', *particles, *requests, grid_shape=grid_shape, origin=origin, spacing=spacing,
+                   device=device)
+    record = type(particles)(*(np.asarray(value).astype(field.dtype, copy=False)
+                               for value, field in zip(flat[:9], particles, strict=True)))
+    nenv, shape = len(particles.particle_mass), tuple(int(size) for size in grid_shape)
+    Result = ops.reference('mpm_joint_resample', 'Result')
+    return Result(record, *flat[9:-2], np.reshape(flat[-2], (nenv, *shape)), np.reshape(flat[-1], (nenv, *shape, 3)))
+
+
 def run(sim, merge_slot, parent_slot, count, fraction, offset, knot_temperature=None, specific_heat=None,
         reference_temperature=None, reference_enthalpy=None):
     current = _resample.frame(sim, 'mpm_joint_resample')
@@ -52,8 +69,7 @@ def run(sim, merge_slot, parent_slot, count, fraction, offset, knot_temperature=
     next_id = (np.maximum(particle_id.max(axis=1, initial=-1), -1) + 1).astype(particle_id.dtype)
     merge_slot, parent_slot, count = (np.asarray(value, np.int64) for value in (merge_slot, parent_slot, count))
     fraction, offset = np.asarray(fraction, dtype), np.asarray(offset, dtype)
-    call = ops.reference('mpm_joint_resample', 'mpm_joint_resample')
-    result = _resample.batched(current, call, (particles, particle_id, particle_fraction, next_id, merge_slot,
+    result = _resample.batched(current, partial(_joint, current.device), (particles, particle_id, particle_fraction, next_id, merge_slot,
                                                parent_slot, count, fraction, offset),
                                grid_shape=current.layout.dimensions.grid_shape)
     fields = _resample.unpack(current, result.particles, names)
@@ -82,6 +98,6 @@ def run(sim, merge_slot, parent_slot, count, fraction, offset, knot_temperature=
         weight = np.concatenate((merged.astype(dtype).reshape(nenv, -1), share.reshape(nenv, -1)), 1)
         fields['temperature'], thermal = mpm_thermal_remesh.carry(
             current.fields, fields, particles.material, result.particles.material,
-            *mpm_thermal_remesh.edges(source, target, weight), curves)
+            *mpm_thermal_remesh.edges(source, target, weight), curves, current.device)
     _resample.write(current, **fields)
     return {'resample': result, 'thermal': thermal}

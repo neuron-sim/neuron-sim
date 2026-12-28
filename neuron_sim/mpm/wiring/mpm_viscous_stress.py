@@ -10,9 +10,7 @@ added to ``impulse`` and ``reaction``. The viscous force is added to ``grid_forc
 stress to ``stress``.
 """
 
-import numpy as np
-
-from neuron_sim import ops
+from neuron_sim.mpm.wiring import _ports
 
 __all__ = ['CONSTANTS', 'OPTIONAL', 'READS', 'run']
 
@@ -23,17 +21,20 @@ READS = ()
 
 def run(step, bulk_viscosity=0):
     frame = step.frame
-    result = ops.reference('mpm_viscous_stress')(
-        step.velocity, frame.node_index, frame.weight_gradient, frame.reference_volume * frame.volume_ratio,
-        frame.viscosity, bulk_viscosity, step.active, frame.neighbor_valid)
+    result = _ports.stage(
+        step, 'mpm_viscous_stress', (
+            step.velocity, frame.node_index, frame.weight_gradient, frame.reference_volume * frame.volume_ratio,
+            frame.viscosity, bulk_viscosity, step.active, frame.neighbor_valid),
+        grid_force=frame.grid_force, stress=frame.stress)
     step.force = step.force + result.grid_force
     step.add(stress=result.stress)
-    velocity = ops.reference('mpm_grid_update')(
-        frame.grid_mass, frame.grid_mass[..., None] * step.velocity, result.grid_force,
-        np.zeros_like(step.gravity), step.dt)
+    velocity = _ports.grid_update(step, frame.grid_mass, frame.grid_mass[..., None] * step.velocity, result.grid_force)
     if step.layout.nplane:
-        _, velocity, impulse, reaction = ops.reference('mpm_grid_boundary')(
-            frame.grid_position, frame.grid_mass, frame.grid_mass[..., None] * velocity,
-            frame.point, frame.normal, frame.wall_velocity, frame.distance, frame.friction, frame.enabled)
+        _, velocity, impulse, reaction = _ports.stage(
+            step, 'mpm_grid_boundary', (
+                frame.grid_position, frame.grid_mass, frame.grid_mass[..., None] * velocity, frame.point,
+                frame.normal, frame.wall_velocity, frame.distance, frame.friction, frame.enabled),
+            sizes=dict(nnode=step.nnode, nplane=step.layout.nplane), velocity=velocity, impulse=frame.impulse,
+            reaction=frame.reaction)
         step.add(impulse=impulse, reaction=reaction)
     step.velocity = velocity

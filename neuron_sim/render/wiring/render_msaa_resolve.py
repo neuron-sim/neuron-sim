@@ -7,7 +7,8 @@ into the published ``raster_rgb``: a covered sample gives its lit colour, an unc
 publishes a miss. ``raster_depth``, ``raster_geomid`` and ``raster_normal`` stay the pixel-centre images of the
 step's raster pass; with texture, the texture step modulates the resolved colour at the pixel centre. The
 shadow step keeps its pixel-centre frame. On the host only: on reference, and on sim, where render_light_step runs
-its reference on the host (``RenderChain.host``).
+its reference on the host (``RenderChain.host``); on sim the inserts and variants of the sample frames and the
+resolve itself launch their kernels (render_msaa_resolve on tiles of pixels).
 
 ``samples`` is an int: 1 one sample at the pixel centre (the step as it is), n > 1 an n-by-n grid of sample
 positions per pixel; or (S,2) sample positions (x, y) inside the pixel, right and down from its top-left
@@ -21,7 +22,7 @@ import numpy as np
 
 from neuron_sim import ops
 from neuron_sim.render.core.raster.static import pixels
-from neuron_sim.render.wiring import statics
+from neuron_sim.render.wiring import statics, tiles
 
 
 def table(value):
@@ -79,6 +80,6 @@ def run(m, d, positions):
         geomid[..., slot] = frame.raster_geomid
     # a geom without a material carries the id nmat: the resolve counts only nonnegative material ids
     material = np.append(np.where(m.geom_matid >= 0, m.geom_matid, m.nmat), -1).astype(np.int32)
-    resolved = ops.reference('render_msaa_resolve')(
-        rgb, geomid >= 0, depth, geomid, material[geomid], np.zeros(3, dtype=d.dtype))
+    resolved = tiles.run('render_msaa_resolve', statics.device(m), d.raster_depth, rgb, geomid >= 0, depth, geomid,
+                         material[geomid], np.zeros(3, dtype=d.dtype))
     return resolved.linear_rgb

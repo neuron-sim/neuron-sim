@@ -14,6 +14,9 @@ targets the operator marks valid; the others keep theirs. The stress and force o
 the frame's ``piola``, ``tau``, ``slot_force`` and ``grid_force``, the scratch of the last step,
 until the next step clears them.
 
+The operator runs on the Sim's device: its NumPy reference on ``'cpu'``, its kernel on ``'simulator'`` and
+``'trainium'``.
+
 Returns the ``mpm_history_remap`` Result.
 """
 
@@ -47,11 +50,11 @@ def run(sim, target_weight, plastic_strain=None, equivalent_plastic_strain=None)
     valid = fields['particle_valid']
     material = fields['material_id'] if 'material_id' in current.added else np.zeros(valid.shape, np.int32)
     material = np.where(valid, material, -1).astype(np.int32)
-    result = ops.reference('mpm_history_remap')(
-        gradient, history['plastic_strain'], history['equivalent_plastic_strain'], material,
+    result = ops.run(
+        'mpm_history_remap', gradient, history['plastic_strain'], history['equivalent_plastic_strain'], material,
         np.asarray(target_weight, dtype), material, fields['reference_volume'], fields['lame_lambda'],
         fields['shear_modulus'], fields['node_index'], fields['weight_gradient'], fields['neighbor_valid'],
-        current.layout.dimensions.nnode)
+        current.layout.dimensions.nnode, device=current.device)
     remapped = result.valid
     changed = {'deformation_gradient': np.where(remapped[..., None, None], result.deformation_gradient, gradient),
                'piola': result.piola, 'tau': result.kirchhoff, 'slot_force': result.slot_force,

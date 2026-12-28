@@ -4,8 +4,9 @@ The tools ``mpm_cell_resample``, ``mpm_joint_resample`` and ``mpm_particle_refin
 :func:`carry` after the resampled frame is assembled, when ``temperature`` is among the attached MPM
 fields. The lineage arrives as slot edges ``(env, edge)``: source slot of the frame before, target slot
 of the frame after and the share of the source's mass that the edge moves (``-1`` slots and zero
-shares are padding). :func:`carry` turns slots into the particle ids of each snapshot and calls the
-NumPy reference of ``mpm_thermal_remesh``; the target particles get its recovered temperature, every
+shares are padding). :func:`carry` turns slots into the particle ids of each snapshot and runs
+``mpm_thermal_remesh`` on the Sim's device (its NumPy reference on ``'cpu'``, its kernel on ``'simulator'`` and
+``'trainium'``); the target particles get its recovered temperature, every
 other slot keeps the temperature of the resampled frame.
 
 The material curves are keyword arguments of those tools, as ``mpm_thermal_remesh`` takes them:
@@ -47,12 +48,14 @@ def edges(source, target, share):
     return np.where(live, source, -1), np.where(live, target, -1), np.where(live, share, 0)
 
 
-def carry(before, after, material_before, material_after, source_slot, target_slot, share, curves):
+def carry(before, after, material_before, material_after, source_slot, target_slot, share, curves,
+          device='reference'):
     """Return ``(temperature, result)``: the temperature of ``after`` and the ``mpm_thermal_remesh`` result.
 
     ``before`` and ``after`` are frame fields by name (``particle_id``, ``particle_mass``,
     ``particle_valid``; ``before`` with ``temperature``, ``after`` with the temperature the resample
-    carried). ``source_slot``, ``target_slot`` and ``share`` are ``(env, edge)`` slot edges.
+    carried). ``source_slot``, ``target_slot`` and ``share`` are ``(env, edge)`` slot edges. ``device`` is the
+    Sim's device code, on which the operator runs.
     """
     mass = before['particle_mass']
     env = np.arange(len(mass))[:, None]
@@ -67,9 +70,9 @@ def carry(before, after, material_before, material_after, source_slot, target_sl
     from_id = np.where(live, source_id[env, np.maximum(source_slot, 0)], -1)
     to_id = np.where(live, target_id[env, np.maximum(target_slot, 0)], -1)
     fraction = np.where(live, share, 0).astype(mass.dtype)
-    result = ops.reference('mpm_thermal_remesh')(
-        source_id, material_before.astype(np.int32), source_mass, before['temperature'].astype(mass.dtype),
-        target_id, material_after.astype(np.int32), target_mass, from_id, to_id, fraction, *curves)
+    result = ops.run(
+        'mpm_thermal_remesh', source_id, material_before.astype(np.int32), source_mass, before['temperature'].astype(mass.dtype),
+        target_id, material_after.astype(np.int32), target_mass, from_id, to_id, fraction, *curves, device=device)
     temperature = after['temperature'].copy()
     temperature[targets] = result.target_temperature[targets]
     return temperature, result

@@ -18,6 +18,7 @@ solve made it: it takes no drag, and the other environments step on.
 import numpy as np
 
 from neuron_sim import ops
+from neuron_sim.mpm.wiring import _ports
 from neuron_sim.mpm.wiring.advance import environment_table
 
 __all__ = ['CONSTANTS', 'OPTIONAL', 'READS', 'run']
@@ -42,10 +43,20 @@ def run(step, center, half_extent, rotation, region_velocity, drag, enabled):
     tables = [environment_table(value, nenv, dtype, ndim) for value, ndim in (
         (center, 3), (half_extent, 3), (rotation, 4), (region_velocity, 3), (drag, 3))]
     tables.append(environment_table(enabled, nenv, np.bool_, 2))
-    porous = ops.reference('mpm_porous_region')
     momentum = frame.grid_mass[..., None] * step.velocity
     velocity = step.velocity.copy()
     finite = _finite_rows(frame, momentum, step.active)
+    if step.device != 'reference':
+        sizes = dict(nnode=step.nnode, nregion=tables[0].shape[1], nparticle=frame.node_index.shape[1],
+                     nneighbor=frame.node_index.shape[2])
+        result = _ports.call(
+            'mpm_porous_region', step.device, nenv, sizes, frame.grid_position, frame.grid_mass, momentum, *tables,
+            step.time, step.dt, frame.node_index, frame.weight, step.active, frame.neighbor_valid,
+            grid_velocity=velocity)
+        velocity[finite] = result.grid_velocity[finite]
+        step.velocity = velocity
+        return
+    porous = ops.reference('mpm_porous_region')
     for row, time in enumerate(step.time):
         if not finite[row]:
             continue

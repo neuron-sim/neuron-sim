@@ -1,8 +1,11 @@
 """Inserts and variants of the lighting step, switched on with ``Options`` fields (model statics).
 
 With any of them selected, render_light_step lights the published surface through :func:`run` on the host
-(reference, and sim through ``RenderChain.host``) instead of its tile loop; without them the step is unchanged. In
-this order:
+(reference, and sim through ``RenderChain.host``) instead of its tile loop; without them the step is unchanged. On
+sim the inserts launch their kernels (on tiles of pixels, ``tiles.run``; decal placement through the render_instances
+kernel), on reference they run their NumPy references; spotlight_shading and the shadow maps it reads stay NumPy
+references on every device (their kernels hold whole maps, which overflow on-chip memory at the default
+``shadow_size``). In this order:
 
 layers          material_layer_blend: per-geom layers blended per pixel replace the colour and shininess.
 decals          surface_decal: body-attached box decals (placed by render_instances) composited onto the
@@ -59,22 +62,24 @@ def selected(model):
 def run(m, d):
     """Lit linear RGB (E,C,H,W,3) of the published surface with the selected inserts and variants."""
     m = m.cast(d.dtype)
+    device = statics.device(m)
     geomid = d.raster_geomid
     hit = frame.surface(m, d.raster_depth, geomid, d.cam_xpos, d.cam_xmat)
     rgb, specular, shininess, normal = hit.base_rgb, hit.specular, hit.shininess, d.raster_normal
     layers = statics.selected(m, 'layers')
     if layers is not None:
         rgb, shininess = wiring_material_layer_blend.run(layers, geomid, hit.valid, normal, rgb, shininess,
-                                                         getattr(d, 'raster_uv', None))
+                                                         getattr(d, 'raster_uv', None), device)
     decals = statics.selected(m, 'decals')
     if decals is not None:
         rgb, specular, shininess, normal = wiring_surface_decal.run(decals, d.xpos, d.xmat, hit.position, hit.valid,
-                                                                    geomid, rgb, specular, shininess, normal)
+                                                                    geomid, rgb, specular, shininess, normal, m,
+                                                                    device)
     visibility = np.ones((*hit.valid.shape, m.nlight), d.dtype)
     profiles = statics.selected(m, 'light_profiles')
     if profiles is not None:
         visibility = wiring_light_profile.run(profiles, d.light_xpos, d.light_xdir, hit.position, normal, hit.valid,
-                                              visibility)
+                                              visibility, device)
     spot = np.zeros_like(hit.position)
     if statics.selected(m, 'spotlight') == 'shadow_map':
         surface = SimpleNamespace(rgb=rgb, specular=specular, shininess=shininess, normal=normal)
@@ -89,5 +94,5 @@ def run(m, d):
             sampled=np.broadcast_to(False, hit.valid.shape), visibility=visibility, **lights)
     else:
         lit = wiring_two_sided_material.run(two_sided, geomid, hit.position, hit.view, hit.valid, rgb, specular,
-                                            shininess, normal, visibility, lights)
+                                            shininess, normal, visibility, lights, device)
     return lit + spot

@@ -63,6 +63,31 @@ release is made.
   (`tests/actuation/wiring/test_on_simulator_*.py`, table in `docs/design/wiring-audit-actuation.md`); chip rerun files
   written, not yet run on a chip. The transmission of a replaced force is still NumPy.
 
+- MPM host composition (`ns.mpm.Options` with a transfer, stress model, grid solve, gradient or force, velocity or
+  particle term) on `"simulator"`: 20 stages whose operators have no array-level entry (the stress models
+  `mpm_phase_stress`, `mpm_yield_fluid`, `mpm_fluid_stress`, `mpm_deviatoric_plasticity`, `mpm_frictional_yield`
+  with its `mpm_stress_scatter`; the terms `mpm_volume_plastic`, `mpm_spatial_load`, `mpm_surface_traction`,
+  `mpm_interface_dissipation`, `mpm_viscous_stress`, `mpm_porous_region`; the grid solves `mpm_multimaterial` and
+  `mpm_phase_exchange`; `mpm_gradient_fit`; the transfers `mpm_flip_transfer`, `mpm_adaptive_transfer`,
+  `mpm_moving_grid`, `mpm_moving_domain` and the advection of `mpm_grid_recenter` and `mpm_active_grid`) and the
+  default sub-stages the selection keeps (stress, grid update, boundary, gather, advection, F update) ran their
+  NumPy references. They now build their kernels for the step's sizes and launch them on the Sim's device. The
+  state after a step matches cpu within 64 float32 ulps of each field's largest magnitude (it was the cpu state bit
+  for bit). The trilinear deposit and the per-phase deposits stay host code (`mpm_particle_grid` has no kernel).
+  Simulator only; the chip files rerun the cases, not yet run on a chip.
+- MPM after terms `mpm_phase_enthalpy`, `mpm_moving_heat`, `mpm_volume_projection`, `mpm_inlet_spawn`,
+  `mpm_thermal_inlet`, `mpm_open_port` and `mpm_recirculation`, the queries `mpm_grid_transfer`,
+  `mpm_angular_ledger` and `mpm_boundary_reactions`, and the tools `mpm_affine_resample`, `mpm_cell_resample`,
+  `mpm_material_coarsen`, `mpm_joint_resample`, `mpm_particle_refine`, `mpm_frame_remesh`, `mpm_fiber_remesh`,
+  `mpm_history_remap` and `mpm_thermal_remesh` ran their NumPy references on every device. They now launch the
+  operator's kernel on the Sim's device (`"simulator"`, `"trainium"`); results match cpu within the kernel tests'
+  bounds. Checked on the simulator; not yet run on a chip.
+- Render on `"simulator"`: the lighting inserts (`layers`, `decals`, `light_profiles`, `two_sided`), the texture
+  lookups other than `"mip"`, `clip`, `samples`, the cascade fits `"stable"` and `"union"` and the
+  `environment_light` term (through `environment_lighting`) ran their NumPy references inside the passes composed on
+  the host. They now launch their kernels on the simulator, per-pixel kernels on tiles of pixels (untiled, a
+  frame overflowed on-chip memory). The shadow maps, `spotlight="shadow_map"` and `projector_light` stay host
+  references (their kernels hold a whole map per partition; `docs/known-limits.md`). Simulator only.
 - On `"simulator"` and `"trainium"`, `camera.render()` (the batch camera) raised `ValueError` for a side above
   256 pixels, the default `(320, 240)` included. The limit had no cause in the kernel, which draws 8 x 16 pixel
   tiles in a device loop; it is gone, and images of any size match the cpu device within the raster tolerances.

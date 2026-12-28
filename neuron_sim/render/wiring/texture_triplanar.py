@@ -15,9 +15,8 @@ from types import MappingProxyType
 
 import numpy as np
 
-from neuron_sim import ops
 from neuron_sim.render.texture.render_texture_step.static import texture_resources
-from neuron_sim.render.wiring import frame
+from neuron_sim.render.wiring import frame, statics, tiles
 from neuron_sim.render.wiring.material_atlas import check_keys, per_geom, pixel_ids
 
 _KEYS = ('layout', 'textures', 'texid', 'normal_texid', 'scale', 'sharpness', 'lod')
@@ -56,8 +55,8 @@ def run(chosen, m, d, hit):
     def pixels(key):
         return frame.per_geom(chosen[key], geomid, m.ngeom, dtype)
 
-    sample = ops.reference('texture_triplanar')(
-        chosen['layout'], chosen['textures'], pixel_ids(chosen['texid'], geomid, valid),
+    sample = tiles.run(
+        'texture_triplanar', statics.device(m), valid, chosen['layout'], chosen['textures'], pixel_ids(chosen['texid'], geomid, valid),
         pixel_ids(chosen['normal_texid'], geomid, valid), surface.position, d.raster_normal, pixels('scale'),
         pixels('sharpness'), pixels('lod'), valid)
     return sample.rgb, sample.sampled

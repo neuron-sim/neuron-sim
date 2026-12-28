@@ -176,3 +176,4 @@ nav:
       - Wiring audit C (the last public operators the Sim did not reach): design/wiring-audit-c.md
       - "Wiring audit: actuation (no run-time reference on a device path)": design/wiring-audit-actuation.md
       - Wiring audit sph, cloth, fem, coupling (no run-time reference on a device path): design/wiring-audit-sph-cloth-fem-coupling.md
+      - "Wiring audit: render and MPM on device paths": design/wiring-audit-render-mpm.md

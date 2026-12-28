@@ -11,6 +11,9 @@ field ``material_id`` when the frame carries it, else the keyword, else 0. ``par
 is carried along the split and merge lineage, (nenv, nparticle[, species]); zero when omitted.
 ``origin`` and ``spacing`` locate the merge cells; when omitted they are the frame's grid geometry,
 which must then be the same in every environment.
+
+The operator runs on the Sim's device: its NumPy reference on ``'cpu'``; on ``'simulator'`` and ``'trainium'``
+its kernel, built for the model, the operation and its request sizes.
 """
 
 import numpy as np
@@ -30,6 +33,33 @@ def _geometry(plan, grid_position):
     if not (np.all(origin == origin[0]) and np.all(spacing == spacing[0])):
         raise ValueError('mpm_fiber_remesh: the environments have different grids; pass origin and spacing')
     return origin[0], spacing[0]
+
+
+def _remesh(sim, plan, data, material, particle_fraction, *, split, merge, origin, spacing):
+    """``mpm_fiber_remesh`` on the Sim's device: the NumPy reference on ``'reference'``; on a device the kernel,
+    built for the model, the operation and its request sizes, run on the frame and returned as the reference's
+    ``Result`` (the frame fields the kernel does not write are those of ``data``)."""
+    device = sim._device
+    if device == 'reference':
+        return ops.reference('mpm_fiber_remesh')(plan, data, material, particle_fraction, split=split, merge=merge,
+                                                  origin=origin, spacing=spacing)
+    from neuron_sim.runtime import executor
+
+    if (split is None) == (merge is None):
+        raise ValueError('expected exactly one remeshing operation')
+    mode = 'split' if split is not None else 'merge'
+    request = tuple(np.asarray(value) for value in (split if split is not None else merge))
+    width = request[2].shape[2] if split is not None else 2
+    kernel = ops.build('mpm_fiber_remesh', sim._model, mode=mode, requests=request[0].shape[1], width=width,
+                       fraction_shape=particle_fraction.shape[2:], origin=origin, spacing=spacing)
+    with executor.using(device) as scope:
+        output = kernel.simulate(kernel.prepare(data, material, particle_fraction, **{mode: request}))
+    if device == 'trn' and not scope.launches:
+        raise ops.DeviceUnavailable('mpm_fiber_remesh: device="trainium" was asked for but no kernel launch reached '
+                                    'the device')
+    frame = data.replace(**{name: getattr(output, name) for name in kernel.writes if hasattr(data, name)})
+    Result = ops.reference('mpm_fiber_remesh', 'Result')
+    return Result(frame, *(getattr(output, name) for name in Result._fields[1:]))
 
 
 def run(sim, split=None, merge=None, material=None, particle_fraction=None, origin=None, spacing=None):
@@ -53,9 +83,8 @@ def run(sim, split=None, merge=None, material=None, particle_fraction=None, orig
         default_origin, default_spacing = _geometry(plan, data.grid_position)
         origin = default_origin if origin is None else origin
         spacing = default_spacing if spacing is None else spacing
-    result = ops.reference('mpm_fiber_remesh')(
-        plan, data, np.asarray(material), np.asarray(particle_fraction), split=split, merge=merge,
-        origin=(0, 0, 0) if origin is None else origin, spacing=1 if spacing is None else spacing)
+    result = _remesh(sim, plan, data, np.asarray(material), np.asarray(particle_fraction), split=split, merge=merge,
+                     origin=(0, 0, 0) if origin is None else origin, spacing=1 if spacing is None else spacing)
     frame = {name: np.array(getattr(result.data, name)) for name in plan.fields}
     for name in batch.SCRATCH:
         frame[name] = np.zeros_like(frame[name])

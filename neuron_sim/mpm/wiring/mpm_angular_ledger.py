@@ -13,12 +13,15 @@ equal to ``total``; the per-particle terms do not depend on the material.
 The query is refused after a transfer whose nodes are not at ``grid_position`` or whose stencil wraps
 (``mpm_grid_recenter``, ``mpm_moving_grid``, ``mpm_moving_domain``, ``mpm_periodic_transfer``,
 ``mpm_mixed_boundary`` with a periodic axis): there the node positions and momenta the step used are
-not those of the frame's grid. The operator's NumPy reference runs on the host on every device.
+not those of the frame's grid. The operator runs on the Sim's device: its NumPy reference on ``'cpu'``; on
+``'simulator'`` and ``'trainium'`` its kernel, built for the frame's capacities and one material, launched port by
+port.
 """
 
 import numpy as np
 
 from neuron_sim import ops
+from neuron_sim.mpm.wiring import _ports
 
 __all__ = ['run']
 
@@ -67,8 +70,37 @@ def run(sim, position, velocity, affine, mass, valid, node_index, weight, neighb
     dtype = grid_mass.dtype
     if external_impulse is None:
         external_impulse = np.zeros((len(grid_mass), 3), dtype)
-    return ops.reference('mpm_angular_ledger')(
-        begin['particle_position'], mass, begin['particle_velocity'], begin['affine'], valid,
-        np.zeros(valid.shape, np.int32), node_index,
-        weight, neighbor_valid, grid_position, grid_momentum, grid_mass[..., None] * grid_velocity, reference,
-        external_impulse, reference_after=reference_after)
+    inputs = (begin['particle_position'], mass, begin['particle_velocity'], begin['affine'], valid,
+              np.zeros(valid.shape, np.int32), node_index, weight, neighbor_valid, grid_position, grid_momentum,
+              grid_mass[..., None] * grid_velocity, reference, external_impulse)
+    if sim._device == 'reference':
+        return ops.reference('mpm_angular_ledger')(*inputs, reference_after=reference_after)
+    return _ledger(sim._device, *inputs, reference if reference_after is None else reference_after)
+
+
+def _ledger(device, position, mass, velocity, affine, valid, material, node_index, weight, neighbor_valid,
+            node_position, grid_before, grid_after, reference, external_impulse, reference_after):
+    """The operator's kernel on ``device`` (one material, the frame's capacities), its outputs returned as the
+    reference's ``Ledger``."""
+    nenv, nparticle, nneighbor = node_index.shape
+    nnode = grid_before.shape[1]
+    sizes = dict(nparticle=nparticle, nneighbor=nneighbor, nnode=nnode, nmaterial=1)
+    names = ('position', 'mass', 'velocity', 'affine', 'valid', 'material', 'node_index', 'weight', 'neighbor_valid',
+             'node_position', 'grid_before', 'grid_after', 'reference', 'external_impulse', 'reference_after')
+    values = (position, mass, velocity, affine, valid, material, node_index, weight, neighbor_valid, node_position,
+              grid_before, grid_after, reference, external_impulse, reference_after)
+    outputs = _ports.launch('mpm_angular_ledger', device, nenv, sizes, dict(zip(names, values, strict=True)))
+    Ledger = ops.reference('mpm_angular_ledger', 'Ledger')
+    records = (ops.reference('mpm_angular_ledger', 'ParticleTerms'), ops.reference('mpm_angular_ledger', 'Balance'),
+               ops.reference('mpm_angular_ledger', 'Balance'))
+    leading = ((nenv, nparticle), (nenv, 1), (nenv,))
+    sections = []
+    for name, record, axes in zip(Ledger._fields, records, leading, strict=True):
+        tile, start, fields = outputs[name], 0, []
+        for field in record._fields:
+            tail = (3, 3) if field == 'affine_moment' else (3,)
+            width = int(np.prod(tail))
+            fields.append(tile[..., start:start + width].reshape(*axes, *tail).astype(mass.dtype, copy=False))
+            start += width
+        sections.append(record(*fields))
+    return Ledger(*sections)

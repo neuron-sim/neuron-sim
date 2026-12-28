@@ -24,9 +24,9 @@ def test_mpm_porous_region_term():
     assert_array_equal(result['grid_velocity'], velocity)
 
 
-def test_a_diverged_environment_takes_no_drag():
+def test_a_diverged_environment_takes_no_drag(device='reference'):
     """An environment with a NaN grid velocity at an occupied node keeps its velocity; the other gets the same
-    drag as without it."""
+    drag as without it. ``tests.mpm.wiring.test_step_ports_on_device`` runs it with the kernel on the simulator."""
     from types import SimpleNamespace
 
     from neuron_sim.mpm.wiring import mpm_porous_region as glue
@@ -37,7 +37,7 @@ def test_a_diverged_environment_takes_no_drag():
 
     def dragged(velocity):
         step = SimpleNamespace(frame=frame, velocity=velocity.copy(), time=np.zeros(2, np.float32), dt=DT,
-                               active=_active(result))
+                               active=_active(result), device=device, nnode=result['grid_mass'].shape[1])
         glue.run(step, **REGION)
         return step.velocity
 

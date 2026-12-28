@@ -277,6 +277,12 @@ is a way. The topic and guide pages give more detail.
   `sim.reset` is returned until the next step unless `refresh=True` is given.
 - The tool `render_world_pose` has no NumPy reference: it runs on the simulator and trainium, and a `"cpu"`
   Sim raises `ns.ops.DeviceUnavailable`. On `"cpu"`, `sim.tool("render_pose")` gives every world pose.
+- On the simulator the shadow maps (`shadow_map` other than `"ray"`), `spotlight="shadow_map"` and the
+  `projector_light` term run NumPy references on the host: their kernels keep a whole map in each partition
+  (about 262,000 bytes at `shadow_size=256`, above the 212,984 of one partition). The other lighting and
+  texture selections launch their kernels; their tables (texture atlases, light profiles, decal atlases, the
+  `environment_light` mip chain) are kept in every partition, and a table larger than one partition raises
+  `CapacityError` at the first step.
 
 Path tracer:
 

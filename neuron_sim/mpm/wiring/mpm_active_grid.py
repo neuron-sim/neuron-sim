@@ -23,7 +23,7 @@ from functools import partial
 import numpy as np
 
 from neuron_sim import ops
-from neuron_sim.mpm.wiring import _transfers
+from neuron_sim.mpm.wiring import _ports, _transfers
 
 __all__ = ['CONSTANTS', 'NEIGHBORS', 'OPTIONAL', 'READS', 'WHOLE', 'run']
 
@@ -74,7 +74,6 @@ def run(step, capacity):
     moving = (result.node_index >= 0).any(axis=-1)
     stencil['grid_mass'], stencil['grid_momentum'], stencil['grid_velocity'] = _dense(result, step.nnode, shape)
     stencil['particle_velocity_new'] = result.particle_velocity_new
-    stencil['particle_position'] = ops.reference('mpm_particle_advection')(
-        frame.particle_position, result.particle_velocity_new, step.dt, moving)
+    stencil['particle_position'] = _ports.advect(step, frame.particle_position, result.particle_velocity_new, moving)
     return _transfers.commit(step, stencil, moving, active_key=result.node_key, active_count=result.count,
                              active_revoked=result.revoked)

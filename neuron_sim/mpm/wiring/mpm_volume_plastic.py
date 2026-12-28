@@ -10,7 +10,7 @@ step, the J the stress stage uses), ``plastic_ratio`` (Jp), ``reference_volume``
 or one value per particle, (nenv, nparticle).
 """
 
-from neuron_sim import ops
+from neuron_sim.mpm.wiring import _ports
 
 __all__ = ['CONSTANTS', 'OPTIONAL', 'READS', 'run']
 
@@ -21,9 +21,11 @@ READS = ()
 
 def run(step, compression_limit, expansion_limit):
     frame = step.frame
-    result = ops.reference('mpm_volume_plastic')(
-        frame.volume_ratio, frame.plastic_ratio, frame.reference_volume, frame.bulk_modulus, compression_limit,
-        expansion_limit, frame.node_index, frame.weight_gradient, step.active, frame.neighbor_valid, step.nnode)
+    result = _ports.stage(
+        step, 'mpm_volume_plastic', (
+            frame.volume_ratio, frame.plastic_ratio, frame.reference_volume, frame.bulk_modulus, compression_limit,
+            expansion_limit, frame.node_index, frame.weight_gradient, step.active, frame.neighbor_valid), (step.nnode,),
+        grid_force=frame.grid_force, plastic=frame.plastic_ratio, slot_force=frame.slot_force, pressure=frame.pressure)
     step.force = step.force + result.grid_force
     step.set(plastic_ratio=result.plastic)
     step.add(slot_force=result.slot_force, pressure=result.pressure)

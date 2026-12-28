@@ -97,6 +97,13 @@ def prepare(chosen):
     return apply
 
 
+def device(model):
+    """The device code of the Sim the selections were attached on (``'reference'``, ``'sim'`` or ``'trn'``):
+    the inserts and variants that the host passes compute launch their kernels there. ``'reference'`` when
+    nothing was switched on."""
+    return selected(model, 'device') or 'reference'
+
+
 def selected(model, field):
     """The value stored for ``field``, or None when it was not switched on."""
     return chosen(model.stat, field)

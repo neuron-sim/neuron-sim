@@ -21,8 +21,7 @@ force) and the per-material grid fields are not kept.
 
 import numpy as np
 
-from neuron_sim import ops
-from neuron_sim.mpm.wiring import _phases
+from neuron_sim.mpm.wiring import _phases, _ports
 from neuron_sim.mpm.wiring.advance import Phases, environment_table
 
 __all__ = ['CONSTANTS', 'OPTIONAL', 'READS', 'run']
@@ -36,7 +35,10 @@ def run(step, normal, friction):
     frame = step.frame
     dtype, nenv = frame.particle_mass.dtype, len(frame.particle_mass)
     material = frame.material_id
-    mass, momentum, impulse, _, _ = ops.reference('mpm_multimaterial')(
-        frame.particle_mass, frame.particle_velocity, material, frame.node_index, frame.weight,
-        environment_table(normal, nenv, dtype, 3), np.asarray(friction, dtype), step.active, frame.neighbor_valid)
+    grid = (nenv, step.nnode, 2)
+    mass, momentum, impulse, _, _ = _ports.stage(
+        step, 'mpm_multimaterial', (
+            frame.particle_mass, frame.particle_velocity, material, frame.node_index, frame.weight,
+            environment_table(normal, nenv, dtype, 3), np.asarray(friction, dtype), step.active, frame.neighbor_valid),
+        grid_mass=(grid, dtype), momentum=((*grid, 3), dtype), impulse=((*grid, 3), dtype))
     step.phases = Phases(material, mass, _phases.solve(step, mass, momentum + impulse))

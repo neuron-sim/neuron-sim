@@ -16,8 +16,11 @@ becomes the position each particle starts the next step from (a frame written be
 write it too). Released particles get a new ``particle_id``; the frame is written for the whole
 batch. The operator has no scalar channels here (the per-particle fields travel in the record).
 Returns the operator's ``Result`` (exits, entries, outgoing and incoming mass and momentum). The
-NumPy reference runs on the host on every device.
+operator runs on the Sim's device: its NumPy reference on ``'cpu'``, its kernel on ``'simulator'`` and
+``'trainium'``.
 """
+
+from functools import partial
 
 import numpy as np
 
@@ -42,7 +45,7 @@ def run(sim, time, bounds, opened, template, face, count):
     nenv, dtype = layout.nenv, layout.dtype
     face = environment_table(face, nenv, np.int32, 2)
     templates = _sources.template(current, names, template, face.shape[1], 'mpm_open_port', REQUIRED)
-    port = ops.reference('mpm_open_port')
+    port = partial(ops.run, 'mpm_open_port', device=sim._device)
     scalar = np.zeros((*particles.particle_mass.shape, 0), dtype)
     state = ops.reference('mpm_open_port', 'State')(
         particles, scalar, fields['port_generation'].astype(np.int64), fields['port_last_step'].astype(np.int64))

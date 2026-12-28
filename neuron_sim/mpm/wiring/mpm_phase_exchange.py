@@ -18,8 +18,7 @@ impulses, corrected momenta and PIC velocity are not kept.
 
 import numpy as np
 
-from neuron_sim import ops
-from neuron_sim.mpm.wiring import _phases
+from neuron_sim.mpm.wiring import _phases, _ports
 from neuron_sim.mpm.wiring.advance import Phases
 
 __all__ = ['CONSTANTS', 'OPTIONAL', 'READS', 'run']
@@ -34,8 +33,11 @@ def run(step, nphase, friction):
     nphase, material = int(nphase), frame.material_id
     mass, momentum = _phases.deposit(step, material, nphase)
     free = _phases.solve(step, mass, momentum)
-    _, _, velocity, _ = ops.reference('mpm_phase_exchange')(
-        mass, mass[..., None] * free, _phases.mass_gradient(step, material, nphase),
-        np.asarray(friction, mass.dtype), material, frame.node_index, frame.weight, step.active,
-        frame.neighbor_valid)
+    sizes = dict(nnode=step.nnode, nphase=nphase, nparticle=frame.node_index.shape[1],
+                 nneighbor=frame.node_index.shape[2])
+    _, _, velocity, _ = _ports.stage(
+        step, 'mpm_phase_exchange', (
+            mass, mass[..., None] * free, _phases.mass_gradient(step, material, nphase),
+            np.asarray(friction, mass.dtype), material, frame.node_index, frame.weight, step.active,
+            frame.neighbor_valid), sizes=sizes, velocity=free)
     step.phases = Phases(material, mass, velocity)
