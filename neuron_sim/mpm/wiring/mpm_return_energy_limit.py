@@ -27,6 +27,7 @@ def run(step, budget, material=0):
     mass = frame.particle_mass
     material = getattr(frame, 'material_id', material)
     material = np.ascontiguousarray(np.broadcast_to(np.asarray(material, np.int32), mass.shape))
-    result = ops.reference('mpm_return_energy_limit')(
-        step.recovered, mass, material, step.active, environment_table(budget, len(mass), mass.dtype, 2))
+    result = ops.run(
+        'mpm_return_energy_limit', step.recovered, mass, material, step.active,
+        environment_table(budget, len(mass), mass.dtype, 2), device=step.device)
     step.recovered = result.velocity

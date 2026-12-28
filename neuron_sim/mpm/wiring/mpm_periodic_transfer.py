@@ -13,6 +13,8 @@ environment. The stencil, the grid fields, the fitted velocity, ``affine``, the 
 The image offsets are not kept.
 """
 
+from functools import partial
+
 import numpy as np
 
 from neuron_sim import ops
@@ -33,7 +35,7 @@ _FIELDS = ('node_index', 'neighbor_valid', 'weight', 'updated', 'grid_mass', 'gr
 def run(step, periodic):
     """Return the frame at the end of the step."""
     frame = step.frame
-    transfer = ops.reference('mpm_periodic_transfer')
+    transfer = partial(ops.run, 'mpm_periodic_transfer', device=step.device)
     periodic = np.asarray(periodic, dtype=bool)
     crossings = frame.crossings.astype(np.int64)
 

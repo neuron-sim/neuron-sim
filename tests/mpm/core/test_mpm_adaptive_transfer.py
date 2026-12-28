@@ -60,10 +60,10 @@ def _reference(data):
             weight = float(data['weight'][env, particle, slot])
             if data['neighbor_valid'][env, particle, slot] and weight > 0 and data['grid_mass'][env, node] > 0:
                 support.append((node, weight))
-        if not support:
+        total = sum(weight for node, weight in support)
+        if total <= np.finfo(mass.dtype).tiny:
             continue
         expected['updated'][key] = True
-        total = sum(weight for node, weight in support)
         power = coherent = 0.
         for axis in range(3):
             mean = pic = 0.
@@ -81,7 +81,7 @@ def _reference(data):
         power /= total
         expected['variance'][key] = power - coherent
         lower, upper = (float(np.broadcast_to(data[name], mass.shape)[key]) for name in ('flip_min', 'flip_max'))
-        ratio = min(upper, max(lower, coherent / power if power else 1.))
+        ratio = min(upper, max(lower, coherent / power if power > np.finfo(mass.dtype).tiny else 1.))
         expected['flip_ratio'][key] = ratio
         step = float(np.broadcast_to(data['dt'], (len(mass),))[env])
         for axis in range(3):
@@ -195,6 +195,20 @@ def test_no_support(dtype, reason):
     data['velocity'][0, 0] = [np.nan, -0., 0]
     data['flip_min'] = .5
     assert not _check(data).updated.any()
+
+
+def test_subnormal_weight_total():
+    """A particle whose only positive weight is 2**-130, below the smallest normal float32, has no support
+    (``mpm_grid_update.static.held`` of its weight total): it keeps its state with zero diagnostics, as a particle of
+    no weight. The kernel multiplied by the reciprocal of that total, which overflows: a NaN or infinite flip_delta
+    where the reference divided (test_transfer mode 'subnormal' checks the device, 2026-12-28). In float64 the same
+    weight is normal and supports the particle."""
+    for dtype, updated in ((np.float32, False), (np.float64, True)):
+        data = _case(dtype)
+        data['weight'][0, 2] = [2.**-130, 0, 0, 0]
+        result = _check(data)
+        assert result.updated[0, 2] == updated and result.updated[0, :2].all()
+        assert np.isfinite(result.flip_delta).all()
 
 
 def test_frame_shift(dtype):
@@ -320,7 +334,7 @@ def run(request, tmp_path, monkeypatch):
 
 @pytest.mark.simulator
 @pytest.mark.parametrize('mode', ['constant', 'unchanged', 'jump', 'lower', 'upper', 'cancel', 'missing', 'masked',
-                                  'massless', 'zero_dt', 'single', 'negative', 'pic', 'flip'])
+                                  'massless', 'zero_dt', 'single', 'negative', 'pic', 'flip', 'subnormal'])
 def test_transfer(run, mode):
     inputs = _kernel_case(1 if mode in ('constant', 'unchanged') else 7)
     before, after = inputs['grid_velocity_before'], inputs['grid_velocity_after']
@@ -365,7 +379,12 @@ def test_transfer(run, mode):
         inputs['node_index'][:, :, 0] = 999
     elif mode in ('pic', 'flip'):
         inputs['flip_min'][:] = inputs['flip_max'][:] = float(mode == 'flip')
+    elif mode == 'subnormal':
+        # particle 0's only positive weight is 2**-130, below the smallest normal float32: no support
+        inputs['weight'][:, 0] = [2.**-130, 0, 0]
     result = run(inputs)
+    if mode == 'subnormal':
+        assert not result.updated[:, 0].any() and result.updated[:, 1:3].all()
     if mode in ('unchanged', 'constant'):
         assert abs(result.variance[0, 0]) <= 16 * np.finfo(np.float32).eps
         assert abs(result.flip_ratio[0, 0] - 1) <= 16 * np.finfo(np.float32).eps * 2

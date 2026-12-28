@@ -15,6 +15,8 @@ advanced. ``grid_position`` is not moved: the window's nodes are ``grid_position
 spacing``. The window bounds and shift are not kept.
 """
 
+from functools import partial
+
 import numpy as np
 
 from neuron_sim import ops
@@ -35,7 +37,7 @@ _FIELDS = ('origin_cell', 'node_index', 'neighbor_valid', 'weight', 'grid_mass',
 def run(step):
     """Return the frame at the end of the step."""
     frame = step.frame
-    transfer = ops.reference('mpm_grid_recenter')
+    transfer = partial(ops.run, 'mpm_grid_recenter', device=step.device)
     cell = frame.origin_cell.astype(np.int64)
 
     def call(row, rows):

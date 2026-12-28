@@ -29,8 +29,9 @@ def run(step, branch_modulus, relaxation_time):
     index, valid, (lame, shear), (branch, time) = _materials.rows(
         frame.material_id, step.active, (frame.lame_lambda, frame.shear_modulus),
         ((branch_modulus, 1), (relaxation_time, 1)))
-    result = ops.reference('mpm_viscoelastic_history')(
-        frame.deformation_gradient, frame.internal_strain, frame.reference_volume, index, lame, shear, branch,
-        time, step.dt, frame.node_index, frame.weight_gradient, valid, frame.neighbor_valid, step.nnode)
+    result = ops.run(
+        'mpm_viscoelastic_history', frame.deformation_gradient, frame.internal_strain, frame.reference_volume, index,
+        lame, shear, branch, time, step.dt, frame.node_index, frame.weight_gradient, valid, frame.neighbor_valid,
+        step.nnode, device=step.device)
     step.set(internal_strain=result.internal_strain)
     return frame.piola, result.kirchhoff, result.slot_force, result.grid_force, result.valid

@@ -33,10 +33,10 @@ def _call(step, row, grid_velocity):
     frame = step.frame
     rows = slice(row, row + 1)
     volume = frame.reference_volume[rows] * frame.volume_ratio[rows]
-    return ops.reference('mpm_particle_domain')(
-        frame.particle_position[rows], frame.half_width[rows], frame.particle_mass[rows],
+    return ops.run(
+        'mpm_particle_domain', frame.particle_position[rows], frame.half_width[rows], frame.particle_mass[rows],
         frame.particle_velocity[rows], np.ascontiguousarray(volume), np.zeros_like(frame.deformation_gradient[rows]),
-        frame.particle_valid[rows], *_transfers.geometry(step, row), grid_velocity)
+        frame.particle_valid[rows], *_transfers.geometry(step, row), grid_velocity, device=step.device)
 
 
 def run(step):

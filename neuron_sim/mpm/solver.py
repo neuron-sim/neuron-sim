@@ -55,12 +55,24 @@ gradient        the velocity gradient and F update, in place of ``mpm_deformatio
 
 Any of them makes the advance the host composition of ``neuron_sim.mpm.wiring.advance``, which runs
 on the host, on devices ``'cpu'`` and ``'simulator'`` (attach refuses it on ``'trainium'``). The
-glue of each operator, in ``neuron_sim.mpm.wiring``, says what it reads and writes.
+glue of each operator, in ``neuron_sim.mpm.wiring``, says what it reads and writes. A stage whose
+operator has an array-level device entry launches it on the Sim's device (``advance.Step.device``: its
+kernel on ``'simulator'``): ``mpm_affine_transfer`` (deposit and fit), ``mpm_active_grid``,
+``mpm_aniso_expansion``, ``mpm_convected_domain``, ``mpm_cyclic_material``, ``mpm_damage``,
+``mpm_domain_transfer``, ``mpm_gas_energy``, ``mpm_grid_recenter`` (not its advection),
+``mpm_mixed_boundary``, ``mpm_particle_domain``, ``mpm_periodic_transfer``, ``mpm_plastic_heat``,
+``mpm_porosity_evolution``, ``mpm_pressure_work``, ``mpm_return_energy_limit``,
+``mpm_solutal_strain``, ``mpm_thermo_relaxation``, ``mpm_thermo_visco``, ``mpm_thermoelastic``,
+``mpm_velocity_constraints`` and ``mpm_viscoelastic_history``; the others run their NumPy references.
 
 ``Options(terms=...)`` names operators that run after every step, on the stencil of the step just
 taken, on the host, on every device (on ``'trainium'`` they read the MPM frame from the resident batch
-and write it back). ``mpm_heat_transfer`` and ``mpm_directional_heat`` launch their operators on the
-Sim's device (their kernels on ``'simulator'`` and ``'trainium'``); the other terms run their NumPy references:
+and write it back). ``mpm_heat_transfer``, ``mpm_directional_heat``, ``mpm_gap_conductance``,
+``mpm_contact_heat_network``, ``mpm_radiative_boundary``, ``mpm_combined_heat_boundary``,
+``mpm_convective_heat``, ``mpm_source_boundary_path``, ``mpm_thermal_subcycle``,
+``mpm_thermal_boundary``, ``mpm_species_transport`` and ``mpm_species_partition`` launch their operators
+on the Sim's device (their kernels on ``'simulator'`` and ``'trainium'``); the other terms run their NumPy
+references:
 
 after           heat terms on the particle temperature: ``mpm_heat_transfer``,
                 ``mpm_directional_heat``, ``mpm_gap_conductance``, ``mpm_contact_heat_network``,
@@ -274,15 +286,16 @@ OPERATORS = {
         entry=mpm_boundary_reactions.run),
     'mpm_cell_resample': Stage('tool', reads={'sim': 'sim'}, entry=mpm_cell_resample.run),
     'mpm_combined_heat_boundary': Stage(
-        'after', reads=_state('particle_mass', 'material_id', 'enthalpy', *_SLOTS), writes=_MELT,
+        'after', reads={**_state('particle_mass', 'material_id', 'enthalpy', *_SLOTS), 'device': 'device'},
+        writes=_MELT,
         constants=(*_PHASE, 'heat', 'fixed', 'fixed_temperature'), entry=mpm_combined_heat_boundary.run),
     'mpm_contact_heat_network': Stage(
-        'after', reads=_frame(*_STENCIL, 'material_id', 'contact_heat_history'),
+        'after', reads={**_frame(*_STENCIL, 'material_id', 'contact_heat_history'), 'device': 'device'},
         writes={'temperature': 'state.temperature', 'contact_heat_history': 'state.contact_heat_history'},
         constants=('specific_heat', 'resistance', 'rounds', 'conductance'), entry=mpm_contact_heat_network.run),
     'mpm_convected_domain': Stage('step', option='transfer', value='mpm_convected_domain'),
     'mpm_convective_heat': Stage(
-        'after', reads=_frame('particle_mass', 'enthalpy', *_SLOTS), writes=_MELT,
+        'after', reads={**_frame('particle_mass', 'enthalpy', *_SLOTS), 'device': 'device'}, writes=_MELT,
         constants=('specific_heat', 'area', 'ambient', 'convection', 'solidus', 'liquidus', 'latent_heat'),
         entry=mpm_convective_heat.run),
     'mpm_cyclic_material': Stage('step', option='stress', value='mpm_cyclic_material'),
@@ -300,7 +313,8 @@ OPERATORS = {
     'mpm_frame_remesh': Stage('tool', reads={'sim': 'sim'}, entry=mpm_frame_remesh.run),
     'mpm_frictional_yield': Stage('step', option='stress', value='mpm_frictional_yield'),
     'mpm_gap_conductance': Stage(
-        'after', reads=_frame(*_STENCIL, 'material_id'), writes={'temperature': 'state.temperature'},
+        'after', reads={**_frame(*_STENCIL, 'material_id'), 'device': 'device'},
+        writes={'temperature': 'state.temperature'},
         constants=('specific_heat', 'nmaterial', 'interface', 'gap', 'area', 'gap_conductivity',
                    'contact_coefficient', 'thickness', 'conductivity'),
         entry=mpm_gap_conductance.run),
@@ -351,7 +365,7 @@ OPERATORS = {
     'mpm_quadratic_transfer': Stage(
         'standalone', reason='runs in the MPM-rigid coupling step of ns.coupling, not in the MPM advance'),
     'mpm_radiative_boundary': Stage(
-        'after', reads=_frame(*_STENCIL), writes={'temperature': 'state.temperature'},
+        'after', reads={**_frame(*_STENCIL), 'device': 'device'}, writes={'temperature': 'state.temperature'},
         constants=('specific_heat', 'area', 'emissivity', 'ambient', 'exposure'), entry=mpm_radiative_boundary.run),
     'mpm_recirculation': Stage(
         'after', reads={'sim': 'sim', 'time': 'data.time'},
@@ -366,23 +380,23 @@ OPERATORS = {
     'mpm_source_boundary_path': Stage(
         'after', reads={**_frame('particle_position', 'particle_mass', 'volume', 'material_id', 'particle_valid',
                                  'enthalpy', 'node_index', 'weight', 'neighbor_valid', 'grid_position'),
-                        'time': 'data.time'},
+                        'time': 'data.time', 'device': 'device'},
         writes=_ENTHALPY,
         constants=('knot_temperature', 'specific_heat', 'reference_temperature', 'reference_enthalpy',
                    'conductance', 'substeps', *_SOURCES, 'fixed', 'fixed_temperature'),
         entry=mpm_source_boundary_path.run),
     'mpm_spatial_load': Stage('step', option='force_terms', value=('mpm_spatial_load',)),
     'mpm_species_partition': Stage(
-        'after', reads=_frame('particle_mass', 'species_fraction', 'material_id', *_SLOTS),
+        'after', reads={**_frame('particle_mass', 'species_fraction', 'material_id', *_SLOTS), 'device': 'device'},
         writes={'species_fraction': 'state.species_fraction'}, constants=('partition_ratio', 'transfer_coefficient'),
         entry=mpm_species_partition.run),
     'mpm_species_transport': Stage(
-        'after', reads=_frame('particle_mass', 'species_fraction', 'material_id', *_SLOTS),
+        'after', reads={**_frame('particle_mass', 'species_fraction', 'material_id', *_SLOTS), 'device': 'device'},
         writes={'species_fraction': 'state.species_fraction'}, constants=('diffusivity', 'exchange'),
         entry=mpm_species_transport.run),
     'mpm_surface_traction': Stage('step', option='force_terms', value=('mpm_surface_traction',)),
     'mpm_thermal_boundary': Stage(
-        'after', reads=_frame('particle_mass', 'specific_energy', *_SLOTS),
+        'after', reads={**_frame('particle_mass', 'specific_energy', *_SLOTS), 'device': 'device'},
         writes={'specific_energy': 'state.specific_energy'}, constants=('specific_heat', 'conductance', *_FACES),
         entry=mpm_thermal_boundary.run),
     'mpm_thermal_inlet': Stage(
@@ -394,7 +408,7 @@ OPERATORS = {
         'standalone', reason='called by the tools mpm_cell_resample, mpm_joint_resample and mpm_particle_refine '
                              'when temperature is attached'),
     'mpm_thermal_subcycle': Stage(
-        'after', reads=_frame('particle_mass', 'enthalpy', *_SLOTS, 'subcycle_history'),
+        'after', reads={**_frame('particle_mass', 'enthalpy', *_SLOTS, 'subcycle_history'), 'device': 'device'},
         writes={**_MELT, 'subcycle_history': 'state.subcycle_history'},
         constants=(*_PHASE, 'conductance', 'substeps', 'power', *_FACES), entry=mpm_thermal_subcycle.run),
     'mpm_thermo_relaxation': Stage('step', option='stress', value='mpm_thermo_relaxation'),
@@ -887,19 +901,19 @@ def _unavailable(names):
     return build
 
 
-def _host_advance(base, plan, specs):
+def _host_advance(base, plan, specs, device):
     """The advance as the host composition of ``plan``, on the ports of ``base`` plus those the glue needs.
 
     Every added field of the attach (``specs``: those of the step operators and of the terms) is a
     port, so a step operator that reads an optional field (``material_id``) sees it whenever the
-    frame carries it, also when only a term attached it.
+    frame carries it, also when only a term attached it. ``device`` (the Sim's) is ``Step.device``.
     """
     added = tuple(spec.name for spec in specs)
     reads = (*base.binding.reads, *(port for item in plan.inserts for port in INSERTS[item.name].READS), *added)
     binding = Binding(base.binding.segment, tuple(dict.fromkeys(reads)),
                       tuple(dict.fromkeys((*base.binding.writes, *added))))
-    implementation = Implementation(binding, partial(advance.run, plan=plan), _unavailable(plan.operators),
-                                    host=True)
+    implementation = Implementation(binding, partial(advance.run, plan=plan, device=device),
+                                    _unavailable(plan.operators), host=True)
     return StepExtension(binding, 'advance', base.state + specs, implementation=implementation)
 
 
@@ -1136,7 +1150,7 @@ class Options:
             if sim._device == 'trn':
                 raise _host_only(plan.operators)
             _check_grid(plan, frame.dimensions)
-            return Attachment(solver, extensions=(_host_advance(base, plan, specs),), initial=initial)
+            return Attachment(solver, extensions=(_host_advance(base, plan, specs, sim._device),), initial=initial)
         if specs:
             base = replace(base, state=base.state + specs)
         if self.fibers:

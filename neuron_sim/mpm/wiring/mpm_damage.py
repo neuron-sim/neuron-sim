@@ -22,9 +22,9 @@ READS = ()
 def run(step, onset, failure):
     """Return ``(piola, tau, slot_force, grid_force, material_valid)`` of the stress stage."""
     frame = step.frame
-    result = ops.reference('mpm_damage')(
-        frame.deformation_gradient, frame.damage_energy, frame.reference_volume, frame.lame_lambda,
-        frame.shear_modulus, onset, failure, frame.node_index, frame.weight_gradient, step.active,
-        frame.neighbor_valid, step.nnode)
+    result = ops.run(
+        'mpm_damage', frame.deformation_gradient, frame.damage_energy, frame.reference_volume, frame.lame_lambda,
+        frame.shear_modulus, onset, failure, frame.node_index, frame.weight_gradient, step.active, frame.neighbor_valid,
+        step.nnode, device=step.device)
     step.set(damage_energy=result.history)
     return result.piola, result.tau, result.slot_force, result.grid_force, result.valid

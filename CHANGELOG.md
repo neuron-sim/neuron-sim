@@ -71,6 +71,41 @@ release is made.
   references did too). They now apply `mpm_grid_update.static.held` on every device. No instruction is added except
   one in `mpm_gradient_fit` (`mpm_moving_domain` takes one fewer). Tested on cpu and the simulator, each case
   failing on the previous code; the chip files rerun the cases, not yet run on a chip.
+- MPM operators of `ns.mpm.Options` ran their NumPy reference on the host on `"simulator"` (and, for after
+  terms, on `"trainium"`) although they have a kernel. They now launch it on the Sim's device: the
+  `mpm_affine_transfer` deposit and fit (one build per grid geometry), 21 more host-advance stages whose operator
+  has an array-level entry (`mpm_active_grid`, `mpm_aniso_expansion`, `mpm_convected_domain`,
+  `mpm_cyclic_material`, `mpm_damage`, `mpm_domain_transfer`, `mpm_gas_energy`, `mpm_grid_recenter`,
+  `mpm_mixed_boundary`, `mpm_particle_domain`, `mpm_periodic_transfer`, `mpm_plastic_heat`,
+  `mpm_porosity_evolution`, `mpm_pressure_work`, `mpm_return_energy_limit`, `mpm_solutal_strain`,
+  `mpm_thermo_relaxation`, `mpm_thermo_visco`, `mpm_thermoelastic`, `mpm_velocity_constraints`,
+  `mpm_viscoelastic_history`) and 10 after terms (`mpm_gap_conductance`, `mpm_contact_heat_network`,
+  `mpm_radiative_boundary`, `mpm_combined_heat_boundary`, `mpm_convective_heat`, `mpm_source_boundary_path`,
+  `mpm_thermal_subcycle`, `mpm_thermal_boundary`, `mpm_species_transport`, `mpm_species_partition`). Simulator
+  tests check that each builds its kernel and never calls the reference. Operators with only a port-level kernel
+  (the other transfers, `mpm_gradient_fit`, the stress and phase operators that launch through ports) still run
+  their reference. The chip files rerun the tests, not yet run on a chip.
+- A particle heat capacity at or below the smallest normal float32 gave an infinite or NaN temperature on
+  `"simulator"` and `"trainium"` in `mpm_phase_enthalpy`, `mpm_combined_heat_boundary`, `mpm_convective_heat`,
+  `mpm_thermal_subcycle`, `mpm_moving_heat`, `mpm_phase_stress` and `sph_enthalpy_phase` (the shared phase
+  helpers took its reciprocal; the mass alone was checked). Such a capacity now has no reciprocal on every device:
+  temperature 0 off the melting interval, the interval's temperature on it; a melting span at or below that
+  number is 0. Two to seven more Vector instructions per kernel.
+- `mpm_adaptive_transfer` on `"simulator"` and `"trainium"`: a particle whose only positive weight is subnormal got
+  a NaN FLIP change (the reciprocal of its weight total overflows) while the reference stayed finite. A weight total
+  at or below the smallest normal number is now no support on every device: no change. Two Vector instructions
+  fewer.
+- `sph_mpm_drag` on `"simulator"` and `"trainium"`: the reciprocal of a subnormal particle mass overflowed. Such a
+  particle now takes no part on every device. One Vector instruction fewer.
+- `mpm_directional_heat` lost energy where a conducting particle reached a node of subnormal capacity: that node
+  keeps its temperature, but its conduction change was dropped. The node is now left out of the particle's
+  conduction stencil, with the weights and gradients renormalised over the other nodes, on every device; the
+  conduction of each particle and of the nodes sums to zero again. 27 Vector and 3 Scalar instructions more.
+- `mpm_gradient_fit` decided the rank of the fit by an absolute floor in m**2, so it depended on the length unit,
+  and near the floor gradual underflow decided it differently on the simulator and in the reference (weights
+  2**-106 next to the anchor on 2**-12 m cells: rank 0 or 1). The fit is now made in units of the stencil's
+  reach, and a fit whose rank cutoff squared is at or below the smallest normal number has no gradient support
+  (rank 0) on every device. 37 Vector and 6 Scalar instructions more (2%).
 - `mpm_mixed_boundary` and `mpm_periodic_transfer` on `"simulator"` and `"trainium"`: a grid node with a subnormal
   mass (a stencil that just reaches the node, light particles; 1.25e-43 kg in the clipped mixed-boundary case at
   spacing 0.1) got an infinite velocity, because the kernel multiplies the momentum by a reciprocal of the mass

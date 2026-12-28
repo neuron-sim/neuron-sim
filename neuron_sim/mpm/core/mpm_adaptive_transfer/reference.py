@@ -4,6 +4,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import held
 from neuron_sim.mpm.core.mpm_particle_advection.reference import mpm_particle_advection
 
 
@@ -35,7 +36,11 @@ def mpm_adaptive_transfer(position, mass, velocity, node_index, weight, particle
     zero changes use flip_max; cancelling nonzero changes use flip_min.
     kinetic_delta is the signed particle kinetic energy change in this frame.
     Invalid, fixed, nonpositive-mass or unsupported particles retain state
-    with zero diagnostics and candidates, and updated=False.
+    with zero diagnostics and candidates, and updated=False. A particle is
+    unsupported when its weight total is at or below the smallest normal
+    number of the dtype (``mpm_grid_update.static.held``: the reciprocal of
+    such a total is inf on the device); a change power |d|² + V at or below
+    it counts as zero.
     """
     movable = particle_valid & ~fixed & (mass > 0)
     env, particle, slot = np.nonzero(movable[..., None] & neighbor_valid & (weight > 0))
@@ -48,7 +53,7 @@ def mpm_adaptive_transfer(position, mass, velocity, node_index, weight, particle
     weights = weight[env, particle, slot]
     total = np.zeros_like(mass)
     np.add.at(total, index, weights)
-    updated = total > 0
+    updated = held(total)
 
     def average(samples):
         result = np.zeros((*mass.shape, *samples.shape[1:]), dtype=velocity.dtype)
@@ -56,6 +61,7 @@ def mpm_adaptive_transfer(position, mass, velocity, node_index, weight, particle
         np.add.at(result, index, factor * samples)
         divisor = total[updated] if samples.ndim == 1 else total[updated, None]
         result[updated] /= divisor
+        result[~updated] = 0
         return result
 
     after = grid_velocity_after[env, node]
@@ -65,7 +71,7 @@ def mpm_adaptive_transfer(position, mass, velocity, node_index, weight, particle
     variance = average(np.sum((change - delta[index]) ** 2, axis=-1))
     coherent = np.sum(delta[updated] ** 2, axis=-1)
     power = coherent + variance[updated]
-    fraction = np.divide(coherent, power, out=np.ones_like(power), where=power > 0)
+    fraction = np.divide(coherent, power, out=np.ones_like(power), where=held(power))
     lower, upper = (np.broadcast_to(np.asarray(bound, dtype=velocity.dtype), mass.shape)[updated]
                     for bound in (flip_min, flip_max))
     if not np.all((0 <= lower) & (lower <= upper) & (upper <= 1)):

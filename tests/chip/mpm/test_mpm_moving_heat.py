@@ -1,4 +1,8 @@
-"""The simulator kernel cases of mpm_moving_heat, launched on the NeuronCore."""
+"""The simulator kernel cases of mpm_moving_heat, launched on the NeuronCore.
+
+Includes test_kernel_subnormal_capacity (2026-12-28, ``mpm_grid_update.static.held``): a particle heat capacity at
+or below the smallest normal float32 has no reciprocal.
+"""
 
 import pytest
 

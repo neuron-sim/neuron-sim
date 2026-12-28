@@ -12,6 +12,8 @@ as ``neuron_sim.mpm.wiring._transfers.commit`` says; F is not advanced. ``weight
 displacements are not kept.
 """
 
+from functools import partial
+
 import numpy as np
 
 from neuron_sim import ops
@@ -32,7 +34,7 @@ _FIELDS = ('node_index', 'neighbor_valid', 'weight', 'weight_gradient', 'updated
 def run(step, periodic):
     """Return the frame at the end of the step."""
     frame = step.frame
-    transfer = ops.reference('mpm_mixed_boundary')
+    transfer = partial(ops.run, 'mpm_mixed_boundary', device=step.device)
     periodic = np.asarray(periodic, dtype=bool)
 
     def call(row, rows):

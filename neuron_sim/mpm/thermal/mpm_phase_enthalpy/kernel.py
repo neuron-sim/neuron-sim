@@ -30,7 +30,24 @@ def _inverse(cx, value, positive):
     return result
 
 
+def _material(cx, capacity, span):
+    """``(inv_span, inv_capacity)`` of :func:`_phase` for the heat capacity ``capacity`` (m c) and the phase span
+    ``span`` (m c (liquidus - solidus) + m L), as the reference's ``_phase``: a span at or below the smallest normal
+    float32 is 0 (``mpm_grid_update.static.held``; zeroed in place here, its reciprocal is inf), and such a capacity
+    has reciprocal 0 (temperature 0 off the phase interval)."""
+    held = cx.binary('gt', span, NODE_TINY)
+    cx.issue('mul', span, span, held)
+    inv_span = _inverse(cx, span, held)
+    cx.release(held)
+    capable = cx.binary('gt', capacity, NODE_TINY)
+    inv_capacity = _inverse(cx, capacity, capable)
+    cx.issue('mul', inv_capacity, inv_capacity, capable)
+    cx.release(capable)
+    return inv_span, inv_capacity
+
+
 def _phase(cx, energy, temperature, fraction, solid, width, latent, lower, span, inv_span, inv_capacity):
+    """Temperature and liquid fraction of the enthalpy ``energy``; the last two arguments are :func:`_material`'s."""
     excess = cx.binary('sub', energy, lower)
     limit = cx.binary('fill', excess, 0.)
     positive = cx.binary('greater', excess, limit)
@@ -149,13 +166,7 @@ def emit(cx, grid_shape):
     lower = cx.binary('mul', capacity, solid)
     span = cx.binary('mul', capacity, width)
     cx.issue('add', span, span, latent)
-    zero = cx.binary('fill', span, 0.)
-    positive = cx.binary('greater', span, zero)
-    cx.release(zero)
-    inv_span = _inverse(cx, span, positive)
-    cx.release(positive)
-    inv_capacity = _inverse(cx, capacity, active)
-    material = solid, width, latent, lower, span, inv_span, inv_capacity
+    material = solid, width, latent, lower, span, *_material(cx, capacity, span)
     temperature, fraction = fields['particle_temperature'], fields['liquid_fraction']
     _phase(cx, energy, temperature, fraction, *material)
     amount = _scatter(cx, active, capacity, energy, temperature)

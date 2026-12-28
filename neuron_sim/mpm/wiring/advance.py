@@ -112,6 +112,9 @@ class Step:
     """One advance between its sub-stages, as the selected operators see it.
 
     model, dt, gravity   the model, its timestep and gravity in the frame precision
+    device               the Sim's device code: ``'reference'`` (cpu) or ``'sim'``; a transfer with a device path
+                         (``mpm_affine_transfer``) launches its kernel on ``'sim'``, every other stage runs its
+                         reference on both
     nnode                grid nodes per environment
     frame                the exchanged batch: inputs, history at the start of the step, scratch so far
     active               particles that have a grid stencil this step, (nenv, nparticle)
@@ -127,8 +130,8 @@ class Step:
     position             positions advected by a transfer with its own velocity, else None
     """
 
-    def __init__(self, model, layout, frame, active, dt, gravity):
-        self.model, self.layout, self.frame, self.active = model, layout, frame, active
+    def __init__(self, model, layout, frame, active, dt, gravity, device='reference'):
+        self.model, self.layout, self.frame, self.active, self.device = model, layout, frame, active, device
         self.dt, self.gravity, self.nnode = dt, gravity, layout.nnode
         self.force = self.velocity = self.recovered = self.volume_ratio = None
         self.phases = self.gather = self.position = None
@@ -236,7 +239,7 @@ def _phase_gradient(step, frame, dt):
     return tuple(merged)
 
 
-def run(model, data, plan=Plan()):
+def run(model, data, plan=Plan(), device='reference'):
     layout = state.build(model, data.nenv, data.dtype)
     if layout.materials is not None:
         raise NotImplementedError('mpm_step_entry static binding does not expose fiber ports')
@@ -253,19 +256,19 @@ def run(model, data, plan=Plan()):
     if transfer is not None and transfer.whole:
         dt = batch.dtype.type(model.opt.timestep)
         gravity = np.asarray(model.opt.gravity, dtype=batch.dtype)
-        return transfer.call(Step(model, batch, frame, frame.particle_valid, dt, gravity), **transfer.constants)
+        return transfer.call(Step(model, batch, frame, frame.particle_valid, dt, gravity, device), **transfer.constants)
 
     if transfer is not None and transfer.deposit:
         dt = batch.dtype.type(model.opt.timestep)
         gravity = np.asarray(model.opt.gravity, dtype=batch.dtype)
-        step = Step(model, batch, frame, frame.particle_valid, dt, gravity)
+        step = Step(model, batch, frame, frame.particle_valid, dt, gravity, device)
         transfer.call(step, **transfer.constants)
         frame, active = step.frame, step.active
     else:
         active = _deposit(batch, frame)
         dt = batch.dtype.type(model.opt.timestep)
         gravity = np.asarray(model.opt.gravity, dtype=batch.dtype)
-        step = Step(model, batch, frame, active, dt, gravity)
+        step = Step(model, batch, frame, active, dt, gravity, device)
         if plan.transfer is not None:
             plan.transfer.call(step, **plan.transfer.constants)
             frame = step.frame

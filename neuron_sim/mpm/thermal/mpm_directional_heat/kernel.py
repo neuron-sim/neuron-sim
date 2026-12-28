@@ -165,7 +165,9 @@ def emit(cx):
     support = _masked(cx, cx.select(fields['neighbor_valid'], _positive(cx, weight), 0.), active)
     effective = cx.select(support, weight, 0.)
     total = _sum(cx, effective)
-    inverse = emit_recip_or(cx, total, _positive(cx, total), 0.)
+    # a weight total at or below the smallest normal float32 is no support (mpm_grid_update.static.held): its
+    # reciprocal is inf
+    inverse = emit_recip_or(cx, total, op('gt', total, NODE_TINY), 0.)
     fraction = _scale(cx, effective, inverse)
     capacity = cx.select(active, op('mul', fields['mass'], fields['specific_heat']), 0.)
     share = _scale(cx, fraction, capacity)
@@ -183,21 +185,27 @@ def emit(cx):
     fixed = cx.select(fields['fixed'], occupied, 0.)
     source = cx.select(fixed, fields['fixed_temperature'], grid)
     samples = _gather(cx, source, matches)
+    # the conduction stencil, as the reference's: the slots of occupied nodes, weights and gradients renormalised
+    # over them (a particle's slot conduction sums to zero), no support where their total is at or below NODE_TINY
+    conduct = op('mul', support, _gather(cx, occupied, matches))
+    near = _sum(cx, cx.select(conduct, weight, 0.))
+    near_inverse = emit_recip_or(cx, near, op('gt', near, NODE_TINY), 0.)
+    near_fraction = _scale(cx, cx.select(conduct, weight, 0.), near_inverse)
     baseline = op('fill', total, 0.)
     gradients = []
     grad_sum = cx.temp(particles, 3)
     cx.issue('fill', grad_sum, grad_sum, 0.)
     for slot in reversed(range(width)):
-        cx.issue('copy_if', baseline, samples.cols(slot), support.cols(slot))
+        cx.issue('copy_if', baseline, samples.cols(slot), conduct.cols(slot))
     for slot in range(width):
-        raw = _masked(cx, fields['weight_gradient'].cols(3 * slot, 3), support.cols(slot))
+        raw = _masked(cx, fields['weight_gradient'].cols(3 * slot, 3), conduct.cols(slot))
         gradients.append(raw)
         cx.issue('add', grad_sum, grad_sum, raw)
     gradient = fields['temperature_gradient'] = op('fill', grad_sum, 0.)
     for slot, raw in enumerate(gradients):
-        correction = _scale(cx, grad_sum, fraction.cols(slot))
+        correction = _scale(cx, grad_sum, near_fraction.cols(slot))
         cx.issue('sub', raw, raw, correction)
-        _issue(cx, 'scale_rows', raw, raw, inverse)
+        _issue(cx, 'scale_rows', raw, raw, near_inverse)
         delta = op('sub', samples.cols(slot), baseline)
         cx.issue('add', gradient, gradient, _scale(cx, raw, delta))
     flux = fields['heat_flux'] = op('neg', _math.emit_mat_vec(cx, fields['conductivity_tensor'], gradient))

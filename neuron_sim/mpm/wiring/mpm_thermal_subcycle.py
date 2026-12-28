@@ -12,8 +12,8 @@ added field ``subcycle_history`` (J). Constants: ``specific_heat``, ``solidus``,
 ``substeps``, ``power`` (W per particle, broadcast over (nenv, nparticle)), and the face data
 ``area``, ``flux``, ``convection``, ``ambient``, ``fixed`` (boolean) and ``fixed_temperature``,
 broadcast over (nenv, node, 6) with faces ordered -x, +x, -y, +y, -z, +z. Every face is enabled; no
-frame heat. The per-substep records and heat totals are not kept. The NumPy reference runs on the host
-on every device.
+frame heat. The per-substep records and heat totals are not kept. The operator runs on the Sim's
+device: on ``"cpu"`` its NumPy reference, on ``"simulator"`` and ``"trainium"`` its kernel.
 """
 
 from neuron_sim import ops
@@ -22,15 +22,15 @@ from neuron_sim.mpm.wiring import _thermal
 __all__ = ['run']
 
 
-def run(sim, particle_mass, enthalpy, particle_valid, node_index, weight, neighbor_valid, subcycle_history,
+def run(sim, device, particle_mass, enthalpy, particle_valid, node_index, weight, neighbor_valid, subcycle_history,
         specific_heat, solidus, liquidus, latent_heat, conductance, substeps, power, area, flux, convection, ambient,
         fixed, fixed_temperature):
     """Return ``{'enthalpy', 'temperature', 'liquid_fraction', 'subcycle_history'}`` after the substeps."""
     dt, shape = _thermal.grid(sim, particle_mass.dtype)
     tables = (_thermal.per_particle(value, particle_mass) for value in (specific_heat, solidus, liquidus, latent_heat))
-    result = ops.reference('mpm_thermal_subcycle')(
-        particle_mass, *tables, enthalpy, particle_valid, node_index, weight, neighbor_valid, shape, conductance,
-        _thermal.schedule(dt, substeps), power=power, area=area, flux=flux, convection=convection, ambient=ambient,
-        fixed=fixed, fixed_temperature=fixed_temperature, history=subcycle_history)
+    result = ops.run(
+        'mpm_thermal_subcycle', particle_mass, *tables, enthalpy, particle_valid, node_index, weight, neighbor_valid,
+        shape, conductance, _thermal.schedule(dt, substeps), power=power, area=area, flux=flux, convection=convection,
+        ambient=ambient, fixed=fixed, fixed_temperature=fixed_temperature, history=subcycle_history, device=device)
     return {'enthalpy': result.particle_enthalpy, 'temperature': result.particle_temperature,
             'liquid_fraction': result.liquid_fraction, 'subcycle_history': result.history}

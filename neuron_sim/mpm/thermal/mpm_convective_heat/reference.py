@@ -5,6 +5,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import held
 from neuron_sim.mpm.thermal.mpm_phase_enthalpy.reference import _phase
 
 
@@ -39,7 +40,10 @@ def run(mass, specific_heat, enthalpy, valid, node_index, weight, neighbor_valid
     by slot capacity. Only this returned increment changes H. Phase recovery
     follows mpm_phase_enthalpy; latent heat is per mass. A supported particle
     whose enthalpy is not finite takes no part: it keeps its enthalpy, samples,
-    scatters and receives nothing, and reports NaN T and f.
+    scatters and receives nothing, and reports NaN T and f. A particle or node heat
+    capacity at or below the smallest normal number of the dtype is none
+    (``mpm_grid_update.static.held``: its reciprocal is inf on the device): such a
+    particle relaxes at rate 0, such a node returns no heat.
     """
     dtype = mass.dtype
     if dtype not in (np.float32, np.float64) or any(
@@ -101,7 +105,7 @@ def run(mass, specific_heat, enthalpy, valid, node_index, weight, neighbor_valid
 
     bath = sample(ambient)
     coefficient = sample(convection, nonnegative=True)
-    rate = np.divide(dt * area * coefficient, capacity, out=np.zeros_like(mass), where=capacity > 0)
+    rate = np.divide(dt * area * coefficient, capacity, out=np.zeros_like(mass), where=held(capacity))
     supplied = capacity * (bath - initial) * (-np.expm1(-rate))
 
     nodes = (env, index)
@@ -113,7 +117,9 @@ def run(mass, specific_heat, enthalpy, valid, node_index, weight, neighbor_valid
     np.add.at(energy, nodes, share * enthalpy[env, particle])
     np.add.at(boundary, nodes, share * supplied[env, particle])
     slot_heat = np.zeros_like(weight)
-    slot_heat[slots] = amount / grid_capacity[nodes] * boundary[nodes]
+    # a node capacity at or below the smallest normal number is empty (held): it returns no heat to its particles
+    occupied = held(grid_capacity[nodes])
+    slot_heat[slots] = np.divide(amount, grid_capacity[nodes], out=np.zeros_like(amount), where=occupied) * boundary[nodes]
     received = slot_heat.sum(axis=-1)
     updated = enthalpy.copy()
     np.add(updated, received, out=updated, where=received != 0)

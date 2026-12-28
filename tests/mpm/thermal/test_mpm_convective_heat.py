@@ -429,3 +429,36 @@ def test_non_finite_enthalpy_leaves_only_its_particle_out(dtype, bad):
     np.testing.assert_array_equal(result.particle_enthalpy[0, 1], poisoned['enthalpy'][0, 1])
     assert np.isnan(result.particle_temperature[0, 1]) and np.isnan(result.liquid_fraction[0, 1])
     assert np.isfinite(result.particle_enthalpy[0, [0, 2]]).all()
+
+
+def _subnormal_capacity():
+    """Particles 2 and 3 of normal mass (2**-40 kg) and specific heat (2**-90 J/kg/K) have heat capacities of 2**-130
+    J/K, below the smallest normal float32, and an enthalpy of 2**-40 J: particle 2 alone at node 2 (a subnormal node
+    capacity), particle 3 sharing node 0 with particle 0."""
+    inputs = case()
+    inputs['mass'][0, 2:] = 2.**-40
+    inputs['specific_heat'][0, 2:] = 2.**-90
+    inputs['enthalpy'][0, 2:] = 2.**-40
+    inputs['node_index'][0, 3] = 0
+    return inputs
+
+
+def test_reference_subnormal_capacity():
+    """A particle or node heat capacity at or below the smallest normal float32 has no reciprocal
+    (``mpm_grid_update.static.held``, ``mpm_phase_enthalpy._phase``): such a particle relaxes at rate 0 and has
+    temperature 0 off its phase interval, such a node returns no heat. The kernel's reciprocals overflowed: infinite
+    temperatures and heat (test_subnormal_capacity checks the device, 2026-12-28)."""
+    result = numpy_ref.run(**_subnormal_capacity())
+    for field in result:
+        assert np.isfinite(field).all()
+    assert 0 < result.grid_capacity[0, 2] <= np.finfo(np.float32).tiny
+    np.testing.assert_array_equal(result.particle_temperature[0, 2:], 0)
+    np.testing.assert_array_equal(result.convection_heat[0, 2:], 0)
+    np.testing.assert_array_equal(result.slot_heat[0, 2], 0)
+    assert result.particle_heat[0, 0] > 0
+
+
+@pytest.mark.simulator
+def test_subnormal_capacity(advance):
+    actual, _ = advance(_subnormal_capacity())
+    np.testing.assert_array_equal(actual.particle_temperature[0, 2:], 0)

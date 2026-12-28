@@ -21,8 +21,8 @@ READS = ()
 def run(step, reference_temperature, expansion_coefficient):
     """Return ``(piola, tau, slot_force, grid_force, material_valid)`` of the stress stage."""
     frame = step.frame
-    result = ops.reference('mpm_aniso_expansion')(
-        frame.deformation_gradient, frame.temperature, reference_temperature, expansion_coefficient,
-        frame.reference_axes, frame.reference_volume, frame.lame_lambda, frame.shear_modulus, frame.node_index,
-        frame.weight_gradient, step.active, frame.neighbor_valid, step.nnode)
+    result = ops.run(
+        'mpm_aniso_expansion', frame.deformation_gradient, frame.temperature, reference_temperature,
+        expansion_coefficient, frame.reference_axes, frame.reference_volume, frame.lame_lambda, frame.shear_modulus,
+        frame.node_index, frame.weight_gradient, step.active, frame.neighbor_valid, step.nnode, device=step.device)
     return result.piola, result.tau, result.slot_force, result.grid_force, result.valid

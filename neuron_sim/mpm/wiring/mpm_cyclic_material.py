@@ -32,9 +32,10 @@ def run(step, reference_direction, modulus, rate, residual=0):
     frame = step.frame
     history = CyclicHistory(*(getattr(frame, name) for name in FIELDS))
     history = history._replace(direction=history.direction.astype(np.int8))
-    result = ops.reference('mpm_cyclic_material')(
-        frame.deformation_gradient, reference_direction, frame.reference_volume, modulus, rate, frame.node_index,
-        frame.weight_gradient, step.active, frame.neighbor_valid, step.nnode, history, residual=residual)
+    result = ops.run(
+        'mpm_cyclic_material', frame.deformation_gradient, reference_direction, frame.reference_volume, modulus, rate,
+        frame.node_index, frame.weight_gradient, step.active, frame.neighbor_valid, step.nnode, history,
+        residual=residual, device=step.device)
     updated = result.history._replace(direction=result.history.direction.astype(frame.cyclic_direction.dtype))
     step.set(**dict(zip(FIELDS, updated, strict=True)))
     return result.piola, result.tau, result.slot_force, result.grid_force, result.valid

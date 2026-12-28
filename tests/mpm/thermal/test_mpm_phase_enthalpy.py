@@ -441,3 +441,48 @@ def test_subnormal_node_capacity(advance):
     actual, _ = advance(_subnormal_case())
     assert (abs(actual.grid_temperature[:, 7]) <= np.finfo(np.float32).tiny).all()
     np.testing.assert_array_equal(actual.conduction_heat[:, 7], 0)
+
+
+def _subnormal_capacity_case():
+    """Particles 2 and 3 of normal mass (2**-40 kg) and specific heat (2**-90 J/kg/K) have a heat capacity of 2**-130
+    J/K, below the smallest normal float32: particle 3 without latent heat (its phase span, 2**-128 J, is subnormal
+    too) and liquid, particle 2 with 8 J/kg inside its melting interval. Each shares a node with a particle of normal
+    capacity (node capacities normal, the particles receive heat)."""
+    inputs = case(3)
+    inputs['weight'][:, :, 0] = 1
+    inputs['node_index'][:, 2:, 0] = [0, 1]
+    inputs['mass'][:, 2:] = 2.**-40
+    inputs['specific_heat'][:, 2:] = 2.**-90
+    inputs['latent_heat'][:, 3] = 0
+    inputs['enthalpy'][:, 2] = 2.**-40 * 4
+    inputs['enthalpy'][:, 3] = 2.**-40
+    inputs['boundary_power'][:, :2] = [16, -8]
+    return inputs
+
+
+def test_reference_subnormal_particle_capacity():
+    """A particle heat capacity (m c) or phase span at or below the smallest normal float32 has no reciprocal
+    (``mpm_grid_update.static.held``, ``_phase``): off the phase interval the temperature is 0, as of a capacity of
+    0, on it solidus + width f; such a span is 0 (liquid above m c solidus). The kernel multiplied by the
+    reciprocals, which overflow: an infinite or NaN temperature (test_subnormal_particle_capacity checks the device,
+    2026-12-28)."""
+    inputs = _subnormal_capacity_case()
+    capacity = inputs['mass'] * inputs['specific_heat']
+    assert (0 < capacity[:, 2:]).all() and (capacity[:, 2:] <= np.finfo(np.float32).tiny).all()
+    result = run(**inputs)
+    for field in result:
+        assert np.isfinite(field).all()
+    np.testing.assert_array_equal(result.particle_temperature[:, 3], 0)
+    np.testing.assert_array_equal(result.liquid_fraction[:, 3], 1)
+    fraction = result.liquid_fraction[:, 2]
+    assert (fraction > 0).all() and (fraction < 1).all()
+    np.testing.assert_allclose(result.particle_temperature[:, 2], 4 + 4 * fraction, rtol=1e-6)
+    assert (result.particle_heat[:, 2:] != 0).all()
+
+
+@pytest.mark.simulator
+def test_subnormal_particle_capacity(advance):
+    """The kernel's temperature of the liquid particle of subnormal capacity is 0 and the other's on its interval;
+    before the rule the first was inf or NaN."""
+    actual, _ = advance(_subnormal_capacity_case())
+    np.testing.assert_array_equal(actual.particle_temperature[:, 3], 0)

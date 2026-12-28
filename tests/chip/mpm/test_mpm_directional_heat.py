@@ -2,7 +2,8 @@
 (``Options(terms=(ops.Use('mpm_directional_heat', ...),))``) with its launches there.
 
 test_nki_subnormal_node_capacity included: a capacity at or below the smallest normal float32 is empty
-(mpm_grid_update.static.held).
+(mpm_grid_update.static.held) and left out of the conduction stencil of the conducting particle that
+reaches it.
 """
 
 import pytest

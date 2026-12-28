@@ -1,4 +1,8 @@
-"""The simulator kernel cases of mpm_thermal_subcycle, launched on the NeuronCore."""
+"""The simulator kernel cases of mpm_thermal_subcycle, launched on the NeuronCore.
+
+Includes test_frame case 'subnormal' (2026-12-28, ``mpm_grid_update.static.held``): particle and node heat
+capacities at or below the smallest normal float32.
+"""
 
 import pytest
 

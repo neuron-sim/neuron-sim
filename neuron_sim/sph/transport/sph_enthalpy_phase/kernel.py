@@ -7,6 +7,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.primitives.prim_recip import emit_div
 from neuron_sim.primitives.prim_rsqrt import emit_rsqrt
@@ -70,7 +71,10 @@ def _exchange(cx, first, enabled, records, total):
         cx.release(tile)
 
 
-def _recover(cx, enthalpy, active, capacity, lower, width, span, latent):
+def _recover(cx, enthalpy, active, capacity, lower, width, span, latent, capable):
+    """Temperature and liquid fraction of the reference's ``mpm_phase_enthalpy._phase``; ``span`` is 0 where it is at
+    or below the smallest normal float32, ``capable`` 0 where the capacity is (no sensible temperature there: 0 off
+    the phase interval)."""
     op = cx.binary
     excess = op('sub', enthalpy, op('mul', capacity, lower))
     zero = op('fill', excess, 0.)
@@ -82,7 +86,7 @@ def _recover(cx, enthalpy, active, capacity, lower, width, span, latent):
     sensible = op('sub', enthalpy, op('mul', latent, fraction))
     outside = op('add', op('lt', excess, 0.), op('greater', excess, span))
     ramp = op('add', lower, op('mul', width, fraction))
-    temperature = cx.select(outside, emit_div(cx, sensible, capacity), ramp)
+    temperature = cx.select(outside, cx.select(capable, emit_div(cx, sensible, capacity), 0.), ramp)
     return cx.select(active, temperature, 0.), cx.select(active, fraction, 0.)
 
 
@@ -125,7 +129,11 @@ def emit(cx, model=None, constants=()):
     width = op('sub', upper, lower)
     latent = op('mul', safe_mass, latent)
     span = op('add', op('mul', capacity, width), latent)
-    phase = active, capacity, lower, width, span, latent
+    # a span or a capacity at or below the smallest normal float32 is none (mpm_grid_update.static.held, as the
+    # reference's mpm_phase_enthalpy._phase): such a span is 0, such a capacity has no sensible temperature (0)
+    cx.issue('mul', span, span, op('gt', span, NODE_TINY))
+    capable = op('gt', capacity, NODE_TINY)
+    phase = active, capacity, lower, width, span, latent, capable
     old_temperature, _ = _recover(cx, enthalpy, *phase)
     volume = emit_div(cx, safe_mass, cx.select(active, density, 1.))
     packed = cx.temp(mass.shape[0], 10)

@@ -291,6 +291,15 @@ def case(name, nenv):
         inputs.update(frame_heat=[16, 7, -8, 8], power=0, enabled=False, conductance=0)
     elif name == 'switch':
         inputs.update(power=0)
+    elif name == 'subnormal':
+        # particle 2 of normal mass (2**-40 kg) and specific heat (2**-90 J/kg/K): a heat capacity of 2**-130 J/K,
+        # below the smallest normal float32, liquid; it shares node 1 with particle 1 and is alone at node 3 (a
+        # subnormal node capacity)
+        inputs['mass'][:, 2] = 2.**-40
+        inputs['specific_heat'][:, 2] = 2.**-90
+        inputs['enthalpy'][:, 2] = 2.**-40 * 9
+        inputs['frame_heat'][:, 2] = inputs['power'][:, 2] = 0
+        inputs['node_index'][:, 2] = [1, 3]
     elif name == 'tail':
         rng = np.random.default_rng(176)
         inputs['substep_dt'] = rng.uniform(.01, .25, (nenv, 3)).astype(np.float32)
@@ -357,7 +366,7 @@ def execute(level, program, data, folder):
 @pytest.mark.parametrize('level', ['nki', pytest.param('trn2', marks=pytest.mark.compiled)])
 @pytest.mark.parametrize('name,nenv', [
     ('single', 1), ('multi', 7), ('fixed', 7), ('plateau', 1), ('insulated', 7),
-    ('masked', 7), ('phase', 1), ('switch', 7), ('tail', 129),
+    ('masked', 7), ('phase', 1), ('switch', 7), ('subnormal', 7), ('tail', 129),
 ])
 def test_frame(level, name, nenv, tmp_path):
     from neuron_sim.mpm.thermal.mpm_thermal_subcycle import kernel
@@ -431,3 +440,16 @@ def test_non_finite_enthalpy_leaves_only_its_particle_out(dtype, bad):
     np.testing.assert_array_equal(result.particle_enthalpy[0, 1], poisoned['enthalpy'][0, 1])
     np.testing.assert_array_equal(result.history[0, 1], case['history'][0, 1])
     assert np.isnan(result.particle_temperature[0, 1]) and np.isnan(result.liquid_fraction[0, 1])
+
+
+def test_reference_subnormal_capacity():
+    """A particle or node heat capacity at or below the smallest normal float32 has no reciprocal
+    (``mpm_grid_update.static.held``, ``mpm_phase_enthalpy._phase``): the liquid particle of such a capacity has
+    temperature 0, the node is empty (no heat back). The kernel's reciprocals overflowed: infinite temperatures and
+    heat (test_frame case 'subnormal' checks the device, 2026-12-28)."""
+    inputs = case('subnormal', 1)
+    result = numpy_ref.run(**inputs)
+    for field in (*result.steps, *result[1:]):
+        assert np.isfinite(field).all()
+    np.testing.assert_array_equal(result.particle_temperature[:, 2], 0)
+    np.testing.assert_array_equal(result.liquid_fraction[:, 2], 1)

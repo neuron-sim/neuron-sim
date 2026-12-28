@@ -145,6 +145,14 @@ NumPy reference and in the kernels.
   does not follow moduli or particle volumes written into the frame later.
 - The two-field grid solves (`mpm_multimaterial`, `mpm_phase_exchange`, `mpm_porosity_evolution`) give no phase
   force at a node whose total mass is at or below the floor; each phase keeps its momentum and gravity.
+- A node mass or heat capacity at or below the smallest normal float32 (2**-126) is empty on every device: the
+  kernels multiply by reciprocals, and the reciprocal of a subnormal number overflows. The same rule covers a
+  particle's heat capacity (the enthalpy operators and `sph_enthalpy_phase`), a particle's weight total
+  (`mpm_adaptive_transfer`: no support, no FLIP change), a particle mass (`sph_mpm_drag`), and the rank cutoff of
+  `mpm_gradient_fit`, taken in units of the stencil's reach so that it does not depend on the length unit: a
+  stencil whose weights next to the anchor node are below about 2**-86 of it has no velocity gradient.
+- `mpm_directional_heat` leaves an empty node out of the conduction stencil of every particle that reaches it, and
+  renormalises the particle's weights and gradients over its other nodes, so conduction still conserves energy.
 
 ## Devices
 
@@ -152,9 +160,16 @@ NumPy reference and in the kernels.
   simulator and trainium. On trainium it is one fused program.
 - Any other value of `transfer`, `stress`, `grid_solve` or `gradient`, and any force, velocity or particle
   term, makes the step a host composition. It runs on cpu and the simulator; attaching it on trainium raises
-  `NotImplementedError` naming the operators.
+  `NotImplementedError` naming the operators. On the simulator a stage whose operator has an array-level
+  kernel entry launches that kernel (the affine transfer, the domain, recentred, periodic and mixed-boundary
+  transfers, and most stress models and force and velocity terms); the others run their NumPy reference on the
+  host. The list is in the docstring of `neuron_sim.mpm.solver`.
 - Terms after the step run on every device. On trainium they read the MPM frame from the resident batch and
-  write it back.
+  write it back. The heat and species terms (`mpm_heat_transfer`, `mpm_directional_heat`, `mpm_gap_conductance`,
+  `mpm_contact_heat_network`, `mpm_radiative_boundary`, `mpm_combined_heat_boundary`, `mpm_convective_heat`,
+  `mpm_source_boundary_path`, `mpm_thermal_subcycle`, `mpm_thermal_boundary`, `mpm_species_transport`,
+  `mpm_species_partition`) launch their kernel on the simulator and trainium; the other terms run their NumPy
+  reference on the host.
 - Of the materials, only `MpmElastic` runs on trainium. `MpmLiquid`, `MpmPlastic` and `MpmSand` select other
   stress models and run on cpu and the simulator.
 - On the simulator and trainium the build picks the path of the default step by the scene's size. A scene
