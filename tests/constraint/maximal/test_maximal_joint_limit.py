@@ -397,4 +397,6 @@ def test_level1_broadcast():
     with simulator_only():
         result = joint.run(**data)
     np.testing.assert_array_equal(result.active, [[True, False]] * 7)
-    np.testing.assert_array_equal(result.impulse[:, 0], np.full(7, np.float32(1 / 3)))
+    # The simulator returns float32(1/3) exactly. On a NeuronCore the reciprocal of the unit response 3 returns
+    # 0.33333331, one float32 ulp (2.98e-8) below it, in all 7 environments (measured on trn2, 2026-12-28).
+    np.testing.assert_array_max_ulp(result.impulse[:, 0], np.full(7, np.float32(1 / 3)), maxulp=1)
