@@ -2,6 +2,7 @@
 
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import held
 from neuron_sim.primitives.vector_math.reference import norm
 
 
@@ -16,7 +17,10 @@ def mpm_multimaterial(mass, velocity, material, node_index, weight, normal, fric
     Normal (node, 3) or (env, node, 3) points from 0 to 1; zero disables
     contact. Nonnegative friction broadcasts to (env, node). Grid mass has
     shape (env, node, 2); grid vectors append xyz. All reals share precision.
-    Corrected momentum is incoming momentum plus impulse.
+    Corrected momentum is incoming momentum plus impulse. A phase whose node
+    mass is at or below the smallest normal number of the dtype is absent
+    (``mpm_grid_update.static.held``: its reciprocal is inf on the device):
+    velocity 0, no contact.
     """
     shape = (len(mass), normal.shape[-2])
     normal = np.broadcast_to(normal, (*shape, 3))
@@ -38,7 +42,7 @@ def mpm_multimaterial(mass, velocity, material, node_index, weight, normal, fric
     np.add.at(grid_mass, index, contribution)
     np.add.at(momentum, index, contribution[:, None] * velocity[env, particle])
 
-    occupied = grid_mass > 0
+    occupied = held(grid_mass)
     grid_velocity = np.zeros_like(momentum)
     grid_velocity[occupied] = momentum[occupied] / grid_mass[occupied, None]
     impulse = np.zeros_like(momentum)

@@ -161,7 +161,7 @@ def test_batch_129():
 
 
 def kernel_inputs(case):
-    nenv = {"mixed": 7, "tail": 129, "capacity": 4}.get(case, 1)
+    nenv = {"mixed": 7, "tail": 129, "capacity": 4, "subnormal": 4}.get(case, 1)
     nodes = 3 if case in ("mixed", "tail") else 1
     phases = 3 if case in ("sweep", "tail") else 2
     count = phases + 2
@@ -189,6 +189,14 @@ def kernel_inputs(case):
         capacity[:, 0] = [[0, 0], [0, 2], [4, 0], [1, 1]]
         limit[-1] = 0
         momentum[-1, 0, 1, 1] = -0.
+    elif case == "subnormal":
+        # phase 0 subnormal (moving, at rest, the smallest subnormal) or exactly the smallest normal mass: empty;
+        # environment 3 has normal masses and a subnormal total heat capacity: no exchange, no temperature change
+        tiny = np.finfo(np.float32).tiny
+        mass[:, 0] = [[1e-40, 1], [2.**-149, 3], [tiny, 2], [1, 1]]
+        capacity[:, 0] = [[1e-40, 1], [1, 1], [tiny, 1], [1e-40, 1e-40]]
+        momentum[:, 0, 0] = [[1e-40, 0, -2e-40], [0, 0, 0], [3 * tiny, tiny, 0], [2, 0, 0]]
+        momentum[:, 0, 1] = [[-1, 0, 0], [3, 1, 0], [4, 0, 2], [-1, 0, 0]]
     material = np.tile(np.arange(count, dtype=np.int32) % phases, (nenv, 1))
     index = np.zeros((nenv, count, 3), np.int32)
     weight = np.zeros_like(index, dtype=np.float32)
@@ -233,7 +241,8 @@ def compare(name, actual, expected):
 
 @pytest.mark.parametrize("level", [pytest.param("nki", marks=pytest.mark.simulator),
                                    pytest.param("trn2", marks=pytest.mark.compiled)])
-@pytest.mark.parametrize("case", ["reverse", "equal", "disparate", "empty", "capacity", "sweep", "mixed", "tail"])
+@pytest.mark.parametrize("case", ["reverse", "equal", "disparate", "empty", "capacity", "sweep", "mixed", "tail",
+                                  "subnormal"])
 def test_interface(level, case, tmp_path, monkeypatch):
     from neuron_sim.runtime.conv import CAPACITY
     from tests.support.kernel_contract_checks import simulator_only
@@ -280,6 +289,25 @@ def test_interface(level, case, tmp_path, monkeypatch):
         assert outputs["phase_heat"].sum() == 15.25
     elif case == "disparate":
         assert outputs["pair_heat"].item() == .875 - 2**-23
+    elif case == "subnormal":  # before the rule the kernel's reciprocals overflowed here (2026-12-28)
+        for name, value in outputs.items():
+            assert np.isfinite(value).all(), name
+        np.testing.assert_array_equal(outputs["grid_velocity"][:3, 0, 0], 0)
+        np.testing.assert_array_equal(outputs["pair_heat"], 0)
+        np.testing.assert_array_equal(outputs["temperature_delta"], 0)
     elif case in ("empty", "equal"):
         for name in ("impulse", "pair_heat", "phase_heat", "temperature_delta"):
             np.testing.assert_array_equal(outputs[name], 0)
+
+
+def test_subnormal_mass_and_capacity_count_as_absent():
+    """A node mass or total heat capacity at or below the smallest normal number (``mpm_grid_update.static.held``)
+    counts as absent: velocity 0, no exchange, no heat."""
+    data = kernel_inputs("subnormal")
+    result = mpm_interface_dissipation(**data)
+    assert_array_equal(result.grid_velocity[:3, 0, 0], 0)
+    assert_array_equal(result.grid_velocity[:, 0, 1], data["momentum"][:, 0, 1] / data["mass"][:, 0, 1, None])
+    assert_array_equal(result.impulse, 0)
+    assert_array_equal(result.pair_heat, 0)
+    assert_array_equal(result.temperature_delta, 0)
+    assert_array_equal(result.velocity, data["velocity"])

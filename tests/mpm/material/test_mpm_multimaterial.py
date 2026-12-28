@@ -223,6 +223,15 @@ def _frame(nenv, case):
         data.neighbor_valid[:, 0, 0] = False
         data.node_index[:, 0, 0] = -1
         data.weight[:, 0, 0] = np.nan
+    elif case == 'subnormal':
+        # node 2 holds a subnormal phase 0 (a subnormal weight, 2**-139 kg) and phase 1 (a 2**-100 kg particle at
+        # weight 2**-40, 2**-141 kg) closing on each other: both absent (mpm_grid_update.static.held), velocity 0,
+        # no contact. The kernel's reciprocal of them overflowed to inf grid and particle velocities (2026-12-28).
+        data.node_index[:, 1:] = [[0, 1], [1, 2], [2, 1]]
+        data.weight[:, 2:] = [[.5, 2.**-140], [2.**-40, .5]]
+        data.mass[:, 3] = 2.**-100
+        data.velocity[:, 2:] = [[1, 0, 0], [-1, 0, 0]]
+        data.normal[:, 2] = [1, 0, 0]
     elif case == 'oblique':
         rng = np.random.default_rng(117)
         data.normal[:] = rng.normal(size=data.normal.shape)
@@ -292,7 +301,7 @@ def _check(program, launch, data, frame):
 @pytest.mark.simulator
 @pytest.mark.parametrize('case,nenv', [
     ('slide', 1), ('separate', 7), ('stick', 7), ('smooth', 1), ('empty_phase', 7),
-    ('no_normal', 1), ('disabled', 7), ('oblique', 129), ('rebind', 7),
+    ('no_normal', 1), ('disabled', 7), ('oblique', 129), ('rebind', 7), ('subnormal', 2),
 ])
 def test_transfer(launch, case, nenv):
     from neuron_sim.mpm.material.mpm_multimaterial.kernel import build
@@ -300,6 +309,11 @@ def test_transfer(launch, case, nenv):
     program = build(nparticle=4, nnode=3, nneighbor=2)
     data = _frame(nenv, case)
     before = _check(program, launch, data, 'before')
+    if case == 'subnormal':
+        for value in before:
+            assert np.isfinite(value).all()
+        np.testing.assert_array_equal(before[3][:, 2], 0)
+        np.testing.assert_array_equal(before[2][:, 2], 0)
     if case == 'slide':
         assert before[2][0, 0, 1, 0] > 0
         assert before[2][0, 0, 1, 1] > 0
@@ -388,3 +402,17 @@ def test_empty_grid(launch):
     program = build(nparticle=4, nnode=3, nneighbor=2)
     for field in _check(program, launch, data, 'empty'):
         assert not field.view(np.uint32).any()
+
+
+def test_reference_subnormal_phase_mass():
+    """A phase whose node mass is at or below the smallest normal number is absent
+    (``mpm_grid_update.static.held``): velocity 0 and no contact, though the two phases close on each other."""
+    data = _frame(2, 'subnormal')
+    names = ('mass', 'velocity', 'material', 'node_index', 'weight', 'normal', 'friction', 'particle_valid',
+             'neighbor_valid')
+    grid_mass, momentum, impulse, grid, particles = mpm_multimaterial(*(getattr(data, name) for name in names))
+    assert ((grid_mass[:, 2] > 0) & (grid_mass[:, 2] <= np.finfo(np.float32).tiny)).all()
+    assert (momentum[:, 2, :, 0] != 0).all()
+    np.testing.assert_array_equal(grid[:, 2], 0)
+    np.testing.assert_array_equal(impulse[:, 2], 0)
+    np.testing.assert_array_equal(particles[:, 3], .5 * grid[:, 1, 1])

@@ -11,6 +11,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.mpm.core.mpm_grid_to_particle import kernel as mpm_grid_to_particle
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.mpm.core.mpm_particle_advection import kernel as mpm_particle_advection
 from neuron_sim.primitives.prim_recip import emit_recip
 from neuron_sim.runtime import conv as _conv
@@ -150,7 +151,8 @@ def _deposit(cx, particle, particle_mass, velocity, node_ids):
 
 def _grid_velocity(cx):
     mass = cx.fields['grid_mass']
-    loaded = cx.binary('greater', mass, cx.binary('fill', mass, 0.))
+    # a node at or below the smallest normal float32 is empty (mpm_grid_update.static.held): its reciprocal is inf
+    loaded = cx.binary('greater', mass, cx.binary('fill', mass, NODE_TINY))
     inverse = emit_recip(cx, cx.select(loaded, mass, 1.), seed=lambda ctx, value: ctx.binary('recip_exact', value),
                          steps=0)
     for axis in range(3):

@@ -12,6 +12,7 @@ import numpy as np
 
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.primitives.vector_math import kernel as _math
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.mpm.core.mpm_quadratic_transfer import kernel as mpm_quadratic_transfer
 from neuron_sim.mpm.core.mpm_quadratic_transfer.kernel import _scratch
 from neuron_sim.primitives.prim_recip import emit_recip_or
@@ -45,8 +46,8 @@ def _wide(cx, column, width):
     return _issue(cx, 'expand', cx.temp(column.shape[0], width), column)
 
 
-def _positive(cx, value):
-    return cx.binary('greater', value, cx.binary('fill', value, 0.))
+def _positive(cx, value, floor=0.):
+    return cx.binary('greater', value, cx.binary('fill', value, floor))
 
 
 def _finite(cx, value):
@@ -204,7 +205,8 @@ def _transfer(cx, weight):
             cx.issue('add', grid_mass, grid_mass, row)
         else:
             cx.issue('copy', grid_mass, row)
-    inverse = emit_recip_or(cx, grid_mass, _positive(cx, grid_mass), 0.)
+    # a node at or below the smallest normal float32 is empty (mpm_grid_update.static.held): its reciprocal is inf
+    inverse = emit_recip_or(cx, grid_mass, _positive(cx, grid_mass, NODE_TINY), 0.)
     for axis in range(3):
         with _scratch(cx):
             speed = cx.select(updated, fields['velocity'].cols(axis), 0.)

@@ -273,10 +273,46 @@ def _seam_image(got, ref, updated, grid):
     return np.where(seam, got + shift * period, got)
 
 
-def _kernel_compare(actual, expected, grid=None):
-    """``grid`` (origin, spacing, shape, periodic) reads a position on the other face of a seam at the reference's
+def _term_scales(expected, inputs):
+    """The sum of the absolute values of the terms of each transfer sum, from the reference's stencil and grid: the
+    scale of the float32 rounding error of a sum whose terms cancel.
+
+    A float32 sum of n terms is within about n eps of the sum of their absolute values, not of its own value, and
+    the step's sums cancel: the APIC momentum ``m w (v + C r)`` of a particle on both sides of a node, the node
+    velocities of opposite sign a particle samples, and above all the affine ``sum_s v_s (x) grad w_s``, whose
+    gradients sum to 0 over the stencil, so a uniform velocity field gives an affine of 0 from terms of size
+    ``|v| / h``. Each scale propagates the one before it: the node velocity's is the momentum's over the node mass;
+    the particle velocity's and the affine's take the node velocity's scale where the sum takes the node velocity.
+    (At 4.2 m/s and spacing 0.7 the affine's terms sum to 41 per second and the simulator is 3.8e-6 from the
+    reference, 0.8 eps of that sum: inside 16 eps of it, but 2.0 times 16 eps (1 + |value|) for an affine of
+    about 0; test_seam_fold, 2026-12-28.) Each scale is at least the absolute value it bounds."""
+    mass, velocity, affine = (field.astype(float) for field in inputs[1:4])
+    source = np.nonzero(expected.weight > 0)
+    env, particle, _ = source
+    target = env, expected.node_index[source]
+    weight = expected.weight[source].astype(float)
+    terms = np.abs(affine[env, particle] * expected.relative[source].astype(float)[:, None, :]).sum(-1)
+    momentum = np.zeros(expected.grid_momentum.shape)
+    np.add.at(momentum, target, (mass[env, particle] * weight)[:, None] * (np.abs(velocity[env, particle]) + terms))
+    held = expected.grid_mass > node_floor(inputs[1], expected.updated)
+    node = np.divide(momentum, expected.grid_mass.astype(float)[..., None], out=np.zeros_like(momentum),
+                     where=held[..., None])
+    sampled = np.zeros(velocity.shape)
+    np.add.at(sampled, (env, particle), weight[:, None] * node[target])
+    derivative = np.zeros(affine.shape)
+    slope = np.abs(expected.weight_gradient[source].astype(float))
+    np.add.at(derivative, (env, particle), node[target][:, :, None] * slope[:, None, :])
+    return {'grid_momentum': momentum, 'grid_velocity': node, 'particle_velocity_new': sampled,
+            'particle_affine_new': derivative}
+
+
+def _kernel_compare(actual, expected, inputs, grid=None):
+    """Every float field within 16 float32 eps of 1 + its scale of the reference: the transfer sums' scale is the
+    sum of the absolute values of their terms (:func:`_term_scales`), every other field's its own absolute value.
+    ``grid`` (origin, spacing, shape, periodic) reads a position on the other face of a seam at the reference's
     image (:func:`_seam_image`)."""
     assert actual._fields == expected._fields
+    scales = _term_scales(expected, inputs)
     peak = absolute = 0.
     for name, got, ref in zip(actual._fields, actual, expected, strict=True):
         assert got.shape == ref.shape and got.dtype == ref.dtype, name
@@ -288,8 +324,9 @@ def _kernel_compare(actual, expected, grid=None):
         finite = np.isfinite(ref)
         np.testing.assert_array_equal(got[~finite], ref[~finite], err_msg=name)
         reference = ref[finite].astype(float)
+        scale = np.maximum(scales[name][finite], abs(reference)) if name in scales else abs(reference)
         error = abs(got[finite] - reference)
-        ratio = error / (16 * np.finfo(np.float32).eps * (1 + abs(reference)))
+        ratio = error / (16 * np.finfo(np.float32).eps * (1 + scale))
         assert ratio.max(initial=0) <= 1., (name, ratio.max(), error.max())
         peak = max(peak, ratio.max(initial=0))
         absolute = max(absolute, error.max(initial=0))
@@ -346,7 +383,7 @@ def test_roundtrip(level, nenv, shape, periodic, case, tmp_path, monkeypatch):
     monkeypatch.setattr(numpy_ref, 'run', lambda *args: pytest.fail('device path called reference'))
     actual = mixed.run(*inputs) if level == 'nki' else _compiled(inputs, expected, tmp_path, monkeypatch)
     # The seam reading is measured in the NKI simulator; on trn2 the positions match without it (_seam_image).
-    _kernel_compare(actual, expected, None if chip_rerun.active() else inputs[5:9])
+    _kernel_compare(actual, expected, inputs, None if chip_rerun.active() else inputs[5:9])
     np.testing.assert_array_equal(actual.node_index >= 0, actual.neighbor_valid)
     assert (actual.node_index[~actual.neighbor_valid] == -1).all()
     assert not actual.weight[~actual.neighbor_valid].any()
@@ -436,7 +473,7 @@ def test_seams(level, shape, periodic, origin, spacing, tmp_path, monkeypatch):
     monkeypatch.setattr(numpy_ref, 'run', lambda *args: pytest.fail('device path called reference'))
     actual = mixed.run(*inputs) if level == 'nki' else _compiled(inputs, expected, tmp_path, monkeypatch)
     assert expected.updated.all()
-    _kernel_compare(actual, expected)
+    _kernel_compare(actual, expected, inputs)
     np.testing.assert_array_equal(actual.particle_velocity_new, 0)
     np.testing.assert_array_equal(actual.particle_position, expected.particle_position, strict=True)
     period = (np.asarray(shape) * spacing).astype(np.float32)
@@ -472,7 +509,7 @@ def test_subnormal_seam(level, tmp_path, monkeypatch):
     expected = numpy_ref.run(*inputs)
     monkeypatch.setattr(numpy_ref, 'run', lambda *args: pytest.fail('device path called reference'))
     actual = mixed.run(*inputs) if level == 'nki' else _compiled(inputs, expected, tmp_path, monkeypatch)
-    _kernel_compare(actual, expected)
+    _kernel_compare(actual, expected, inputs)
     wrapped = np.where(values < 0, np.float32(0), values)
     for axis in (0, 1):
         assert_array_equal(actual.particle_position[0, :, axis], wrapped, strict=True)
@@ -531,7 +568,7 @@ def test_subnormal_node_mass(level, spacing, monkeypatch):
 
         monkeypatch.setattr(numpy_ref, 'run', lambda *args: pytest.fail('device path called reference'))
         actual = mixed.run(*inputs)
-        _kernel_compare(actual, expected)
+        _kernel_compare(actual, expected, inputs)
         assert_array_equal(actual.grid_velocity[empty], 0, strict=False)
     for name in actual._fields:
         value = getattr(actual, name)
@@ -539,18 +576,16 @@ def test_subnormal_node_mass(level, spacing, monkeypatch):
             assert np.isfinite(value).all(), name
 
 
-def _fold_inputs(shape, periodic, origin, spacing, nenv=12):
+def _fold_inputs(shape, periodic, origin, spacing, nenv=12, fast=1):
     """Particles crossing, landing on and starting on the seam of the periodic axis while they stand at a wall on the
     bounded axes, in one uniform velocity field per environment.
 
     Every particle of an environment has the velocity ``v`` along the periodic axis (none on the bounded axes) and
     no affine, so the grid velocity is ``v`` wherever there is mass and the bounded coordinates do not move. ``v``
     is positive in even environments, negative in odd ones; the step moves a particle by ``d = v dt``, an eighth to
-    a half of a spacing (|v| at most half a spacing per second, so the affine sums, which cancel, stay in the range
-    where the comparison's bound 16 eps (1 + |value|) is the float32 one; at 4.2 m/s and spacing 0.7 their terms
-    reach 41 m/s per m and the simulator is 3.8e-6 from the reference, 0.8 eps of that sum). Along the periodic axis the particles start on the lower face, on the upper face (the same
-    point), at ``d`` before the face they move toward (their exact path ends on it: the fold), half of ``d`` before
-    it, one ulp on the near side of it, and in the middle. On each bounded axis they stand outside the first node
+    a half of a spacing, times ``fast`` (:func:`test_fast_fold`). Along the periodic axis the particles start on the
+    lower face, on the upper face (the same point), at ``d`` before the face they move toward (their exact path ends
+    on it: the fold), half of ``d`` before it, one ulp on the near side of it, and in the middle. On each bounded axis they stand outside the first node
     (-1.25 and -0.5 spacings, stencils cut by the wall), on the first and last nodes, and between the last node and
     the edge of the support (size - 0.25).
     """
@@ -562,6 +597,7 @@ def _fold_inputs(shape, periodic, origin, spacing, nenv=12):
     sign = np.where(np.arange(nenv) % 2, np.float32(-1), np.float32(1))
     step = (fraction * np.broadcast_to(spacing, (3,))[axis]).astype(np.float32)
     speed = (sign * step / dt).astype(np.float32)
+    speed = (speed * fast).astype(np.float32)
     d = (speed * dt).astype(np.float32)
     toward = np.where(sign > 0, high, low)
     near = np.where(sign > 0, np.nextafter(high, low), np.nextafter(low, high))
@@ -625,7 +661,7 @@ def test_seam_fold(level, shape, periodic, origin, spacing, monkeypatch):
     actual = run(*inputs)
     lower = run(*same_point)
     if level != 'numpy':
-        _kernel_compare(actual, expected, inputs[5:9])
+        _kernel_compare(actual, expected, inputs, inputs[5:9])
     assert actual.updated.all()
     for name in ('node_index', 'neighbor_valid', 'weight_sum', 'weight', 'weight_gradient', 'relative'):
         assert_array_equal(getattr(actual, name)[:, 1], getattr(lower, name)[:, 1], strict=True, err_msg=name)
@@ -650,3 +686,19 @@ def test_seam_fold(level, shape, periodic, origin, spacing, monkeypatch):
     total = mass.astype(float).sum(1)
     _check(actual.grid_mass.sum(1), total, np.float32)
     _check(actual.grid_momentum[..., axis].sum(1), (mass * velocity[..., axis]).astype(float).sum(1), np.float32)
+
+
+@pytest.mark.simulator
+@pytest.mark.parametrize('shape,periodic,origin,spacing', FOLDS)
+def test_fast_fold(shape, periodic, origin, spacing, monkeypatch):
+    """The fold scenes at 12 times the speed (up to 12 m/s, 6 spacings a step): the kernel matches the reference
+    within the propagated bound of :func:`_kernel_compare`. The affine of a uniform field is 0 from terms that
+    cancel, and against 16 eps (1 + |value|) it was 1.50 times the bound in FTF-face (2.9e-6 off, terms summing to
+    23.5 per second, 1.0 eps of them) and 1.37 in FFT-tenths-face (2.6e-6, 20.6); against the sum of the terms the
+    largest ratio of any field is 0.14 (2026-12-28)."""
+    from neuron_sim.mpm.domain.mpm_mixed_boundary import kernel as mixed
+
+    inputs = _fold_inputs(shape, periodic, origin, spacing, fast=12)
+    expected = numpy_ref.run(*inputs)
+    monkeypatch.setattr(numpy_ref, 'run', lambda *args: pytest.fail('device path called reference'))
+    _kernel_compare(mixed.run(*inputs), expected, inputs, inputs[5:9])

@@ -478,3 +478,49 @@ def test_kernel_shared_nodes(launch, nenv):
         assert not np.array_equal(result.particle_position[-1], changed.particle_position[-1])
         for name in step.BINDING.writes:
             np.testing.assert_array_equal(getattr(result, name)[:-1], getattr(changed, name)[:-1], err_msg=name)
+
+
+
+def _light_scene():
+    """Subnormal node masses: particle 0 of 1 kg stands 2**-45 m from the origin node on all three axes, so the node
+    diagonally past it gets a weight 2**-135; in odd environments a particle of 2**-100 kg a 2**-12 fraction past a
+    node does the same. Particle 1 stands two cells away (grid 4 x 2 x 2). Particle 0 moves in environments 0 and 1
+    and rests in 2 and 3; gravity acts on every node."""
+    nenv = 4
+    state, params = _scene(np.float32, nenv, 2)
+    state.position[:, 0] = 2.**-45
+    state.position[1::2, 0] = 2.**-12
+    state.position[:, 1] = [2.5, .25, .75]
+    params.update(grid_shape=(4, 2, 2), external_force=np.zeros((nenv, 16, 3), np.float32))
+    params['mass'][:, 0] = np.where(np.arange(nenv) % 2, np.float32(2.**-100), np.float32(1))
+    params['mass'][:, 1] = .5
+    state.velocity[:2, 0] = [.25, -.5, .125]
+    state.velocity[:, 1] = [-.125, .25, .5]
+    params['gravity'][:] = [0, 0, -4]
+    expected = mpm_elastic_step(state, **params)
+    grid = expected.grid_mass
+    subnormal = (grid > 0) & (grid <= np.finfo(np.float32).tiny)
+    assert subnormal.sum(1).min() >= 1, grid  # every environment has a subnormal node mass
+    return state, params, expected, subnormal
+
+
+def test_reference_subnormal_node_mass():
+    """A node of mass at or below the smallest normal float32 (``mpm_grid_update.static.held``) is empty: velocity
+    0, no force, no gravity."""
+    _, _, expected, subnormal = _light_scene()
+    for name in ('free_velocity', 'grid_velocity'):
+        np.testing.assert_array_equal(getattr(expected, name)[subnormal], 0., err_msg=name)
+    held = expected.grid_mass > np.finfo(np.float32).tiny
+    assert np.isfinite(expected.grid_velocity).all() and (expected.grid_velocity[held, 2] != 0).all()
+
+
+@pytest.mark.simulator
+def test_subnormal_node_mass(launch):
+    """The kernel empties the same nodes and matches the reference. Before the rule it multiplied their momenta by a
+    reciprocal that overflows: inf grid velocities where particle 0 moves, NaN where it rests (0 * inf), and the
+    particles sampling them non-finite, where the reference divided (2026-12-28)."""
+    state, params, _, subnormal = _light_scene()
+    result = _advance(launch, state, params)
+    np.testing.assert_array_equal(result.grid_velocity[subnormal], 0.)
+    for name in ('particle_position', 'particle_velocity', 'velocity_gradient', 'grid_velocity', 'free_velocity'):
+        assert np.isfinite(getattr(result, name)).all(), name

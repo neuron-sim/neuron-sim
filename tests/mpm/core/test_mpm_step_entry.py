@@ -424,3 +424,37 @@ def test_compiled_rolled_nodes(fiber, monkeypatch, tmp_path_factory):
         results.append(outputs)
     for name, first, second in zip(kernel.output_names, *results, strict=True):
         _same_bits(second, first, name)
+
+
+@pytest.mark.simulator
+@pytest.mark.parametrize('fiber', [False, True])
+def test_subnormal_node_mass(fiber):
+    """A node of mass at or below the smallest normal float32 is empty (``mpm_grid_update.static.held``), velocity
+    0, in the kernel as in the reference. Particle 0 stands a 2**-12 fraction past the origin node on x and z and
+    2**-24 (environment 0) or 2**-44 (environment 1) on y, with a mass of 2**-100 or 2**-60 kg, so the node diagonally
+    past it holds 2**-136 or 2**-144 kg; particle 1 stands on the last x node and gives that node nothing. Before the
+    rule the kernel multiplied those momenta by a reciprocal that overflows: inf or NaN grid and particle values,
+    where the reference divided (2026-12-28)."""
+    from neuron_sim.runtime import conv as _conv
+    from neuron_sim.mpm.core.mpm_fiber_step_entry import reference as fiber_step
+    from neuron_sim.mpm.core.mpm_step_entry import reference as plain_step
+    from tests.support.kernel_contract_checks import simulator_only
+
+    model, plan, data = _scene(2, fiber, 1e-3)
+    data.particle_position[:, 0] = ORIGIN + SPACING * np.float32([[2.**-12, 2.**-24, 2.**-12],
+                                                                  [2.**-12, 2.**-44, 2.**-12]])
+    data.particle_position[:, 1] = [1.5, .25, .25]
+    data.particle_mass[:, 0] = [2.**-100, 2.**-60]
+    data.deformation_gradient[:, 0] = np.eye(3)
+    expected = (fiber_step if fiber else plain_step).run(model, data)
+    grid = expected.grid_mass
+    subnormal = (grid > 0) & (grid <= np.finfo(np.float32).tiny)
+    assert subnormal.sum(1).min() >= 1, grid
+    assert_array_equal(expected.free_velocity[subnormal], 0)
+    with simulator_only():
+        actual, info = _conv.run_segment(model, data, 'mpm_step_entry')
+    assert info['executed'] == 'simulator'
+    _check(plan, actual, expected)
+    assert_array_equal(actual.free_velocity[subnormal], 0)
+    for name in ('free_velocity', 'grid_velocity', 'particle_velocity', 'particle_position', 'velocity_gradient'):
+        assert np.isfinite(getattr(actual, name)).all(), name

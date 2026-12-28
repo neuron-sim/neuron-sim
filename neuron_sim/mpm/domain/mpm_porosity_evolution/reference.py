@@ -2,6 +2,8 @@
 
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import held
+
 
 def mpm_porosity_evolution(
     mass, velocity, material, node_index, weight, node_count, reference_volume, volume_ratio,
@@ -21,7 +23,10 @@ def mpm_porosity_evolution(
     Grid pore fields are current bulk volume averages. The nodal Darcy force
     on solid is viscosity * volume * porosity**2 / permeability times the
     new fluid-minus-solid velocity. Dissipation is nodal kinetic energy loss
-    before PIC. Grid mass is (env, node, 2); phase vectors append xyz.
+    before PIC. Grid mass is (env, node, 2); phase vectors append xyz. A
+    phase mass or bulk volume at or below the smallest normal number of the
+    dtype counts as none (``mpm_grid_update.static.held``: its reciprocal is
+    inf on the device): velocity 0, no exchange, pore averages 0.
     """
     dtype = mass.dtype
     grid = (len(mass), node_count)
@@ -76,12 +81,11 @@ def mpm_porosity_evolution(
     def average(field):
         total = np.zeros_like(bulk)
         np.add.at(total, (env, node), share * field[env, particle])
-        np.divide(total, bulk, out=total, where=bulk > 0)
-        return total
+        return np.divide(total, bulk, out=np.zeros_like(bulk), where=held(bulk))
 
     grid_porosity = average(porosity)
     grid_permeability = average(permeability)
-    occupied = grid_mass > 0
+    occupied = held(grid_mass)
     speed = np.zeros_like(momentum)
     speed[occupied] = momentum[occupied] / grid_mass[occupied, None]
     impulse = np.zeros_like(momentum)

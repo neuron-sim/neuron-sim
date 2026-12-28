@@ -1,5 +1,6 @@
 """Node mass floors of the MPM grid update: the mass at or below which a node takes no force (:func:`floor`,
-:func:`mass_floor`), and the mass at or below which a node of a quadratic transfer is empty (:func:`node_floor`).
+:func:`mass_floor`), the mass at or below which a node is empty in every MPM operator that forms a node velocity
+(:data:`NODE_TINY`, :func:`held`), and the higher one of a quadratic transfer (:func:`node_floor`).
 
 Host only: NumPy, no device toolchain.
 
@@ -24,8 +25,30 @@ share of mass in a stable step. ``M`` is ``lambda + 2 mu`` for a solid and the b
 largest of the scene's particles. A node at or below the floor takes no force: its velocity is ``p / m + dt g``,
 the mass-weighted mean velocity of its particles plus gravity, so it stays bounded and a body in free fall keeps
 falling at ``g``. (Zeroing such a node's velocity instead drags every particle that reaches it by its weight: a
-block whose particles sat on grid nodes fell a third as far as it should in its first 0.1 s.) Only a node of zero
-mass is empty (zero velocity).
+block whose particles sat on grid nodes fell a third as far as it should in its first 0.1 s.) Only a node of no
+mass, or of a mass at or below the smallest normal number (:func:`held`), is empty (zero velocity).
+
+Empty nodes
+-----------
+A node of mass at or below the smallest normal number of the dtype (:data:`NODE_TINY`, 2**-126 or 1.2e-38 kg in
+float32) is empty in the grid update and in every MPM operator that forms a node velocity from a node mass, on every
+device: velocity 0, as a node of no mass. The kernels multiply by a reciprocal of the mass; a subnormal mass's
+reciprocal overflows (inf, and NaN where the momentum is 0), where the reference's division gave a finite velocity.
+Above it the reciprocal is at most 2**126, finite, and ``p / m`` is a weighted mean of particle velocities. Such a
+node is not one the floor above protects: a particle of mass ``m_p`` reaches it through a weight of at most
+``NODE_TINY / m_p``, below eps**3 (2**-69) of float32 for every particle heavier than 2**-57 kg (7e-18 kg), so zeroing
+it changes a particle velocity by less than eps**3 of the node velocity, where the light nodes of the floor carry
+weights up to the CFL number squared. Subnormal node masses come from light particles, or from a particle a few ulps
+from a node on two or three axes (weights that are products of factors of order eps), or from a coordinate within a
+subnormal distance of the grid origin. The rule needs no particle masses, so the standalone grid update and the
+operators that read a grid mass use it as they are, and it adds no instruction to the step kernels: they compare the
+mass with ``NODE_TINY`` where they compared it with 0 (``mpm_multimaterial``, which had multiplied by the reciprocal
+of every phase mass, masks it now: two instructions). :func:`node_floor`, eps**3 of the lightest particle and at least
+``NODE_TINY``, is the higher floor of ``mpm_mixed_boundary`` and ``mpm_periodic_transfer``, whose quadratic weights an
+ulp off a half-node are of order eps**2 and whose kernels reduce the particle masses anyway; in the step its relative
+part would add a minimum over the particles (across partitions in the wide and stream steps) and keep no further
+reciprocal finite. Without ``mpm_mass_floor`` (0), a node of normal but small mass still takes its full force and can
+overflow on every device, reference included: that is the instability the floor above removes.
 
 Settings
 --------
@@ -41,6 +64,8 @@ MARGIN = 4.0
 """The floor over the one-particle stability bound ``dt**2 V_p M / (4 h**2)``."""
 NODE_SHARE = float(np.finfo(np.float32).eps) ** 3
 """:func:`node_floor` over the lightest particle in float32 (2**-69); eps**3 of the dtype in general."""
+NODE_TINY = float(np.finfo(np.float32).tiny)
+"""The float32 node mass (2**-126 kg, the smallest normal number) at or below which a node is empty (:func:`held`)."""
 
 
 def floor(reference_volume, lame_lambda, shear_modulus, bulk_modulus, dt, spacing):
@@ -117,3 +142,11 @@ def node_floor(mass, updated):
     dtype = mass.dtype
     lightest = np.where(updated, mass, np.inf).min(axis=-1, initial=np.inf)
     return np.maximum(lightest * np.finfo(dtype).eps ** 3, np.finfo(dtype).tiny).astype(dtype)[:, None]
+
+
+def held(mass):
+    """True where a node holds mass: above the smallest normal number of ``mass``'s dtype (:data:`NODE_TINY` in
+    float32). Elsewhere the node is empty, velocity 0, in the grid update and every MPM operator that forms a node
+    velocity from a node mass ("Empty nodes" above)."""
+    mass = np.asarray(mass)
+    return mass > np.finfo(mass.dtype).tiny

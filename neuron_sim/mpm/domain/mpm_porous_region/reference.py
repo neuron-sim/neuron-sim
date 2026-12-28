@@ -3,6 +3,7 @@
 import numpy as np
 
 from neuron_sim.mpm.core.mpm_grid_to_particle.reference import mpm_grid_to_particle
+from neuron_sim.mpm.core.mpm_grid_update.static import held
 
 
 def mpm_porous_region(
@@ -19,7 +20,9 @@ def mpm_porous_region(
     Each relative principal speed is divided by 1 + dt * drag (rates in 1/s).
     Each region receives the opposite momentum change and records the kinetic
     energy lost in its own frame. Disabled regions are ignored. Empty nodes
-    keep their momentum but have zero velocity. Zero rates or dt do no work.
+    keep their momentum but have zero velocity; a node of mass at or below the
+    smallest normal number of the dtype is empty (``mpm_grid_update.static.held``).
+    Zero rates or dt do no work.
     """
     dtype = mass.dtype
     if dtype not in (np.float32, np.float64) or mass.ndim != 2 or enabled.ndim != 2 or len(enabled) != len(mass):
@@ -54,6 +57,7 @@ def mpm_porous_region(
     if not np.isfinite(time) or not np.isfinite(dt) or dt < 0:
         raise ValueError('expected finite time and finite nonnegative dt')
 
+    occupied = held(mass)
     updated = momentum.copy()
     velocity = np.zeros_like(momentum)
     velocity[occupied] = momentum[occupied] / mass[occupied, None]

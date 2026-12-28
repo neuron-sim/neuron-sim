@@ -2,6 +2,7 @@
 
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import held
 from neuron_sim.primitives.vector_math.reference import norm, normalize_with_norm
 
 
@@ -15,12 +16,13 @@ def mpm_phase_exchange(
     at the grid point (not derivatives with respect to particle coordinates).
     Sweep pairs once in lexicographic order, skipping absent phases and
     directions shorter than 1e-15. Nonnegative friction broadcasts to (env, node). Empty phases
-    retain their momentum but have zero velocity. Real arrays share precision.
+    retain their momentum but have zero velocity; a phase mass at or below the smallest normal
+    number of the dtype is empty (``mpm_grid_update.static.held``). Real arrays share precision.
 
     Material and particle_valid are (env, particle); node_index, weight and
     neighbor_valid append a slot axis. Sum valid positive weights as supplied.
     """
-    occupied = mass > 0
+    occupied = held(mass)
     friction = np.broadcast_to(np.asarray(friction, dtype=mass.dtype), mass.shape[:2])
     velocity = np.zeros_like(momentum)
     gradient = np.zeros_like(momentum)

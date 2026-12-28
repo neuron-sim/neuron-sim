@@ -401,3 +401,39 @@ def test_moving_tail(launch):
         result = _frame(launch, kernel, grid, position, mass, velocity, mass > 0, dt)
         position, velocity = result.particle_position, result.particle_velocity_new
     assert result.node_index[-1, 0, 0] != result.node_index[0, 0, 0]
+
+
+def _light_particle():
+    """A particle of 2**-60 kg a 2**-12 fraction past a half-node on every axis: its far node (3, 3, 2) gets a
+    quadratic weight 0.5 (2**-12)**2 per axis, 2**-75, and a subnormal mass of 2**-135 kg."""
+    delta = 2.**-12
+    position = (np.array([[[1.5 + delta, 1.5 + delta, .5 + delta]]]) + KERNEL_ORIGIN).astype(np.float32)
+    mass = np.full((1, 1), 2.**-60, np.float32)
+    velocity = np.array([[[-2., 4., 1.]]], np.float32)
+    return position, mass, velocity
+
+
+def test_reference_subnormal_node_mass():
+    """A node of mass at or below the smallest normal float32 is empty (``mpm_grid_update.static.held``)."""
+    position, mass, velocity = _light_particle()
+    result = run(position, mass, velocity, mass > 0, KERNEL_ORIGIN, 1., KERNEL_SHAPE, .125)
+    subnormal = (result.grid_mass > 0) & (result.grid_mass <= np.finfo(np.float32).tiny)
+    assert subnormal.sum() == 1
+    assert_array_equal(result.grid_velocity[subnormal], 0)
+    assert np.isfinite(result.particle_velocity_new).all()
+
+
+@pytest.mark.simulator
+def test_kernel_subnormal_node_mass(launch):
+    """The kernel empties the same node. Before the rule it multiplied its momentum by a reciprocal that overflows:
+    an infinite grid velocity, sampled into the particle velocity and position (2026-12-28)."""
+    from neuron_sim.mpm.core.mpm_quadratic_transfer.kernel import Grid, build
+
+    grid = Grid(1, KERNEL_ORIGIN, 1., KERNEL_SHAPE)
+    position, mass, velocity = _light_particle()
+    result = _frame(launch, build(grid), grid, position, mass, velocity, mass > 0, .125)
+    subnormal = (result.grid_mass > 0) & (result.grid_mass <= np.finfo(np.float32).tiny)
+    assert subnormal.sum() == 1
+    assert_array_equal(result.grid_velocity[subnormal], 0)
+    for field in (result.grid_velocity, result.particle_velocity_new, result.particle_position):
+        assert np.isfinite(field).all()

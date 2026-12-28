@@ -225,6 +225,45 @@ def test_kernel_empty_nodes_never_divide():
     np.testing.assert_array_equal(actual, np.zeros_like(momentum), strict=True)
 
 
+def _subnormal_nodes(dtype):
+    """Masses 2**-149 (the smallest subnormal float32), 1e-39 and the smallest normal float32 itself, empty under
+    the rule of ``static.held``, then 2**-125 and 1, held; momenta of the same size or larger, a force on every
+    node."""
+    tiny = float(np.finfo(np.float32).tiny)
+    mass = np.array([[2.**-149, 1e-39, tiny, 2 * tiny, 1.]], dtype=dtype)
+    momentum = np.array([[[-2.**-149, 2.**-149, 0], [1e-40, 0, 0], [tiny, 0, 0], [tiny, -tiny, 0], [1, 2, 3]]],
+                        dtype=dtype)
+    force = np.full_like(momentum, 2.**-130)
+    return mass, momentum, force, np.array([0, 0, -8], dtype=dtype), dtype(.25)
+
+
+def test_reference_subnormal_nodes_are_empty(dtype):
+    """A node at or below the smallest normal number of the dtype has velocity 0 (in float32 the first three; in
+    float64 none of them, all are normal there); every other node's velocity is the quotient as before."""
+    mass, momentum, force, gravity, dt = _subnormal_nodes(dtype)
+    tiny = np.finfo(dtype).tiny
+    actual = mpm_grid_update(mass, momentum, force, gravity, dt)
+    empty = mass <= tiny
+    np.testing.assert_array_equal(actual[empty], 0, strict=False)
+    held = ~empty
+    expected = (momentum[held] + dt * force[held]) / mass[held][:, None] + dt * gravity
+    np.testing.assert_array_equal(actual[held], expected.astype(dtype), strict=True)
+
+
+@pytest.mark.simulator
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+def test_kernel_subnormal_nodes_are_empty():
+    """The kernel empties the same nodes. Before the rule it treated every nonzero mass as held and multiplied by
+    a reciprocal that overflows: -inf, inf and nan at the masses 2**-149 and 1e-39 where the reference had
+    -0.2 and 0.1 (2026-12-28)."""
+    from neuron_sim.mpm.core.mpm_grid_update.kernel import build
+
+    mass, momentum, force, gravity, dt = _subnormal_nodes(np.float32)
+    actual = check(build(nnode=5), mass, momentum, force, gravity, dt)
+    assert np.isfinite(actual).all()
+    np.testing.assert_array_equal(actual[0, :3], 0, strict=False)
+
+
 @pytest.mark.simulator
 @pytest.mark.filterwarnings("error::RuntimeWarning")
 def test_kernel_mass_floor_matches_the_reference():

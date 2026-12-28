@@ -10,6 +10,7 @@ import numpy as np
 
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.mpm.core.mpm_grid_to_particle import kernel as mpm_grid_to_particle
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY, held
 from neuron_sim.primitives.prim_recip import emit_recip
 from neuron_sim.primitives.prim_rsqrt import emit_rsqrt
 from neuron_sim.types import Binding, make_data_class
@@ -179,7 +180,8 @@ def emit(cx):
     nodes, width = enabled.shape
     work = _Work(cx)
     op = work.op
-    occupied = op('greater', mass, op('fill', mass, 0.))
+    # a node at or below the smallest normal float32 is empty (mpm_grid_update.static.held): its reciprocal is inf
+    occupied = op('greater', mass, op('fill', mass, NODE_TINY))
     free = work.masked(work.scale(momentum, work.inverse(work.choose(occupied, mass, 1.))), occupied)
     active = work.scale(op('copy', enabled), occupied)
     count = work.own(cx.temp(nodes, 1))
@@ -316,7 +318,7 @@ def prepare(mass, momentum, direction, wall_velocity, enabled, node_index, weigh
         return np.broadcast_to(value[:, None] if value.ndim == 3 else value, (*enabled.shape, 3))
 
     direction, wall_velocity = expand(direction), expand(wall_velocity)
-    if (enabled & (mass > 0)[..., None] & (direction == 0).all(axis=-1)).any():
+    if (enabled & held(mass)[..., None] & (direction == 0).all(axis=-1)).any():
         raise ValueError('active constraints require nonzero directions')
     if not boundaries:
         enabled = np.zeros((*mass.shape, 1), bool)

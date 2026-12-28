@@ -59,8 +59,8 @@ glue of each operator, in ``neuron_sim.mpm.wiring``, says what it reads and writ
 
 ``Options(terms=...)`` names operators that run after every step, on the stencil of the step just
 taken, on the host, on every device (on ``'trainium'`` they read the MPM frame from the resident batch
-and write it back). ``mpm_heat_transfer`` launches its operator on the Sim's device (its kernel on
-``'simulator'`` and ``'trainium'``); the other terms run their NumPy references:
+and write it back). ``mpm_heat_transfer`` and ``mpm_directional_heat`` launch their operators on the
+Sim's device (their kernels on ``'simulator'`` and ``'trainium'``); the other terms run their NumPy references:
 
 after           heat terms on the particle temperature: ``mpm_heat_transfer``,
                 ``mpm_directional_heat``, ``mpm_gap_conductance``, ``mpm_contact_heat_network``,
@@ -289,8 +289,8 @@ OPERATORS = {
     'mpm_damage': Stage('step', option='stress', value='mpm_damage'),
     'mpm_deviatoric_plasticity': Stage('step', option='stress', value='mpm_deviatoric_plasticity'),
     'mpm_directional_heat': Stage(
-        'after', reads=_frame(*_STENCIL, 'weight_gradient', 'deformation_gradient', 'reference_volume',
-                              'reference_axes'),
+        'after', reads={**_frame(*_STENCIL, 'weight_gradient', 'deformation_gradient', 'reference_volume',
+                                 'reference_axes'), 'device': 'device'},
         writes={'temperature': 'state.temperature'}, constants=('specific_heat', 'conductivity'),
         entry=mpm_directional_heat.run),
     'mpm_domain_transfer': Stage('step', option='transfer', value='mpm_domain_transfer'),

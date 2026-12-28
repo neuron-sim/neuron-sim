@@ -8,7 +8,8 @@ wrap them bit for bit alike into [0, period), also with spacings that are not fl
 
 The ``subnormal_node_mass`` and ``clipped-tenth`` cases give nodes subnormal masses, below the node floor (velocity
 0 on every device), and the ``seam_fold`` cases move particles across and onto the seam of one periodic axis while
-they stand at walls on the others.
+they stand at walls on the others; ``fast_fold`` runs those at 12 times the speed, where the affine sums cancel
+terms of up to 24 per second.
 """
 
 import pytest

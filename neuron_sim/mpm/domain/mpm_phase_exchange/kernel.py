@@ -9,6 +9,7 @@ import numpy as np
 
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.mpm.core.mpm_grid_to_particle import kernel as mpm_grid_to_particle
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.primitives.prim_recip import emit_recip
 from neuron_sim.primitives.prim_rsqrt import emit_rsqrt
 from neuron_sim.types import Binding
@@ -137,9 +138,11 @@ def emit(cx):
     mass, momentum, gradient = (cx.fields[name] for name in BINDING.reads[:3])
     outgoing, impulse, velocity, _ = (cx.fields[name] for name in BINDING.writes)
     nodes, phases = mass.shape
-    zero = cx.binary('fill', mass, 0.)
-    occupied = cx.binary('greater', mass, zero)
-    cx.release(zero)
+    # a phase mass at or below the smallest normal float32 is absent (mpm_grid_update.static.held): its reciprocal
+    # is inf
+    tiny = cx.binary('fill', mass, NODE_TINY)
+    occupied = cx.binary('greater', mass, tiny)
+    cx.release(tiny)
     safe = cx.select(occupied, mass, 1.)
     inverse = _inverse(cx, safe)
     cx.release(safe)

@@ -404,3 +404,36 @@ def test_kernel_refuses_a_model_stored_with_another_partitions_count():
         stream.build(model, 2)
     with pytest.raises(ValueError, match='does not stream'):
         stream.build(_model(GRID, 1000, stream=False))
+
+
+@pytest.mark.simulator
+def test_subnormal_node_mass():
+    """A node of mass at or below the smallest normal float32 is empty (``mpm_grid_update.static.held``), velocity
+    0, in the streamed kernel as in the reference, also through the ground plane. In environment 0 a particle of
+    2**-100 kg stands a 2**-12 fraction past its base node on every axis: the node diagonally past it, which no other
+    particle reaches, holds 2**-136 kg. Before the rule the kernel multiplied that momentum by a reciprocal that overflows (2026-12-28)."""
+    model = _model((8, 8, 8), 288, partitions=32, rows=2)
+    plan, data = _cube(model, 2, seed=1, side=6)
+    lone = 0
+    cell = np.floor((data.particle_position[0, lone] - ORIGIN) / SPACING)
+    data.particle_position[0, lone] = ORIGIN + (cell + np.float32(2.**-12)) * SPACING
+    data.particle_mass[0, lone] = 2.**-100
+    # no other particle reaches the node diagonally past it; no stress and no external force on the lone particle's
+    # nodes: without mpm_mass_floor a node of 1e-31 kg would take them in full and overflow on every device,
+    # reference included (the instability the mass floor removes)
+    bases = np.floor((data.particle_position[0] - ORIGIN) / SPACING)
+    data.particle_valid[0] &= ~((bases >= cell) & (bases <= cell + 1)).all(-1)
+    data.particle_valid[0, lone] = True
+    data.deformation_gradient[0, lone] = np.eye(3)
+    data.external_force[0] = 0
+    expected = _reference(model, data)
+    grid = expected.grid_mass
+    subnormal = (grid > 0) & (grid <= np.finfo(np.float32).tiny)
+    assert subnormal[0].sum() == 1 and not subnormal[1].any(), grid[0][grid[0] > 0]
+    assert_array_equal(expected.free_velocity[subnormal], 0)
+    actual = _run(model, data)
+    _close(plan, actual, expected)
+    for name in ('free_velocity', 'grid_velocity', 'particle_velocity', 'particle_position'):
+        assert np.isfinite(getattr(actual, name)).all(), name
+    assert_array_equal(actual.free_velocity[subnormal], 0)
+    assert_array_equal(actual.grid_velocity[subnormal], 0)

@@ -359,3 +359,44 @@ def test_nki_reject_active_index(name, value):
     kernel = build(nnode=8, nphase=3, nparticle=7, nneighbor=3)
     with pytest.raises(IndexError, match='active'):
         next(kernel.batches(data))
+
+
+def _subnormal_inputs():
+    """Subnormal phase masses: phase 1 of node 0 (moving, closing on phase 0: an exchange if it counted), phase 2
+    of node 6 (at rest) and phase 0 of node 7 (the smallest subnormal), in every environment; one node 6 phase 0
+    at exactly the smallest normal mass."""
+    inputs = list(_inputs(4))
+    mass, momentum = inputs[0], inputs[1]
+    mass[:, 0, 1] = 1e-40
+    momentum[:, 0, 1] = [-3e-40, 1e-40, 0]
+    mass[:, 6, 2] = 3e-39
+    momentum[:, 6, 2] = 0
+    mass[:, 7, 0] = 2.**-149
+    mass[3, 6, 0] = np.finfo(np.float32).tiny
+    return tuple(inputs)
+
+
+def test_reference_subnormal_phase_mass():
+    """A phase mass at or below the smallest normal number is absent (``mpm_grid_update.static.held``): velocity 0,
+    no exchange, momentum kept."""
+    inputs = _subnormal_inputs()
+    outgoing, impulse, velocity, _ = mpm_phase_exchange(*inputs)
+    absent = (inputs[0] > 0) & (inputs[0] <= np.finfo(np.float32).tiny)
+    assert absent.sum() == 13
+    np.testing.assert_array_equal(velocity[absent], 0)
+    np.testing.assert_array_equal(impulse[absent], 0)
+    np.testing.assert_array_equal(outgoing[absent], inputs[1][absent])
+
+
+def test_subnormal_phase_mass(level, tmp_path):
+    """The kernel leaves the same phases absent. Before the rule it multiplied their momenta and mass gradients by
+    a reciprocal that overflows: inf and NaN velocities, impulses and particle velocities (2026-12-28)."""
+    from neuron_sim.mpm.domain.mpm_phase_exchange.kernel import build
+
+    kernel = build(nnode=8, nphase=3, nparticle=7, nneighbor=3)
+    inputs, outputs, expected = _launch(kernel, _subnormal_inputs(), level, tmp_path)
+    absent = (inputs[0] > 0) & (inputs[0] <= np.finfo(np.float32).tiny)
+    for output, reference in zip(outputs, expected, strict=True):
+        assert np.isfinite(output).all()
+        _check(output, reference)
+    np.testing.assert_array_equal(outputs[2][absent], 0)

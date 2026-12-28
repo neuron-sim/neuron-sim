@@ -5,6 +5,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.runtime.conv import CAPACITY, CapacityError, Context, Kernel, execute_ops
 from neuron_sim.primitives.prim_recip import emit_recip_or
 from neuron_sim.primitives.prim_rsqrt import emit_rsqrt
@@ -113,9 +114,10 @@ def _plane(cx, plane, occupied, ones):
 def emit(cx):
     mass, momentum, velocity, impulse = (cx.fields[name] for name in ('mass', 'momentum', 'velocity', 'impulse'))
     cx.issue('copy', impulse, momentum)
-    zero = cx.binary('fill', mass, 0.)
-    occupied = cx.binary('greater', mass, zero)
-    cx.release(zero)
+    # a node at or below the smallest normal float32 is empty (mpm_grid_update.static.held): its reciprocal is inf
+    tiny = cx.binary('fill', mass, NODE_TINY)
+    occupied = cx.binary('greater', mass, tiny)
+    cx.release(tiny)
     inverse = emit_recip_or(cx, mass, occupied, 0., seed=lambda ctx, value: ctx.binary('recip_exact', value), steps=0)
     cx.issue('fill', velocity, velocity, 0.)
     for axis in range(3):
