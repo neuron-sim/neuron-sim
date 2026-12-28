@@ -637,6 +637,12 @@ simulator or a chip.
   trn2 and in the simulator. Both now fold a remainder equal to the period to 0; interior particles keep their
   bits. New cases put particles on, one ulp beside and several periods out of every face, and a subnormal distance
   below a face; the chip matches the reference bit for bit there. The status stays "chip".
+- `mpm_mixed_boundary` also keeps a wrapped particle off the upper face when the origin plus its remainder rounds
+  there: with origin 2 and period 1.5, a particle one ulp below 2 has the remainder 1.5 - 2**-23, inside, but
+  2 + (1.5 - 2**-23) is 3.5, the upper face. The reference, the NKI simulator and trn2 all stored it there (155 of
+  2322 periodic coordinates of a seam case with origin (2, 6, 2.5), every axis). That is the seam, so the particle
+  now goes on the lower face, the origin. A new seam case with that origin fails on the previous kernel and on the
+  previous reference; the chip matches the reference bit for bit there.
 - `joint_state_delta` on `"trainium"`: the velocity divides with `prim_recip.emit_div_rounded`, so -14 / 2 reads -7.
   Before, the chip gave -6.9999995.
 - `narrowphase_capsule_capsule` on `"trainium"`: the closest-point weights divide as the reference does. Before, two

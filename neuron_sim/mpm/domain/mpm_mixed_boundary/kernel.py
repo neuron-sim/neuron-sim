@@ -252,7 +252,11 @@ def _sample(cx, axes, positive, updated, gradients):
             period = _period(size, step)
             local = op('offset', cx.select(updated, advanced, start), -start)
             outside = op('add', op('lt', local, 0.), op('ge', local, period))
-            advanced = cx.select(outside, op('offset', _wrap(cx, local, period), start), advanced)
+            # origin + a remainder just below the period can round to the upper face itself (origin 2, period 1.5:
+            # 2 + (1.5 - 2**-23) is 3.5); that is the seam too, so the particle goes on the lower face, the origin.
+            moved = op('offset', _wrap(cx, local, period), start)
+            moved = cx.select(op('lt', op('offset', moved, -start), period), moved, start)
+            advanced = cx.select(outside, moved, advanced)
         cx.issue('copy', fields['particle_position'].cols(axis), cx.select(updated, advanced, position))
 
 

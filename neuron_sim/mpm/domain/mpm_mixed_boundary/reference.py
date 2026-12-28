@@ -134,6 +134,10 @@ def run(position, mass, velocity, affine, valid, origin, spacing, grid_shape, pe
     wrap = updated[..., None] & periodic
     displacement = np.where(wrap, advanced, origin) - origin
     outside = wrap & ((displacement < 0) | (displacement >= period))
-    advanced = np.where(outside, origin + _wrap(displacement, period, outside), advanced)
+    # origin + a remainder just below the period can round to the upper face itself (origin 2, period 1.5:
+    # 2 + (1.5 - 2**-23) is 3.5); that is the seam too, so the particle goes on the lower face, the origin.
+    moved = origin + _wrap(displacement, period, outside)
+    moved = np.where(moved - origin < period, moved, origin)
+    advanced = np.where(outside, moved, advanced)
     return Transfer(index, inside, total, weight, gradient, relative, updated, grid_mass, momentum, grid_velocity,
                     new_velocity, new_affine, advanced)
