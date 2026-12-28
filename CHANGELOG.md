@@ -628,6 +628,15 @@ simulator or a chip.
   (a kernel that left a particle a period outside the domain with a compensating count would pass otherwise). A
   new case puts particles on, one ulp beside and several periods out of every face; the chip matches the reference
   bit for bit there.
+- `mpm_mixed_boundary` wraps a particle a fraction of an ulp below a periodic face onto that face, 0, in the
+  reference, the NKI simulator and on `"trainium"`. The reference wrapped with `np.remainder`, which rounds such a
+  remainder to the period itself, so it left the particle on the opposite face, outside [0, period), a whole
+  period from the kernel (104 of 1548 periodic coordinates of a measured seam case, ratio 3.1e5, on trn2 and in
+  the simulator alike). The kernel corrected that case, but a subnormal displacement (-2**-149 below a face at 0)
+  has a quotient that underflows to -0, so it added one period back and also left the particle at the period, on
+  trn2 and in the simulator. Both now fold a remainder equal to the period to 0; interior particles keep their
+  bits. New cases put particles on, one ulp beside and several periods out of every face, and a subnormal distance
+  below a face; the chip matches the reference bit for bit there. The status stays "chip".
 - `joint_state_delta` on `"trainium"`: the velocity divides with `prim_recip.emit_div_rounded`, so -14 / 2 reads -7.
   Before, the chip gave -6.9999995.
 - `narrowphase_capsule_capsule` on `"trainium"`: the closest-point weights divide as the reference does. Before, two

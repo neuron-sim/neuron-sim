@@ -309,3 +309,97 @@ def test_roundtrip(level, nenv, shape, periodic, case, tmp_path, monkeypatch):
     if case == 'seam':
         assert actual.particle_position[0, 0, 1] < inputs[5][1] + 1.
         assert actual.particle_position[0, 0, 2] > inputs[5][2] + 2.
+
+
+SEAM_ORIGIN = np.array([-.5, 2., -1.], np.float32)
+SEAM_SPACING = np.array([.5, 2., 1.], np.float32)
+
+
+def test_float32_seam_rounding():
+    """One float32 ulp below each lower face of a (3, 2, 3) grid: -0.5 - 2**-24, 2 - 2**-23 and -1 - 2**-23 leave the
+    remainders 1.5 - 2**-24, 4 - 2**-23 and 3 - 2**-23, ties that round to the even period itself. The point is on the
+    face: it advects to the origin, and its stencil is that of the face."""
+    below = np.nextafter(SEAM_ORIGIN, np.float32(-np.inf))
+
+    def step(point):
+        return mixed.run(point[None, None], np.ones((1, 1), np.float32), np.zeros((1, 1, 3), np.float32),
+                         np.zeros((1, 1, 3, 3), np.float32), np.ones((1, 1), bool), SEAM_ORIGIN, SEAM_SPACING,
+                         (3, 2, 3), (True, True, True), np.ones(1, np.float32))
+
+    result, face = step(below), step(SEAM_ORIGIN)
+    assert_array_equal(result.particle_position, SEAM_ORIGIN[None, None], strict=True)
+    for name in ('node_index', 'weight', 'weight_gradient', 'relative'):
+        assert_array_equal(getattr(result, name), getattr(face, name), strict=True, err_msg=name)
+
+
+def _seam_inputs(nenv, shape, periodic):
+    """Particles at rest on, one ulp beside, and several periods out of each periodic face; inside on bounded axes.
+
+    A particle at rest samples exactly zero velocity, so the advected position is the start position bit for bit and
+    each wrap sees its coordinate unrounded. With 3, 2 and 3 nodes, one ulp below each lower face the remainder
+    rounds to the period itself (``test_float32_seam_rounding``).
+    """
+    period = (np.asarray(shape) * SEAM_SPACING).astype(np.float32)
+    faces = [SEAM_ORIGIN + turns * period for turns in (0, 1, -1, 3, -5)]
+    kinds = np.stack([*faces, *(np.nextafter(face, np.float32(direction)) for direction in (-np.inf, np.inf)
+                                for face in faces)]).astype(np.float32)
+    env, particle, axis = np.ogrid[:nenv, :6, :3]
+    position = kinds[(env + 3 * particle + 5 * axis) % len(kinds), axis]
+    position = np.where(periodic, position, SEAM_ORIGIN + .375 * period).astype(np.float32)
+    mass = np.broadcast_to(np.arange(1, 7, dtype=np.float32), (nenv, 6)).copy()
+    velocity = np.zeros((nenv, 6, 3), np.float32)
+    affine = np.zeros((nenv, 6, 3, 3), np.float32)
+    dt = ((1 + np.arange(nenv) % 3) / 4).astype(np.float32)
+    return position, mass, velocity, affine, np.ones(mass.shape, bool), SEAM_ORIGIN, SEAM_SPACING, shape, periodic, dt
+
+
+@pytest.mark.parametrize('shape,periodic', [((3, 2, 3), (True, True, False)), ((3, 2, 3), (True, False, True)),
+                                            ((1, 2, 3), (True, True, True))])
+@pytest.mark.parametrize('level', [pytest.param('nki', marks=pytest.mark.simulator),
+                                   pytest.param('trn2', marks=pytest.mark.compiled)])
+def test_seams(level, shape, periodic, tmp_path, monkeypatch):
+    """Every device wraps a particle exactly onto [0, period): bit for bit alike, interior particles untouched."""
+    from neuron_sim.mpm.domain.mpm_mixed_boundary import kernel as mixed
+
+    inputs = _seam_inputs(129, shape, periodic)
+    position = inputs[0]
+    expected = numpy_ref.run(*inputs)
+    monkeypatch.setattr(numpy_ref, 'run', lambda *args: pytest.fail('device path called reference'))
+    actual = mixed.run(*inputs) if level == 'nki' else _compiled(inputs, expected, tmp_path, monkeypatch)
+    assert expected.updated.all()
+    _kernel_compare(actual, expected)
+    np.testing.assert_array_equal(actual.particle_velocity_new, 0)
+    np.testing.assert_array_equal(actual.particle_position, expected.particle_position, strict=True)
+    period = (np.asarray(shape) * SEAM_SPACING).astype(np.float32)
+    local = actual.particle_position - SEAM_ORIGIN
+    flags = np.asarray(periodic)
+    assert ((local >= 0) & (local < period) | ~flags).all()
+    start = position - SEAM_ORIGIN
+    interior = (start >= 0) & (start < period) | ~flags
+    np.testing.assert_array_equal(actual.particle_position[interior], position[interior], strict=True)
+    turns = np.round((start - local).astype(float) / period)
+    error = np.abs(local.astype(float) + turns * period - start)
+    assert (error <= np.spacing(np.maximum(np.abs(start), period))).all()
+
+
+@pytest.mark.parametrize('level', [pytest.param('nki', marks=pytest.mark.simulator),
+                                   pytest.param('trn2', marks=pytest.mark.compiled)])
+def test_subnormal_seam(level, tmp_path, monkeypatch):
+    """A subnormal displacement below a face at origin 0: its quotient by the period underflows to -0, so the count of
+    periods is 0 and adding one period back gives the period itself. Every device folds it to the face, 0; the
+    kernel without that fold left -2**-149 at 3 on trn2 (2026-12-28) and in the simulator, outside [0, 3)."""
+    from neuron_sim.mpm.domain.mpm_mixed_boundary import kernel as mixed
+
+    values = np.array([-2.**-149, -1e-40, -2.**-126, 0., 2.**-149, -2.**-25, 3 - 2.**-22], np.float32)
+    position = np.stack([values, values, np.ones_like(values)], -1)[None]
+    mass = np.ones(position.shape[:2], np.float32)
+    inputs = (position, mass, np.zeros_like(position), np.zeros((*position.shape, 3), np.float32), mass > 0,
+              np.zeros(3, np.float32), np.array([1., 1.5, 1.], np.float32), (3, 2, 3), (True, True, False),
+              np.ones(1, np.float32))
+    expected = numpy_ref.run(*inputs)
+    monkeypatch.setattr(numpy_ref, 'run', lambda *args: pytest.fail('device path called reference'))
+    actual = mixed.run(*inputs) if level == 'nki' else _compiled(inputs, expected, tmp_path, monkeypatch)
+    _kernel_compare(actual, expected)
+    wrapped = np.where(values < 0, np.float32(0), values)
+    for axis in (0, 1):
+        assert_array_equal(actual.particle_position[0, :, axis], wrapped, strict=True)

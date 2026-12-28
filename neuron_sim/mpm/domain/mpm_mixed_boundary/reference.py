@@ -27,6 +27,17 @@ class Transfer(NamedTuple):
     particle_position: np.ndarray
 
 
+def _wrap(local, period, where=True):
+    """The remainder of ``local`` in [0, period) where ``where`` holds; ``local`` elsewhere.
+
+    A coordinate a fraction of an ulp below a seam has a remainder that rounds to the period itself
+    (``np.float32(-1.2e-7) % 3`` is 3): that is the seam, so the remainder is 0, as on the kernel.
+    """
+    remainder = np.remainder(local, period, where=where, out=local.copy())
+    remainder[where & (remainder >= period)] = 0
+    return remainder
+
+
 def _mixed_stencil(coord, active, shape, periodic, spacing):
     """Normalize each factor of the tensor product, differentiating its denominator."""
     dtype = coord.dtype
@@ -101,7 +112,7 @@ def run(position, mass, velocity, affine, valid, origin, spacing, grid_shape, pe
     active = valid & (mass > 0)
     period = shape.astype(dtype) * spacing
     local = np.where(active[..., None], position, origin) - origin
-    local[..., periodic] %= period[periodic]
+    local[..., periodic] = _wrap(local[..., periodic], period[periodic])
     index, inside, total, weight, gradient, relative = _mixed_stencil(local / spacing, active, shape, periodic, spacing)
     updated = (weight > 0).any(-1)
     grid_mass = np.zeros((len(position), count), dtype=dtype)
@@ -123,7 +134,6 @@ def run(position, mass, velocity, affine, valid, origin, spacing, grid_shape, pe
     wrap = updated[..., None] & periodic
     displacement = np.where(wrap, advanced, origin) - origin
     outside = wrap & ((displacement < 0) | (displacement >= period))
-    np.remainder(displacement, period, where=outside, out=displacement)
-    advanced = np.where(outside, origin + displacement, advanced)
+    advanced = np.where(outside, origin + _wrap(displacement, period, outside), advanced)
     return Transfer(index, inside, total, weight, gradient, relative, updated, grid_mass, momentum, grid_velocity,
                     new_velocity, new_affine, advanced)
