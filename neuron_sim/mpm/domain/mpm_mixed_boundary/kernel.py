@@ -76,11 +76,23 @@ def _floor(cx, value):
 
 
 def _wrap(cx, value, period):
+    """The remainder of ``value`` in [0, period), from one floored count of periods.
+
+    The quotient may round across an integer, so the remainder is corrected by one period either way. Adding the
+    period back to a remainder a fraction of an ulp below 0 rounds to the period itself: that is the seam, so the
+    remainder is 0, as in the reference.
+    """
     op = cx.binary
     turns = _floor(cx, op('scale', value, 1. / period))
     rest = op('sub', value, op('scale', turns, period))
     rest = op('sub', rest, op('scale', op('ge', rest, period), period))
-    return op('add', rest, op('scale', op('lt', rest, 0.), period))
+    rest = op('add', rest, op('scale', op('lt', rest, 0.), period))
+    return op('sub', rest, op('scale', op('ge', rest, period), period))
+
+
+def _period(size, step):
+    """The float32 period of a periodic axis, the value the reference wraps with."""
+    return float(np.float32(size * step))
 
 
 def _expand(cx, values, axis):
@@ -144,7 +156,7 @@ def _stencil(cx, axes):
     for axis, (size, start, step, wrap) in enumerate(axes):
         local = op('offset', cx.select(active, fields['position'].cols(axis), start), -start)
         if wrap:
-            local = _wrap(cx, local, size * step)
+            local = _wrap(cx, local, _period(size, step))
         coord = op('scale', local, 1. / step)
         if not wrap:
             active = op('mul', active, op('mul', op('ge', coord, -1.5), op('lt', coord, size + .5)))
@@ -237,9 +249,14 @@ def _sample(cx, axes, positive, updated, gradients):
         position = fields['position'].cols(axis)
         advanced = op('add', position, op('mul_rows', cx.select(updated, speed, 0.), fields['dt']))
         if wrap:
+            period = _period(size, step)
             local = op('offset', cx.select(updated, advanced, start), -start)
-            outside = op('add', op('lt', local, 0.), op('ge', local, size * step))
-            advanced = cx.select(outside, op('offset', _wrap(cx, local, size * step), start), advanced)
+            outside = op('add', op('lt', local, 0.), op('ge', local, period))
+            # origin + a remainder just below the period can round to the upper face itself (origin 2, period 1.5:
+            # 2 + (1.5 - 2**-23) is 3.5); that is the seam too, so the particle goes on the lower face, the origin.
+            moved = op('offset', _wrap(cx, local, period), start)
+            moved = cx.select(op('lt', op('offset', moved, -start), period), moved, start)
+            advanced = cx.select(outside, moved, advanced)
         cx.issue('copy', fields['particle_position'].cols(axis), cx.select(updated, advanced, position))
 
 
