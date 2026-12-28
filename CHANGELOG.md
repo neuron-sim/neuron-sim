@@ -75,15 +75,11 @@ release is made.
   `rigid_cloth_cable_joint` stay refused: they need the bodies at the start of the coming step, and the poses a
   trainium step leaves in the batch are one step behind. The resident cloth program is checked against the host
   step on the simulator; the chip tests have not run yet.
-### Fixed
-
 - PBD modes `mixed` (`PbdCloth`) and `distance` (`PbdElastic(mode="distance")`) move each node by the mean of
   the corrections of its rows in a synchronous group, not their sum. The sum over-shot at every node with more
   than one row: the default `PbdCloth` sheet went NaN within ten steps and a distance-mode bar flew apart in
   one, on every device, and the simulator and chip runs parted from the reference by hundreds of float32
   bounds within a few steps. The tests ran four- and five-node scenes, too small for the over-shoot to diverge.
-### Fixed
-
 - On the simulator and trainium, a model whose contact slots' constraint rows do not fit one NeuronCore
   partition, and that has no `max_contact_points` numeric, gets an automatic cap (the most slots that fit; the
   deepest contacts are kept and `CONTACT_OVERFLOW` is set past it) instead of a `CapacityError` at build.
