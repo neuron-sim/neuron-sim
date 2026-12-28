@@ -76,8 +76,6 @@ Many terms and step variants have no kernel in the trainium step program. They r
 inside or after the step, on `"cpu"` and `"simulator"`. On `"trainium"` the Options that select them are
 refused when they are attached, with a message that names them. Among them:
 
-- **rigid**: the load terms (`disturbance_event`, `disturbance_envelope`, `impulse_envelope`,
-  `correlated_external_load`, `body_drag_view`, `noninertial_frame_load`, `spatial_load_regions`);
 - **solver**: the settings of `ns.solver.Options` that replace part of the PGS or TGS solve
   (`pgs_contact`, `pgs_warmstart`, `pgs_solve`, `pgs_rows`, `clutches`, `motors`, `tgs_contact`,
   `tgs_friction`, `tgs_warmstart`, `distance_pairs`, `joint_loss`, `rotational_friction`, `tgs_exit`), the
@@ -95,9 +93,8 @@ refused when they are attached, with a message that names them. Among them:
   fields;
 - **cable**: the advance variants (simulator only), terms that need added state other than
   `cable_node_temperature`, and `cable_plastic_heat`;
-- **coupling**: every term, temperature, variant and slider of a link with a coupling step, and the joined-link
-  terms `rigid_fem_cable_joint` and `rigid_cloth_cable_joint` (the other terms of joined links run on trainium; see
-  [Coupling](topics/coupling.md#devices));
+- **coupling**: every term, temperature, variant and slider of a link with a coupling step (the terms of joined
+  links run on trainium; see [Coupling](topics/coupling.md#devices));
 - **sensors**: the sensor terms of the sample-and-hold schedule;
 - **render**: the lighting inserts, the texture lookup variants, clipping, multisampling, shadow maps other
   than the ray-traced default, and the `environment_light` term.
@@ -126,6 +123,12 @@ sph-fem and sph-pbd, and the seven triples, run on `"cpu"` and `"simulator"` onl
   kernel. A query that reads the state on trainium copies what it needs from the device.
 - The sensor queries `actuator_work_view`, `drive_tracking_view`, `group_observation_stats`,
   `joint_load_envelope` and `support_phase_view` also run their NumPy reference on the host on every device.
+- The rigid load terms and the joined-link terms `rigid_fem_cable_joint` and `rigid_cloth_cable_joint` take the
+  bodies as the coming step starts. They run the kinematics, centre-of-mass and body-velocity passes of the step
+  on the current state first. On `"cpu"` and `"simulator"` that runs on a copy of the state. On `"trainium"` it
+  runs on the device state: three kernel launches per term and step, about 11 to 17% of a humanoid or quadruped
+  step's instructions. Their outputs go to scratch device memory, so no field of the device state changes. A Sim
+  without such a term never runs them.
 - Some rows check the device themselves. For example, the inverse dynamics query (`sim.query("inverse")`) on
   trainium needs a Sim on one NeuronCore with one environment per partition, and a model that can have no
   constraint rows (no contacts, equalities, joint limits or friction loss) and no tendons.
@@ -143,8 +146,7 @@ A few operators have a single path:
 
 - the rigid term `resident_mocap_sequence` runs on `"simulator"` only;
 - the `load_steps` setting of `ns.solver.Options` (TGS) runs on `"trainium"` only;
-- the terms of links joined with a cable need the cable topic (simulator and trainium); `rigid_fem_cable_joint`
-  and `rigid_cloth_cable_joint` are refused on trainium, so they run on `"simulator"` only;
+- the terms of links joined with a cable need the cable topic (simulator and trainium);
 - the sensor `writeback` kernels of `ns.sensors.Options` and the per-environment `materials` of
   `ns.render.Options` run on the kernel devices only (`writeback` on simulator and trainium, `materials` on
   trainium).

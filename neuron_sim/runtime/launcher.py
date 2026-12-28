@@ -1415,6 +1415,91 @@ def _step_route(m, d, device, nstep, count, unroll, settings):
     return chunks, chunks + tail, grouped, single, route
 
 
+# The passes of the step that place the bodies and give their velocities from qpos, qvel and the mocap poses (a
+# declared centre-of-mass pass, phase replace_com_pos, runs in place of com_pos), and the key of the scratch storage
+# that runs them on a resident batch (``DeviceData.workspaces``).
+KINEMATICS = ('kinematics', 'com_pos', 'com_vel')
+_KINEMATICS_SCRATCH = (__name__, 'kinematics')
+
+
+def kinematics_steps(m: Model) -> list:
+    """The steps of ``m``'s step plan that :func:`kinematics` runs, in plan order: ``kinematics``, the
+    centre-of-mass pass (``com_pos`` or the declared pass that replaces it) and ``com_vel``."""
+    schedule = m.cache((__name__, 'plan', 'kinematics'), lambda: plan.build_plan(m))
+    return [step for step in schedule.steps
+            if (step.kind == 'segment' and step.name in KINEMATICS) or step.group == 'replace_com_pos']
+
+
+def _writes(step):
+    """The batch fields plan step ``step`` (a segment or an extension) writes."""
+    if step.kind == 'segment':
+        return _import(step.name, 'static').BINDING.writes
+    return tuple(plan.batch_field(step.extension, port) for port in step.extension.binding.writes)
+
+
+def kinematics(m: Model, d: Data, names, *, device) -> dict:
+    """Fields ``names`` of the body poses and velocities ``d`` gives, with ``d`` left unchanged.
+
+    Runs the steps of :func:`kinematics_steps` (the kinematics, centre-of-mass and body-velocity passes the step
+    starts with, the same segments on the same device) on the positions, velocities, mocap poses and body records
+    of ``d`` and returns ``{name: array}`` for ``names``, which must be among the fields those passes write
+    (``xpos``, ``xquat``, ``xmat``, ``xipos``, ``ximat``, ``subtree_com``, ``cinert``, ``cdof``, ``cvel``, ...). A
+    forward pass gives the same values: these are the passes of it that they depend on.
+
+    On cpu and the simulator the passes run on a copy of ``d``. On trainium they run on the resident batch itself,
+    reading its fields in place, and every field they write goes to scratch storage of the batch
+    (``DeviceData.workspaces``), allocated on the first call and reused: no published tensor of the batch is
+    written, and only the asked fields are read back to the host. A batch whose environments are packed (more than
+    one per partition) or split across cores runs no topic extension, so it never reaches here.
+    """
+    device = _device(device)
+    steps = kinematics_steps(m)
+    written = {name for step in steps for name in _writes(step)}
+    unknown = sorted(set(names) - written)
+    if unknown:
+        raise ValueError(f'kinematics: {", ".join(unknown)}: not written by {", ".join(KINEMATICS)}')
+    with envs_per_partition(1):
+        if device == 'trn':
+            return _resident_kinematics(m, d, steps, written, names)
+        data = bind_batch(m, d.replace(**{field.name: getattr(d, field.name).copy()
+                                         for field in dataclasses_fields(d) if field.name not in ('nenv', 'dtype')}))
+        for step in steps:
+            if step.kind == 'segment':
+                data = run_segment(m, data, step.name, device=device)
+            else:
+                data = data.replace(**_run_binding(m, data, step.extension.binding, device, forward=True))
+    return {name: getattr(data, name) for name in names}
+
+
+def _resident_kinematics(m, d, steps, written, names):
+    """:func:`kinematics` on the resident batch ``d``: the passes read its tensors and write scratch ones.
+
+    The view the passes run on holds, for every field they write, a scratch tensor list of the batch's
+    ``workspaces`` (and its own spare and workspace storage, which the launches swap and allocate in), and the
+    batch's own tensor lists for the fields they only read. A pass that reads a field it writes (the centre-of-mass
+    pass reads and writes ``xipos``) reads the scratch tensor kinematics wrote before it.
+    """
+    from neuron_sim.runtime import device as _device
+
+    data = bind_batch(m, d)
+    if not data.nenv:
+        return {name: np.zeros((0, *data.fields[name][0]), data.fields[name][1]) for name in names}
+    _, scratch = data.workspaces.setdefault(_KINEMATICS_SCRATCH, (_KINEMATICS_SCRATCH, {}))
+    tensors = scratch.setdefault('tensors', {})
+    for name in written:
+        tensors.setdefault(name, [None] * len(data.tensors[name]))
+    view = data.replace(tensors={**data.tensors, **tensors}, spare=scratch.setdefault('spare', {}),
+                        workspaces=scratch.setdefault('workspaces', {}), written=set(data.written))
+    for step in steps:
+        if step.kind == 'segment':
+            run_segment(m, view, step.name, device='trn')
+        else:
+            run_segment(m, port_view(m, view, step.extension.binding), step.extension.binding.segment, device='trn')
+    # a launch swaps scratch tensors inside these lists and fills them in place; keep the lists the view holds
+    tensors.update((name, view.tensors[name]) for name in written)
+    return {name: _device.read_field(view, name) for name in names}
+
+
 def run_plan(m: Model, d: Data, *, device, nstep=1) -> Data:
     """Execute nstep whole schedules; zero executes only the forward stages.
 

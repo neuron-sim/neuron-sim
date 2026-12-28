@@ -1,0 +1,151 @@
+"""A trainium Sim whose NeuronCore launches run in the NKI simulator, on a machine without Trainium.
+
+``trainium()`` routes ``neuron_sim.runtime.device`` to an in-memory runtime: the state is placed in host arrays
+that stand for device tensors, and every launch (a step segment, a resident program leaf, a standalone operator
+kernel) runs the kernel in the NKI simulator on the arrays the launch passes. Everything else is the trainium code
+itself: placement, the resident batch, its tensor swaps, spare and workspace storage, ``sim.read`` and
+``sim.write``. So a test can step a ``device="trainium"`` Sim and check what the trainium path does with the
+resident batch (which tensors it reads and writes) and that its results match the simulator. It is not a chip
+run: the compiler and the NeuronCore are left out, and the numbers are those of the NKI simulator.
+
+``Runtime.executed`` lists the segment of every launch on the resident batch, ``Runtime.operators`` counts the
+standalone operator launches and ``Runtime.allocated`` the device allocations.
+"""
+
+from contextlib import ExitStack, contextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest import mock
+
+import numpy as np
+
+
+class Tensor:
+    """A device tensor kept in host memory; its handle is the tensor itself."""
+
+    def __init__(self, values, name):
+        self.values, self.name = values, name
+
+    @property
+    def shape(self):
+        return self.values.shape
+
+    @shape.setter
+    def shape(self, value):
+        self.values = self.values.reshape(value)
+
+    @property
+    def dtype(self):
+        return self.values.dtype
+
+    @property
+    def tensor_ref(self):
+        return self
+
+    def numpy(self):
+        return self.values.copy()
+
+
+def simulate(kernel, args):
+    """One launch of ``kernel`` on the arrays ``args`` in the NKI simulator."""
+    import nki
+
+    return nki.simulate(kernel.function)(*args)
+
+
+def _outputs(result):
+    """A launch's outputs as a tuple (a kernel with one output returns it bare)."""
+    return result if isinstance(result, tuple) else (result,)
+
+
+class Runtime:
+    """The runtime and session calls of ``neuron_sim.runtime.device``, with launches run in the NKI simulator."""
+
+    def __init__(self):
+        self.NrtpyTensor = self
+        self.executed = []
+        self.operators = 0
+        self.allocated = 0
+
+    def launch(self, kernel, args):
+        """A standalone operator launch (``executor._launch_on_device``), run in the NKI simulator."""
+        self.operators += 1
+        return simulate(kernel, args)
+
+    def from_numpy(self, array, name, core_id=0):
+        return Tensor(np.array(array), name)
+
+    def __call__(self, ref, shape, dtype, name):
+        return Tensor(np.zeros(shape, dtype), name)
+
+    def allocate_tensor(self, size, core_id, name):
+        self.allocated += 1
+
+    def tensor_write_from_pybuffer(self, ref, array, offset):
+        target = ref.values.reshape(-1).view(np.uint8)
+        source = np.ascontiguousarray(array).reshape(-1).view(np.uint8)
+        target[offset:offset + source.size] = source
+
+    def slice_from_tensor(self, ref, name):
+        return ref
+
+    def get_visible_neuron_core_count(self):
+        return 1
+
+    def execute(self, model_ref, inputs, outputs):
+        kernel = model_ref.kernel
+        self.executed.append(kernel.segment)
+        names = kernel.reads if kernel.input_names is None else kernel.input_names
+        args = [inputs[name].values.reshape(shape).astype(dtype, copy=False)
+                for name, shape, dtype in zip(names, kernel.shapes, kernel.dtypes, strict=True)]
+        writes = kernel.writes if kernel.output_names is None else kernel.output_names
+        for name, value in zip(writes, _outputs(simulate(kernel, args)), strict=True):
+            target = outputs[name].values
+            target[...] = np.asarray(value).reshape(target.shape)
+
+
+def _info(array):
+    array = np.asarray(array)
+    return SimpleNamespace(shape=array.shape, size=array.nbytes, dtype=array.dtype)
+
+
+def _compile(kernel):
+    """The executable of ``kernel``: its ports by name, their sizes from one simulated launch on zeros."""
+    from neuron_sim.runtime import device as _device
+
+    reads = kernel.reads if kernel.input_names is None else kernel.input_names
+    writes = kernel.writes if kernel.output_names is None else kernel.output_names
+    zeros = [np.zeros(shape, dtype) for shape, dtype in zip(kernel.shapes, kernel.dtypes, strict=True)]
+    result = _outputs(simulate(kernel, zeros))
+    executable = SimpleNamespace(
+        model_ref=SimpleNamespace(kernel=kernel),
+        input_tensors_info={name: _info(value) for name, value in zip(reads, zeros, strict=True)},
+        output_tensors_info={name: _info(value) for name, value in zip(writes, result, strict=True)})
+    return _device._Executable((executable, {name: name for name in reads}, {name: name for name in writes}),
+                               kernel)
+
+
+def _compile_leaf(step, specs):
+    return (SimpleNamespace(model_ref=SimpleNamespace(kernel=step.kernel)), {name: name for name in step.inputs},
+            {name: name for name in step.outputs})
+
+
+@contextmanager
+def trainium():
+    """Within the block ``device="trainium"`` runs on the in-memory runtime; yields the :class:`Runtime`."""
+    from neuron_sim.runtime import device as _device
+    from neuron_sim.runtime import executor, launcher
+    from neuron_sim.runtime import resident_plan as _resident_plan
+
+    runtime = Runtime()
+    with TemporaryDirectory() as folder, ExitStack() as stack:
+        node = Path(folder) / 'neuron0'
+        node.touch()
+        for target, name, value in (
+                (_device, '_DEVICE', node), (_device, '_runtime', lambda: (runtime, runtime)),
+                (_device, 'topology', lambda: dict(lnc=1, visible=1, cores_per_chip=8)),
+                (_device, '_compile', _compile), (_resident_plan, '_compile', _compile_leaf),
+                (executor, '_launch_on_device', runtime.launch), (launcher, '_recorder', None)):
+            stack.enter_context(mock.patch.object(target, name, value))
+        yield runtime

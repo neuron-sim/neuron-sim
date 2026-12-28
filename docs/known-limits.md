@@ -232,10 +232,11 @@ is a way. The topic and guide pages give more detail.
 ## Coupling
 
 - The terms, temperature, variant and slider of a link with a coupling step are refused on trainium.
-- Of the terms of joined links, trainium refuses `rigid_fem_cable_joint` and `rigid_cloth_cable_joint`: they take
-  the bodies as the coming step starts from a forward pass on a copy of the state, and the resident batch can
-  neither be copied nor give those poses (a step leaves the poses it started from). The others run on trainium;
-  that is checked on the simulator, and the chip test has not run yet.
+- Every term of a joined link runs on trainium. That is checked on the simulator, and the chip test has not run
+  yet. `rigid_fem_cable_joint` and `rigid_cloth_cable_joint` were checked on trainium code whose launches ran in the
+  NKI simulator (`tests/support/simulated_trainium.py`). There the resident cable program departs from the
+  simulator's from its second step, with or without a term, so their scenes compare one coupled step. Their
+  multi-step check starts each step from the simulator's state.
 - The links fem-cloth, cloth-pbd, cable-pbd, sph-cloth, sph-fem and sph-pbd, and the triples, run on the reference
   device and the simulator only.
 

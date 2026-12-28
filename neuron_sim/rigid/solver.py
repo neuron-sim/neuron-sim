@@ -13,12 +13,13 @@ load to ``xfrc_applied``: ``disturbance_event``, ``disturbance_envelope``, ``imp
 ``spatial_load_regions`` (loads on body points inside moving box regions). A load term keeps its
 history across steps in declared rigid state (``neuron_sim.rigid.wiring.term_state``), so each step
 replaces its previous load and keeps every other change of ``xfrc_applied`` as the user's own load.
-A load term computes its load from the poses and velocities the step starts from: a forward pass on a
-copy of the current state gives them (the stored poses are those of the last step or forward, and
-zero after a reset), so no ``sim.forward()`` is needed after construction or a reset; this costs one
-forward pass per load term and step. Load terms run on devices ``"cpu"`` and ``"simulator"``
-(their history is state the step carries unchanged, with no kernel); on ``"trainium"`` attach refuses
-them, because the resident batch cannot be copied for that forward pass. With one switched on, rigid adds
+A load term computes its load from the poses and velocities the step starts from: the kinematics,
+centre-of-mass and com_vel passes of the step run on the current state give them
+(``launcher.kinematics``; the stored poses are those of the last step or forward, and zero after a reset),
+so no ``sim.forward()`` is needed after construction or a reset; this costs those passes per load term
+and step. Load terms run on every device (their history is state the step carries unchanged, with no
+kernel); on ``"trainium"`` the passes run on the resident batch and write scratch storage of it, so the
+state is left as it is there too. With one switched on, rigid adds
 to the step and composes with the step items of other attached topics in one step; ``Sim.attach`` refuses
 the combination only when two topics write the same field, replace the same pass of the step, or declare
 a step field the step reads by name, with an OptionsError naming the topics. A plain ``sim.reset`` also
@@ -430,14 +431,7 @@ class Options:
         for name, _, constants in resolved:
             if name in term_state.CONSTANT_CHECKS:
                 term_state.CONSTANT_CHECKS[name](sim, self, constants)
-        selected = [(name, constants) for name, _, constants in resolved if name in term_state.TERM_STATE]
         carried = [(name, constants) for name, _, constants in resolved if name in term_state.CARRIED]
-        if selected and sim._device == 'trn':
-            names = ', '.join(name for name, _ in selected)
-            raise NotImplementedError(f'rigid terms {names}: each computes its load from a forward pass on a '
-                                      'copy of the state, and the resident trainium batch cannot be copied '
-                                      '(kernels write into its published tensors); use device "cpu" or '
-                                      '"simulator"')
         if carried:
             state = {}
             for name, constants in carried:

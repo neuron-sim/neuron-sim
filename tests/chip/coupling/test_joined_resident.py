@@ -7,8 +7,11 @@ the coupled steps next to the same scene on cpu (the simulator for the scenes wi
 every written field within 16 float32 eps of 1 + |value|, the bound of the simulator tests. The scenes with cloth
 step the resident cloth program that takes ``cloth_applied_force``, the cable scenes with node temperatures carry
 ``cable_node_temperature`` in the resident cable batch, and pbd_fem_interface launches the kernel of its start stage
-inside the trainium step. The terms the trainium programs cannot run are refused when a trainium Sim attaches them,
-with the reason.
+inside the trainium step. rigid_fem_cable_joint and rigid_cloth_cable_joint take the bodies from the kinematics
+passes of the step run on the resident batch into scratch storage; ``follow`` runs them over three coupled steps
+with a moving body. Their scenes take one coupled step: on trainium code whose launches run in the NKI simulator
+the resident cable program departs from the simulator's from its second step, with no term too (the cable scenes
+with two coupled steps here meet that as well, if the chip does the same).
 
 Written before a chip run: none of these cases has run on a NeuronCore yet.
 """
@@ -20,8 +23,7 @@ import neuron_sim as ns
 from neuron_sim import ops
 from tests.cloth.wiring import case as cloth_case
 from tests.cloth.wiring.test_cloth_mass_load import LOAD
-from tests.coupling.wiring.test_joined_trainium import (REFUSED, SCENES, cable_fem_options, cable_options, compare,
-                                                        heated_cable)
+from tests.coupling.wiring.test_joined_trainium import BODY_TERMS, SCENES, compare, follow, heated_cable
 from tests.cable.core.test_step_cable_behaviour import XML as CABLE_XML
 from tests.coupling.wiring.test_cloth_pbd_heat import NENV as THREE
 
@@ -33,23 +35,12 @@ def test_joined_term_on_trainium(name):
     compare(SCENES[name], 'trn')
 
 
-@pytest.mark.parametrize('name', sorted(REFUSED))
-def test_refused_term_on_a_trainium_sim(name):
-    """The two terms that take the bodies from a forward pass on a copy of the state, next to a resident cable:
-    refused at attach, with the reason."""
-    from neuron_sim.sim import Sim
-
-    other = cable_fem_options() if name == 'rigid_fem_cable_joint' else cloth_case_options()
-    sim = Sim(CABLE_XML, THREE, 'trainium')
-    with pytest.raises(NotImplementedError, match=f'{name} takes the bodies as the coming step starts'):
-        sim.attach(other, cable_options(), ns.coupling.Options(ns.coupling.Link(other.topic, 'cable'), terms=[name]))
-
-
-def cloth_case_options():
-    from tests.cable.core import test_cable_step_entry as cases
-
-    model, snapshot = cloth_case.panel(THREE)
-    return ns.cloth.Options(model, snapshot, dt=cases.DT)
+@pytest.mark.parametrize('name', BODY_TERMS)
+def test_body_term_follows_the_bodies_on_trainium(name):
+    """The two terms that take the bodies as the coming step starts (from the kinematics passes of the step, run on
+    the resident batch into scratch storage) over three coupled steps with a moving body, each step from the state
+    of the simulator Sim (``follow``): every field the row writes within the kernel bound of the simulator's."""
+    follow(name, 'trainium')
 
 
 def _cloth_steps(device, steps=2):

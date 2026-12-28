@@ -20,9 +20,11 @@ points stay where they were placed on the bodies. With body records (``body_mass
 environment (:func:`with_records`, the ``compose`` of the coupling attachment), and the operators' free-body
 response uses them; without records it uses the model's ``body_mass`` and principal ``body_inertia``.
 
-The terms of joined links that act on the bodies before a step take them as that step starts (a forward pass on
-a copy of the state, as the rigid load terms do) and put their body impulses over the model timestep into
-``xfrc_applied`` as force and torque at the centres of mass, replacing their contribution of the previous step;
+The terms of joined links that act on the bodies before a step take them as that step starts (the kinematics,
+centre-of-mass and com_vel passes of the step run on the current state, ``launcher.kinematics``, as the rigid load
+terms do: on a copy of it on cpu and the simulator, on the resident batch into scratch storage on trainium) and
+put their body impulses over the model timestep into ``xfrc_applied`` as force and torque at the centres of mass,
+replacing their contribution of the previous step;
 their body inverse masses and world inverse inertias are constants, zero for bodies without a degree of
 freedom.
 """
