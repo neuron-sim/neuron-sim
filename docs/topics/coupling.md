@@ -237,12 +237,25 @@ they first run.
 
 - The six links with rigid bodies run on cpu, the simulator and trainium (see the table). The other pairs and
   the triples run on cpu and the simulator.
-- `terms`, `temperature`, `variant` and `slider` run on cpu and the simulator; on trainium they are refused.
+- The `terms`, `temperature`, `variant` and `slider` of a link with a coupling step run on cpu and the simulator;
+  on trainium they are refused.
   So the operators reached only through `variant` or `slider` (`cloth_rigid_coupling`, `cloth_wet_anchor`,
   `fem_rigid_attachment`, `mpm_rigid_coupling`, `pbd_cable_anchor`, `pbd_cloth_anchor`, `sph_fem_wall` and
   `cable_rigid_slider`) are listed as verified in the NKI simulator, not on Trainium.
-- The terms of joined links write the state of the joined topics on the host, so they are refused on trainium.
-  They run on cpu and the simulator.
+- The terms of joined links run before or after each step on the host. They read and write the state of the
+  joined topics, and on trainium that state is copied from and into device memory. Their operators run on the
+  Sim's device. On trainium a Sim attaches them, except these, which are refused with the reason:
+  - the terms that need the cloth load or thermal fields (`cloth_applied_force`, `cloth_temperature`): only cloth
+    terms that run on cpu and the simulator keep those fields;
+  - the terms that need the cable node temperatures (`cable_node_temperature`): the trainium cable program keeps
+    no added state;
+  - `pbd_fem_interface`: its stage inside the step runs on the host and has no kernel;
+  - `rigid_fem_cable_joint`: it takes the bodies from a forward pass on a copy of the state, which the trainium
+    state cannot give.
+
+  The terms that run on trainium are checked against cpu (the simulator, for those with a cable) on the
+  simulator; the same check on a NeuronCore is `tests/chip/coupling/test_joined_resident.py`, not yet run on a
+  chip.
 - Through `add_deformable` the device is also limited by the material: a cable runs on the simulator and
   trainium only, and PBD `attach=` is refused on trainium.
 

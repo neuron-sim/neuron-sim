@@ -7,6 +7,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 change the public interface; a patch release contains fixes only. `docs/release-process.md` describes how a
 release is made.
 
+## [Unreleased]
+
+### Changed
+
+- On `"trainium"` 19 of the 38 joined-link terms now attach (was: all refused, with a wrong reason: the topic handles do
+  copy the joined state to and from the device); the other 19 are refused with what trainium lacks (cloth load or
+  thermal fields, cable node temperatures, `pbd_fem_interface`'s host stage, `rigid_fem_cable_joint`'s state copy).
+  Checked against cpu on the simulator; `tests/chip/coupling/test_joined_resident.py` has not run on a chip yet.
+
 ## [0.1.0] - 2026-12-28
 
 First public release. Every test tier ran on this commit's code: the reference tests on the CPU, the simulator
