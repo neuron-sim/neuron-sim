@@ -511,3 +511,79 @@ def test_single_support(level, tmp_path, monkeypatch):
     actual = kernel.unpack(result)
     _compare(actual, expected, scales, 1, model)
     np.testing.assert_array_equal(actual.particle_affine_new[:, 0, :, 0], 0)
+
+
+@pytest.mark.parametrize('periodic', [(False, False, False), (True, False, False)])
+@pytest.mark.parametrize('spacing', [2.**-10, .1, .001])
+@pytest.mark.parametrize('level', ['numpy', pytest.param('nki', marks=pytest.mark.simulator)])
+def test_subnormal_node_mass(level, spacing, periodic, monkeypatch):
+    """The particles of the mixed-boundary case (a stencil that just reaches the far corner node, masses 1e-12 to
+    1 kg): 10 node masses are subnormal at every spacing here. A node at or below the floor (eps**3 of the lightest
+    scattering particle, at least the smallest normal number) is empty, velocity 0, on every device. Before the
+    floor the NKI simulator gave 75 infinite grid and particle values in each of these cases, where the reference
+    divided (2026-12-28)."""
+    from neuron_sim.mpm.core.mpm_grid_update.static import node_floor
+    from tests.mpm.domain.test_mpm_mixed_boundary import _light_inputs
+
+    inputs = list(_light_inputs(spacing))
+    inputs[8] = periodic
+    position, mass, velocity, affine, valid, origin, h, shape, _, dt = inputs
+    expected = numpy_ref.run(*inputs)
+    grid = expected.grid_mass
+    floor = node_floor(mass, expected.updated)
+    assert ((grid > 0) & (grid < np.finfo(np.float32).tiny)).sum() >= 9
+    assert not grid[-1].any() and np.isinf(floor[-1]).all()
+    empty = grid <= floor
+    assert_array_equal(expected.grid_velocity[empty], 0, strict=False)
+    np.testing.assert_array_equal(expected.grid_velocity[~empty], expected.grid_momentum[~empty] / grid[~empty][:, None])
+    actual = expected
+    if level == 'nki':
+        from neuron_sim.mpm.domain.mpm_periodic_transfer import kernel
+
+        monkeypatch.setattr(numpy_ref, 'run', lambda *args: pytest.fail('device path called reference'))
+        actual = kernel.run(*inputs)
+        model = kernel.Grid(mass.shape[1], origin, h, shape, periodic)
+        _compare(actual, expected, _sum_scales(model, expected, position, mass, velocity, affine, valid), 1, model)
+        assert_array_equal(actual.grid_velocity[empty], 0, strict=False)
+    for name in actual._fields:
+        value = getattr(actual, name)
+        if value.dtype == np.float32:
+            assert np.isfinite(value).all(), name
+
+
+def _fold_cases():
+    from tests.mpm.domain.test_mpm_mixed_boundary import FOLDS
+
+    return FOLDS
+
+
+@pytest.mark.parametrize('shape,periodic,origin,spacing', _fold_cases())
+@pytest.mark.parametrize('level', ['numpy', pytest.param('nki', marks=pytest.mark.simulator)])
+def test_seam_fold(level, shape, periodic, origin, spacing, monkeypatch):
+    """The seam-fold particles of the mixed-boundary unit (crossing, landing on and starting on the seam of one
+    periodic axis while standing at walls on the others): every device puts them in [origin, origin + period) with
+    the bounded coordinates' bits kept, and the kernel matches the reference, stencils included. In TFF-tenths
+    three particles stand at local x 0.65 with spacing 0.1, a half-node: the quotient 0.65 / 0.1 of the old
+    reference and the kernel's product with the rounded reciprocal of the spacing are an ulp apart (6.5 and
+    6.4999995), so their stencils were a node apart (simulator, 2026-12-28); the reference now forms the kernel's
+    product."""
+    from tests.mpm.domain.test_mpm_mixed_boundary import _fold_inputs
+
+    inputs = _fold_inputs(shape, periodic, origin, spacing)
+    position, mass, velocity, affine, valid, origin, h, _, _, dt = inputs
+    expected = numpy_ref.run(*inputs)
+    actual = expected
+    if level == 'nki':
+        from neuron_sim.mpm.domain.mpm_periodic_transfer import kernel
+
+        monkeypatch.setattr(numpy_ref, 'run', lambda *args: pytest.fail('device path called reference'))
+        actual = kernel.run(*inputs)
+        model = kernel.Grid(mass.shape[1], origin, h, shape, periodic)
+        _compare(actual, expected, _sum_scales(model, expected, position, mass, velocity, affine, valid), 1, model)
+        np.testing.assert_array_equal(actual.node_index, expected.node_index)
+    axis = periodic.index(True)
+    period = np.float32(shape[axis] * np.broadcast_to(h, (3,))[axis])
+    local = actual.particle_position[..., axis] - origin[axis]
+    assert actual.updated.all() and ((local >= 0) & (local < period)).all()
+    bounded = np.arange(3) != axis
+    assert_array_equal(actual.particle_position[..., bounded], position[..., bounded], strict=True)

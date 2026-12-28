@@ -90,7 +90,8 @@ Typical ones:
 
 - `ns.mpm.Options(state, terms=[ns.ops.Use("mpm_heat_transfer", specific_heat=..., conductance=...,
   boundary_power=..., fixed=..., fixed_temperature=...)])`: heat conduction on the particle temperature,
-  after every step (needs the added `temperature` field).
+  after every step (needs the added `temperature` field), on the Sim's device: the operator's kernel on
+  `"simulator"` and `"trainium"`, its NumPy reference on `"cpu"`.
 - `ns.mpm.Options(state, stress=ns.ops.Use("mpm_deviatoric_plasticity", yield_stress=...,
   hardening_modulus=...))`: J2 plasticity in place of StVK.
 - `ns.mpm.Options(state, transfer="mpm_affine_transfer")`: affine particle-grid transfer.

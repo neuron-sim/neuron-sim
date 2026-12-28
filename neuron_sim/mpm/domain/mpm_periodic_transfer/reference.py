@@ -5,7 +5,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from neuron_sim.mpm.core.mpm_grid_update.reference import mpm_grid_update
+from neuron_sim.mpm.core.mpm_grid_update.static import node_floor
 from neuron_sim.mpm.core.mpm_particle_advection.reference import mpm_particle_advection
 from neuron_sim.mpm.core.mpm_quadratic_transfer.reference import _OFFSETS
 
@@ -94,6 +94,8 @@ def run(position, mass, velocity, affine, valid, origin, spacing, grid_shape, pe
     Invalid, nonpositive-mass and unsupported particles keep all their state.
     Signed int64 crossings (env, particle, xyz) accumulate from zero by default;
     pass the returned counts together with the wrapped positions next step.
+    A node whose mass is at most ``mpm_grid_update.static.node_floor`` (eps**3
+    of the lightest scattering particle) has velocity 0.
     """
     dtype = position.dtype
     if dtype not in (np.float32, np.float64) or any(field.dtype != dtype for field in (mass, velocity, affine)):
@@ -127,7 +129,10 @@ def run(position, mass, velocity, affine, valid, origin, spacing, grid_shape, pe
     period = shape.astype(dtype) * spacing
     local = np.where(active[..., None], position, origin) - origin
     local[..., periodic] = _wrap(local[..., periodic], period[periodic])[1]
-    index, inside, weight, offset, center, variance = _neighbors(local / spacing, active, shape, periodic)
+    # the kernel's coordinate: the product with the reciprocal of the spacing rounded to the dtype, not the quotient
+    # (an ulp apart; at a half-node the stencil a node apart, as in mpm_mixed_boundary)
+    coord = local * (1 / spacing.astype(float)).astype(dtype)
+    index, inside, weight, offset, center, variance = _neighbors(coord, active, shape, periodic)
     relative = offset * spacing
     updated = (weight > 0).any(-1)
     grid_mass = np.zeros((len(position), count), dtype=dtype)
@@ -138,7 +143,9 @@ def run(position, mass, velocity, affine, valid, origin, spacing, grid_shape, pe
     speed = velocity[env, particle] + np.einsum('nij,nj->ni', affine[env, particle], relative[env, particle, slot])
     np.add.at(grid_mass, target, amount)
     np.add.at(momentum, target, amount[:, None] * speed)
-    grid_velocity = mpm_grid_update(grid_mass, momentum, np.zeros_like(momentum), np.zeros(3, dtype=dtype), 0)
+    held = grid_mass > node_floor(mass, updated)
+    grid_velocity = np.zeros_like(momentum)
+    grid_velocity[held] = momentum[held] / grid_mass[held, None]
 
     samples = grid_velocity[np.arange(len(position))[:, None, None], index]
     mean = weight[..., None, :] @ samples

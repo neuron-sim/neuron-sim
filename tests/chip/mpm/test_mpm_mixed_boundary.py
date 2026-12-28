@@ -5,6 +5,10 @@ also with an origin where the origin plus a remainder just below the period roun
 ``subnormal_seam`` case a subnormal displacement below a face at 0; the chip, the NKI simulator and the reference
 wrap them bit for bit alike into [0, period), also with spacings that are not float32 numbers (0.1, 0.3, 0.7 and
 0.2, 0.6, 1.3, the ``tenths`` and ``odd`` cases), where the reference computes the kernel's float32 remainder.
+
+The ``subnormal_node_mass`` and ``clipped-tenth`` cases give nodes subnormal masses, below the node floor (velocity
+0 on every device), and the ``seam_fold`` cases move particles across and onto the seam of one periodic axis while
+they stand at walls on the others.
 """
 
 import pytest

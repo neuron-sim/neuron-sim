@@ -64,3 +64,39 @@ def test_mpm_heat_transfer_refusals():
                                                                   conductance=.5, boundary_power=0, fixed=False,
                                                                   fixed_temperature=0),),
                                   added={'material_id': np.zeros((2, 3), np.int32)}))
+
+
+@pytest.mark.simulator
+def test_mpm_heat_transfer_after_term_on_simulator():
+    """On the simulator the term runs the kernel of mpm_heat_transfer (one build per step), never its NumPy
+    reference, and writes the particle temperature the reference gives on the same stencil within 16 float32 eps
+    of 1 + |value| (the bound of the operator's kernel tests); on cpu it runs the reference and builds no kernel."""
+    from unittest import mock
+
+    import neuron_sim as ns
+
+    fixed = np.zeros((2, 12), np.bool_)
+    fixed[:, 0] = True
+    constants = dict(specific_heat=2, conductance=.5, boundary_power=1.5, fixed=fixed, fixed_temperature=320)
+    kernel, reference = ops.locate('mpm_heat_transfer', 'kernel'), ops.locate('mpm_heat_transfer', 'reference')
+    written = {}
+    for device in ('sim', 'reference'):
+        sim = _sim(device=device)
+        sim.attach(ns.mpm.Options(state=_values(), terms=(ops.Use('mpm_heat_transfer', **constants),),
+                                  added={'temperature': TEMPERATURE.copy()}))
+        with (mock.patch.object(kernel, 'build', wraps=kernel.build) as build,
+              mock.patch.object(reference, 'run', wraps=reference.run) as numpy):
+            sim.step()
+        if device == 'sim':
+            assert build.call_count == 1 and not numpy.called, (build.call_count, numpy.call_count)
+        else:
+            assert numpy.call_count == 1 and not build.called, (build.call_count, numpy.call_count)
+        written[device] = result = sim.solver('mpm').read()
+        expected = ops.reference('mpm_heat_transfer')(
+            result['particle_mass'], np.full_like(result['particle_mass'], 2), TEMPERATURE, result['particle_valid'],
+            result['node_index'], result['weight'], result['neighbor_valid'], GRID_SHAPE, .5, DT,
+            boundary_power=1.5, fixed=fixed, fixed_temperature=320).particle_temperature
+        assert np.any(expected != TEMPERATURE)
+        actual = result['temperature']
+        error = np.abs(actual - expected.astype(np.float64)) / (16 * np.finfo(np.float32).eps * (1 + np.abs(expected)))
+        assert actual.dtype == np.float32 and np.isfinite(actual).all() and error.max() <= 1, float(error.max())

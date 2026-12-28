@@ -10,6 +10,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv as _conv
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_SHARE
 from neuron_sim.primitives import prim_recip
 from neuron_sim.types import Binding, make_data_class
 
@@ -20,6 +21,8 @@ BINDING = Binding('mpm_periodic_transfer',
                    'particle_position', 'crossings'))
 ParticleData = make_data_class(BINDING.reads + BINDING.writes[:-1])
 Transfer = namedtuple('Transfer', BINDING.writes)
+_LARGE = float(np.finfo(np.float32).max)  # the mass of a particle that did not scatter, for the lightest
+_TINY = float(np.finfo(np.float32).tiny)  # the smallest normal float32; its reciprocal is finite
 
 
 @dataclass(frozen=True)
@@ -221,9 +224,19 @@ def _scatter(cx, index, relative, node_ids):
             cx.issue('sum_cols', target.rows(start, length), work)
     cx.release(matches)
     cx.release(products)
-    inverse = _inverse(cx, fields['grid_mass'])
+    # mpm_grid_update.static.node_floor: a node at or below eps**3 of the lightest scattering particle (and below
+    # the smallest normal float32) is empty, velocity 0; only the held nodes reach the reciprocal (a subnormal
+    # mass's is inf)
+    mass = fields['grid_mass']
+    lightest = cx.temp(1, 1)
+    _issue(cx, 'reduce_min', lightest, cx.select(fields['updated'], fields['mass'], _LARGE))
+    floor = cx.binary('mul_rows', op('fill', mass, 1.), op('scale', lightest, NODE_SHARE))
+    held = op('mul', op('greater', mass, floor), op('ge', mass, _TINY))
+    inverse = _inverse(cx, cx.select(held, mass, 0.))
     for axis in range(3):
-        cx.issue('mul', fields['grid_velocity'].cols(axis), fields['grid_momentum'].cols(axis), inverse)
+        velocity = fields['grid_velocity'].cols(axis)
+        cx.issue('fill', velocity, velocity, 0.)
+        cx.issue('copy_if', velocity, op('mul', fields['grid_momentum'].cols(axis), inverse), held)
 
 
 def _fit(cx, axes, keys, offsets, centers, inverses):
@@ -318,6 +331,8 @@ def execute_ops(slots, ops):
                                    engine=nisa.vector_engine)
             else:
                 nisa.tensor_tensor(dst=dst, data1=flat, data2=rhs, op=nl.multiply, engine=nisa.vector_engine)
+        elif kind == 'reduce_min':
+            nisa.tensor_reduce(dst=dst, data=src, op=nl.min, axis=(2, 3), engine=nisa.vector_engine)
         elif kind == 'partition_ids':
             nisa.iota(dst=dst, pattern=[[0, dst.shape[1]], [0, 1], [0, 1]], channel_multiplier=1)
         elif kind == 'dot':

@@ -12,6 +12,7 @@ import numpy as np
 
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.mpm.core.mpm_grid_to_particle import kernel as mpm_grid_to_particle
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_SHARE
 from neuron_sim.primitives import prim_recip
 from neuron_sim.types import Binding, make_data_class
 
@@ -20,6 +21,8 @@ BINDING = Binding('mpm_mixed_boundary', ('position', 'mass', 'velocity', 'affine
                    'grid_mass', 'grid_momentum', 'grid_velocity', 'particle_velocity_new', 'particle_affine_new',
                    'particle_position'))
 Transfer = namedtuple('Transfer', BINDING.writes)
+_LARGE = float(np.finfo(np.float32).max)  # the mass of a particle that did not scatter, for the lightest
+_TINY = float(np.finfo(np.float32).tiny)  # the smallest normal float32; its reciprocal is finite
 ParticleData = make_data_class(BINDING.reads + BINDING.writes)
 
 
@@ -217,9 +220,18 @@ def _scatter(cx, index, updated, relative):
             _custom(cx, 'reduce', dest.rows(node, 1), part)
             cx.release(part)
         cx.release(mask)
-    inverse = _inverse(cx, mass)
+    # mpm_grid_update.static.node_floor: a node at or below eps**3 of the lightest scattering particle (and below the
+    # smallest normal float32) is empty, velocity 0; only the held nodes reach the reciprocal (a subnormal mass's is
+    # inf)
+    lightest = cx.temp(1, 1)
+    _custom(cx, 'reduce_min', lightest, cx.select(updated, fields['mass'], _LARGE))
+    floor = cx.binary('mul_rows', op('fill', mass, 1.), op('scale', lightest, NODE_SHARE))
+    held = op('mul', op('greater', mass, floor), op('ge', mass, _TINY))
+    inverse = _inverse(cx, cx.select(held, mass, 0.))
     for axis in range(3):
-        cx.issue('mul', fields['grid_velocity'].cols(axis), momentum.cols(axis), inverse)
+        velocity = fields['grid_velocity'].cols(axis)
+        cx.issue('fill', velocity, velocity, 0.)
+        cx.issue('copy_if', velocity, op('mul', momentum.cols(axis), inverse), held)
 
 
 def _sample(cx, axes, positive, updated, gradients):
@@ -289,6 +301,8 @@ def execute_ops(slots, ops):
             nisa.tensor_scalar(dst=dst, data=src, op0=nl.equal, operand0=arg, engine=nisa.vector_engine)
         elif kind == 'reduce':
             nisa.tensor_reduce(dst=dst, data=src, op=nl.add, axis=(2, 3), engine=nisa.vector_engine)
+        elif kind == 'reduce_min':
+            nisa.tensor_reduce(dst=dst, data=src, op=nl.min, axis=(2, 3), engine=nisa.vector_engine)
         else:
             mpm_grid_to_particle.execute_ops(slots, (instruction,))
 
