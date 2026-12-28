@@ -32,14 +32,12 @@ Devices
     float32.
 
 Stepping
-    The cable advance binds one frame per step: after every step the next frame must be bound with
-    ``sim.solver('cable').write()``. The view of each body does this in ``after_step``, which
-    ``DeformableEntity.advance`` and ``Scene.step`` call. ``sim.step`` gives the same cable on every device: it
-    binds the next frame from the last commit before a step that no bind preceded (on Trainium the resident
-    program goes on from its last commit by itself). The
-    scene's warm-up step is skipped (``Built.warmup`` is False). A cable tied to rigid bodies (below) needs
-    none of this: its view has ``needs_after_step`` False, ``Scene.step(n)`` is one ``sim.step(n)`` and the
-    warm-up runs as for other bodies. Handles read the last committed snapshot
+    The cable advance binds one frame per step. ``sim.step`` binds the next frame from the last commit before a
+    step that no ``sim.solver('cable').write()`` preceded, on every device (on Trainium the resident program
+    goes on from its last commit by itself), so ``Scene.step(n)`` and ``DeformableEntity.advance(n)`` are one
+    ``sim.step(n)`` and the scene's warm-up step runs. The view of each body can bind it after a step instead
+    (``after_step``, which the gym adapters call). A cable tied to rigid bodies (below) needs none of this:
+    its view has ``needs_after_step`` False. Handles read the last committed snapshot
     (``sim.solver('cable').committed()``), which before the first step is the built target.
 
 Attachments
@@ -537,8 +535,8 @@ def build(bodies: Sequence[DeformableBody], context: BuildContext) -> Built:
     Built
         ``ns.cable.Options(target, materials, controls)``, or, when a body has ``attach=``,
         ``ns.coupling.Options(Link("cable", "rigid", ...))`` with ``coupled=True``; one :class:`CableView`
-        per body; ``warmup=False`` for the cable topic (its frame is bound after every step), ``warmup=True``
-        for the cable-rigid link (it needs no work after a step).
+        per body; ``warmup=True`` (``sim.step`` binds the frames of the cable topic; the cable-rigid link needs
+        no work between steps).
 
     Raises
     ------
@@ -580,4 +578,4 @@ def build(bodies: Sequence[DeformableBody], context: BuildContext) -> Built:
               "sim.solver('cable').write(target=...) with a grid from sim.solver('cable').committed()")
     views = {body.name: CableView(body.count, slot, topic="cable", reason=reason, binder=binder)
              for slot, body in enumerate(bodies)}
-    return Built(options=(options,), views=views, coupled=False, warmup=False)
+    return Built(options=(options,), views=views, coupled=False, warmup=True)

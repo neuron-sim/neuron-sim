@@ -10,10 +10,9 @@ Shapes
     the simulation dtype and broadcast a value without the environment axis over the selected environments.
 
 Stepping
-    Some bodies need host work after each step (a cable binds its next frame);
-    :meth:`DeformableEntity.advance` and ``Scene.step`` do it for every deformable body of the scene.
-    ``sim.step`` gives the same result: it binds the next cable frame from the last commit before a step that
-    no bind preceded.
+    :meth:`DeformableEntity.advance`, ``Scene.step`` and ``sim.step`` are the same call. A free cable binds its
+    next frame on the host between steps; ``sim.step`` binds it from the last commit before a step that no bind
+    preceded, on every device.
 
 Example::
 
@@ -70,8 +69,9 @@ class DeformableEntity:
         How the handle reaches its slice of the solver state. The scene assembly sets it before
         ``Scene.build`` binds the handle.
     _after : list of View
-        The views of every deformable body of the scene, shared by all their handles; :meth:`advance` runs
-        their ``after_step`` after each step. The scene assembly sets it; it is empty otherwise.
+        The views of every deformable body of the scene, shared by all their handles: the list of
+        ``DeformableSet.after_step``, which the gym adapters run after each step. The scene assembly sets it; it
+        is empty otherwise.
 
     Notes
     -----
@@ -394,11 +394,10 @@ class DeformableEntity:
     # ------------------------------------------------------------------ stepping
 
     def advance(self, n: int = 1) -> None:
-        """Advance the simulation ``n`` steps, with the host work every deformable body needs after a step.
+        """Advance the simulation ``n`` steps: one ``sim.step(n)``, as ``Scene.step`` does.
 
-        When a deformable body of the scene needs work after each step (``View.needs_after_step``: a cable
-        binds its next frame), each step is ``sim.step(1)`` followed by that work; otherwise it is one
-        ``sim.step(n)``. ``Scene.step`` does the same.
+        A free cable binds its next frame from its last commit before every step that no
+        ``sim.solver("cable").write`` preceded; ``sim.step`` does that itself, on every device.
 
         Parameters
         ----------
@@ -423,15 +422,8 @@ class DeformableEntity:
             from neuron_sim.errors import InvalidArgumentError
 
             raise InvalidArgumentError("n must be a nonnegative integer")
-        after = [view for view in self._after if view.needs_after_step]
-        if not after:
-            if n:
-                sim.step(int(n))
-            return
-        for _ in range(int(n)):
-            sim.step(1)
-            for view in after:
-                view.after_step(sim)
+        if n:
+            sim.step(int(n))
 
     def __repr__(self) -> str:
         state = "built" if self._sim is not None else "not built"

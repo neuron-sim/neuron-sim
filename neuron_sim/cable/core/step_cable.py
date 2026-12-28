@@ -3,9 +3,9 @@
 The public route is sim.attach(ns.cable.Options(...)) and sim.solver('cable'), whose write binds
 each next frame. enable(sim, target, bindings, **controls) is the lower-level function: it declares
 the same advance on a Sim with nothing else attached and returns the Cable frame owner instead of a
-solver handle; before each subsequent sim.step(), call cable.prepare() or
-cable.prepare(new_target, **controls) (the public route binds cable.prepare() itself when no write did). A new
-grid owns its own payout lengths.
+solver handle. Call cable.prepare(new_target, **controls) before a sim.step() to bind a new grid or new
+controls; a step that no prepare preceded binds the next frame from the last commit itself, on every device, as
+the public route does (``Cable.before_step``, which ``Sim.step`` calls). A new grid owns its own payout lengths.
 """
 
 from copy import copy, deepcopy
@@ -130,7 +130,13 @@ class Cable:
     that ``Sim.clone``, ``Sim.set_state``, ``Sim.restore`` or ``ns.load`` replaced keep the grid they carry.
     On trainium the host-held target of the resident frames is used instead while no row can have been
     replaced since this owner bound it (``_held_target``), so binding a frame from it reads nothing back.
+
+    The controls are held on the host, not in a saved state: after a restore, ``set_state``, fork or load
+    (``restored_rows``) the next step binds the restored rows with this owner's controls, on every device
+    (``before_step``).
     """
+
+    topic = 'cable'
 
     def __init__(self, sim, target, bindings, controls, frames=None):
         self._sim = sim
@@ -198,6 +204,84 @@ class Cable:
             return
         self._controls = resident._copy_control_rows(self._controls, self._sim._data.nenv, src, dst)
         self._target = resident._copy_rows(self._target, src, dst)
+
+    def restored_rows(self, rows):
+        """Take in a restore, ``set_state``, fork or load of the rows ``rows`` ((env,) bool, or None for every row).
+
+        A saved state carries each row's bound frame, its commit and the batch controls the frame was bound with,
+        not the controls this owner keeps on the host. The next :meth:`before_step` binds those rows with this
+        owner's controls, so the same restore steps alike on every device whatever point the state was saved at.
+        """
+        nenv = self._sim._data.nenv
+        rows = np.ones(nenv, bool) if rows is None else np.asarray(rows, bool).reshape(nenv)
+        marked = self.__dict__.get('_restored')
+        self._restored = rows.copy() if marked is None else marked | rows
+
+    @property
+    def needs_before_step(self):
+        """True when :meth:`before_step` may bind before a step, so ``Sim.step`` runs one step at a time: always on
+        the host path, whose step reads the previous state the frame was bound with; on trainium, whose resident
+        program reads its own last commit, only after a restore (``restored_rows``)."""
+        return self._frames is None or self.__dict__.get('_restored') is not None
+
+    def before_step(self, bind=None):
+        """Bind before a step what no ``prepare`` bound; ``Sim.step`` calls this before every step.
+
+        On the host path the rows that stepped since their frame was bound (:meth:`stepped`) get the next frame
+        from their last commit, as ``prepare()`` binds it (``bind``: the function that binds, with the
+        signature of :meth:`bind`; the solver handle passes its own, which also carries the added fields). After
+        a restore (``restored_rows``) every restored row is bound with this owner's controls: a stepped row by that
+        bind, a row bound and not yet stepped (saved so) by packing the controls of its bound frame again
+        (:meth:`rebind`). On trainium the resident program goes on from its last commit by itself, which equals
+        that bind, so only a restore binds: the bound frame of every row again, with this owner's controls.
+
+        Returns
+        -------
+        bool
+            True when a frame was bound.
+        """
+        restored = self.__dict__.pop('_restored', None)
+        if restored is None and self._pending is self._commit():
+            return False
+        if self._frames is not None:
+            if restored is None:
+                return False
+            self.rebind(restored)
+            return True
+        stepped = self.stepped()
+        done = False
+        if restored is not None and (restored & ~stepped).any():
+            self.rebind(restored & ~stepped)
+            done = True
+        if stepped.any():
+            if self._pending is self._commit():
+                # a fork of a file saved after a step, made while the template waited for its step
+                self._pending = None
+            (bind or self.bind)(None, {}, keep=~stepped)
+            done = True
+        return done
+
+    def rebind(self, rows):
+        """Bind the bound frame again with this owner's controls, keeping its grid, its commit and whether it
+        advanced: on the host path the rows ``rows`` ((env,) bool), whose packed controls are made again (the only
+        bound field that depends on the controls); on trainium every row (the frames bind the whole batch, and a
+        row bound so again is the frame it had)."""
+        if self._frames is not None:
+            fields = self._frames.prepare(self._last_target())
+            self._held = None
+            self._sim.write(**{self._field(name): value for name, value in fields.items()})
+            self._hold()
+            return
+        from neuron_sim.cable.core import cable_step_entry as entry
+
+        rows = np.asarray(rows, bool)
+        model = self._sim._model
+        packed = entry.bind(model, self._bound(), self._bindings, model.opt.timestep, **self._controls)
+        name = self._field('controls')
+        data = self._sim._data
+        controls = np.array(getattr(data, name), copy=True)
+        controls[rows] = packed.controls[rows]
+        self._sim._data = data.replace(**{name: controls})
 
     def _require_advance(self):
         if self._pending is self._commit():
@@ -378,6 +462,7 @@ class Cable:
             self._sim.write(**{self._field(name): value for name, value in fields.items()})
             self._hold()
             self._pending = self._commit()
+            self.__dict__.pop('_restored', None)
             return
         previous = self.read()
         if target is None:
@@ -404,6 +489,7 @@ class Cable:
             fields = schema.with_rows(fields, {key: getattr(data, key) for key in fields}, bad)
         self._sim._data = self._sim._data.replace(**fields)
         self._pending = self._commit()
+        self.__dict__.pop('_restored', None)
 
 
 def enable(sim, target, bindings, **controls):
@@ -418,7 +504,7 @@ def enable(sim, target, bindings, **controls):
             raise ValueError('cable environment count must match Sim')
         frames = resident.Frames(sim._model, target, bindings, **controls)
         step_extension.enable(sim, extension(sim._model, device=sim._device), **frames.seed)
-        return Cable(sim, target, bindings, controls, frames)
+        return _owned(sim, Cable(sim, target, bindings, controls, frames))
     if sim._device != 'sim':
         raise NotImplementedError('cable runs on devices "simulator" and "trainium" only')
     item = extension(sim._model)
@@ -426,4 +512,11 @@ def enable(sim, target, bindings, **controls):
         raise ValueError('material table size must match cable_ncable')
     fields = _inputs(sim, target, bindings, None, controls)
     step_extension.enable(sim, item, **fields)
-    return Cable(sim, target, deepcopy(dict(bindings)), controls)
+    return _owned(sim, Cable(sim, target, deepcopy(dict(bindings)), controls))
+
+
+def _owned(sim, cable):
+    """``cable``, registered with ``sim`` so that ``Sim.step`` calls its ``before_step``, and ``Sim.clone``, the
+    restores and ``Sim.fork`` tell it what they changed, as they do for a topic handle."""
+    sim._step_hooks = [*sim.__dict__.get('_step_hooks', ()), cable]
+    return cable

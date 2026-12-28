@@ -179,6 +179,7 @@ def restore_control_phase(api, path, snapshot: bytes, periods, *, env_ids=None) 
     _check_boundary(phase)
     checkpoint_step_extension.restore_state(api.sim, path, env_ids=ids)
     _stale_frames(api.sim, None)
+    api.sim._restored_hooks(None)
     if isinstance(api, JointBackend):
         if same:
             api._ctrl = fields['staged']

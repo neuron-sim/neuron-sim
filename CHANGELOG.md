@@ -36,9 +36,25 @@ release is made.
   does (on the simulator always, so `sim.step(n)` runs a free cable one step at a time there; on trainium only when
   loads changed the frame). `scene.step`, `advance` and an explicit `write()` give what they gave. Checked on the
   simulator and on trainium code whose launches run in the NKI simulator; the chip test has not run yet.
+- `scene.step(n)` and `entity.advance(n)` are now one `sim.step(n)` for a scene with a free cable too (`sim.step`
+  binds the next frame itself), and `scene.build` no longer skips its warm-up step for such a scene (the default on
+  trainium). Results are bit-identical to before on the simulator and on trainium code whose launches run in the NKI
+  simulator (scene steps, advance, save and restore, fork, `examples/cable/cable_hang.py`, the gym adapters). After
+  them no frame is bound yet, so `sim.solver("cable").write(...)` with new controls or a new grid now works (it
+  raised `RuntimeError` "has not advanced"), and `read()` works. The chip test has not run yet.
+- `step_cable.enable` (the lower-level cable route, `ns.ops.locate("step_cable", "host")`): `sim.step` now reaches
+  its frame owner, so a step with no `cable.prepare()` before it goes on from the last commit on every device, as
+  the public route does; before, the simulator repeated the bound frame and trainium went on.
 
 ### Fixed
 
+- A free cable restored with `Sim.restore`, `set_state`, `fork` or `ns.load` into a Sim whose cable controls
+  differ from the saved ones stepped first with this Sim's controls on `"simulator"` and with the saved ones on
+  `"trainium"`, for a state saved after a step. Now the first step binds the restored rows with this Sim's
+  controls on every device, whatever point the state was saved at (a state saved between a `write` and the next
+  step, or before the first step, also took the saved controls before). A fork of a file saved after a step, made
+  while the Sim waited for its step, repeated the bound frame on the simulator; it now goes on. Checked on the
+  simulator and on trainium code whose launches run in the NKI simulator; the chip test has not run yet.
 - On `"simulator"` and `"trainium"`, `camera.render()` (the batch camera) raised `ValueError` for a side above
   256 pixels, the default `(320, 240)` included. The limit had no cause in the kernel, which draws 8 x 16 pixel
   tiles in a device loop; it is gone, and images of any size match the cpu device within the raster tolerances.

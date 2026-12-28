@@ -232,16 +232,9 @@ def test_writes_the_view_cannot_take_pass_through(events):
 
 # ------------------------------------------------------------------------------------------------ advance
 
-def test_advance_runs_every_after_step_after_each_step(handle, events):
-    other = _View(events, label="other")
-    handle._after.append(other)
-    events.clear()
-    handle.advance(2)
-    assert events == [("step", 1), ("after_step", "view"), ("after_step", "other"),
-                      ("step", 1), ("after_step", "view"), ("after_step", "other")]
-
-
-def test_advance_shares_the_list_set_by_the_assembly(events):
+def test_advance_is_one_step_call_also_when_a_view_needs_work_after_a_step(events):
+    """``advance(n)`` is one ``sim.step(n)``: a free cable binds its next frame in ``sim.step`` itself
+    (``Solver.before_step``), so no view's ``after_step`` runs here, whichever handle of the scene is advanced."""
     shared = []
     first, second = DeformableEntity(_body()), DeformableEntity(_body(name="sheet"))
     for entity, label in ((first, "first"), (second, "second")):
@@ -249,8 +242,10 @@ def test_advance_shares_the_list_set_by_the_assembly(events):
         entity._after = shared
         shared.append(entity._view)
         entity._bind(_Sim(events))
-    second.advance()
-    assert events == [("step", 1), ("after_step", "first"), ("after_step", "second")]
+    assert all(view.needs_after_step for view in shared)
+    second.advance(2)
+    first.advance()
+    assert events == [("step", 2), ("step", 1)]
 
 
 def test_advance_zero_does_nothing(handle, events):

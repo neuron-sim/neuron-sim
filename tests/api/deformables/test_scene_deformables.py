@@ -1,6 +1,8 @@
 """Deformable bodies through ns.Scene, end to end on the cpu: one call per body, the same handle from
 ``sim.entity``, per-environment reads and writes, several bodies of one kind, and the cable (simulator only)."""
 
+import warnings
+
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose, assert_array_equal
@@ -283,7 +285,8 @@ def test_a_cable_on_the_cpu_is_refused():
 @pytest.mark.simulator
 def test_a_cable_scene_hangs_on_the_simulator():
     scene, rope = _cable_scene()
-    with pytest.warns(UserWarning, match="warm-up"):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)     # the warm-up runs: sim.step binds the cable frame
         sim = scene.build(nenv=NENV, device="simulator", warmup=True)
     assert sim.entity("rope") is rope and rope.count == 6
     start = rope.get_positions()
@@ -298,3 +301,48 @@ def test_a_cable_scene_hangs_on_the_simulator():
     assert np.all(rope.get_positions()[:, -1, 2] < end[:, -1, 2])
     with pytest.raises(NotImplementedError):
         rope.set_positions(rope.rest_positions)
+
+
+def stepped_cable(device, warmup, bind_after_each_step, steps=8):
+    """The rope positions and the cable commit after ``steps`` steps of ``_cable_scene`` built on ``device``:
+    ``scene.step`` one step at a time, or, with ``bind_after_each_step``, ``sim.step(1)`` and
+    ``sim.solver('cable').write()`` after each step (what ``Scene.step`` did before it became one ``sim.step``)."""
+    scene, rope = _cable_scene()
+    sim = scene.build(nenv=NENV, device=device, warmup=warmup)
+    start = rope.get_positions()
+    if bind_after_each_step:
+        for _ in range(steps):
+            sim.step(1)
+            sim.solver("cable").write()
+    else:
+        scene.step(steps)
+    return start, rope.get_positions(), sim.solver("cable").committed()
+
+
+def assert_same_cable(actual, expected):
+    for got, want in zip(actual[:2], expected[:2], strict=True):
+        assert_array_equal(got, want)
+    for name, value in expected[2].items():
+        assert_array_equal(actual[2][name], value, err_msg=name)
+
+
+@pytest.mark.simulator
+def test_a_free_cable_steps_alike_with_the_warm_up_and_without_a_bind_after_each_step():
+    """``Scene.step(n)`` is one ``sim.step(n)``, which binds every cable frame itself: it gives the cable of a bind
+    after each step bit for bit, and so does a build with the warm-up step, which runs for a free cable."""
+    expected = stepped_cable("simulator", False, True)
+    assert_same_cable(stepped_cable("simulator", False, False), expected)
+    assert_same_cable(stepped_cable("simulator", True, False), expected)
+    assert np.all(expected[1][:, -1, 2] < expected[0][:, -1, 2])
+
+
+@pytest.mark.simulator
+def test_a_free_cable_steps_alike_with_the_warm_up_on_trainium():
+    """On trainium (launches in the NKI simulator), where ``scene.build`` warms up by default, the warm-up leaves
+    nothing behind and ``Scene.step(n)`` (one resident ``sim.step(n)``, no host bind) gives a bind after each step,
+    bit for bit."""
+    from tests.support.simulated_trainium import trainium
+
+    with trainium():
+        expected = stepped_cable("trainium", False, True, steps=4)
+        assert_same_cable(stepped_cable("trainium", None, False, steps=4), expected)

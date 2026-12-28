@@ -21,9 +21,8 @@ is the simulator and this example needs the simulator extra:
     python examples/cable/cable_hang.py
     python examples/cable/cable_hang.py --device trainium --nenv 2 --steps 400
 
-Each cable step needs the next frame bound on the host after it. ``rope.advance(n)`` (or ``scene.step(n)``)
-does that after every step, and ``sim.step(n)`` before every step that no bind preceded; all three give the
-same cable on every device.
+Each cable step needs the next frame bound on the host. ``sim.step(n)`` binds it before every step that no
+bind preceded, on every device; ``rope.advance(n)`` and ``scene.step(n)`` are that same call.
 """
 
 import argparse
@@ -99,7 +98,7 @@ def main(argv=None):
         if done == args.steps:
             break
         chunk = min(REPORT_EVERY, args.steps - done)
-        rope.advance(chunk)                                     # sim.step(1) and the frame bind, each step
+        rope.advance(chunk)                                     # sim.step(chunk): a frame bind before each step
         done += chunk
 
     # 3. How far the pinned node moved, how much the environments differ, and the summary.

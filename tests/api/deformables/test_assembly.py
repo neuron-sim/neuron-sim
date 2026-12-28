@@ -320,13 +320,15 @@ def test_options_give_every_handle_its_view_and_one_shared_list():
     assert deformables.warmup and not deformables.stepwise
 
 
-def test_a_cable_turns_off_the_warmup_and_steps_one_at_a_time():
+def test_a_cable_keeps_the_warmup_and_binds_after_a_step():
+    """A free cable binds its next frame on the host between steps (``stepwise``: the gym adapters bind it after
+    their step); ``sim.step`` binds it itself, so the warm-up step of ``Scene.build`` runs."""
     deformables = DeformableSet()
     rope = _rope(deformables)
     options, _ = _options(deformables, code="sim")
     assert [option.topic for option in options] == ["cable"]
     assert rope._view is not None
-    assert not deformables.warmup
+    assert deformables.warmup
     assert deformables.stepwise
 
 
