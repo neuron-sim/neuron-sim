@@ -524,8 +524,8 @@ def emit(cx, model, fields, consume, *, max_batch=512, max_segment=32, consume_c
     Pixel centers use offsets (column+.5,row+.5) from the tile's upper left.
     """
     height, width = _hw(model)
-    if not (0 < height <= 256 and 0 < width <= 256):
-        raise ValueError('raster requires dimensions in 1..256')
+    if not (0 < height and 0 < width):
+        raise ValueError('raster requires positive dimensions')
     if any(type(value) is not int or value < 1 for value in (max_batch, max_segment)):
         raise ValueError('batch and segment sizes must be positive')
     tiles = make_raster_tiles(model)

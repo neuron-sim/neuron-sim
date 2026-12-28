@@ -242,6 +242,23 @@ def pytest_collection_modifyitems(config, items):
                 item.add_marker(pytest.mark.skip(reason=reference))
 
 
+@pytest.fixture(autouse=True, scope='session')
+def _mujoco_log(tmp_path_factory):
+    """Send MuJoCo's log (warnings such as an attach conflict) to the session's temporary folder.
+
+    MuJoCo appends every warning to MUJOCO_LOG.TXT in the working directory, which is the repository root in a
+    test run. The same text reaches the tests as a Python warning, so nothing is lost.
+    """
+    config = mjref.mujoco.MjLogConfig.get()
+    previous = config.logfile
+    config.logfile = str(tmp_path_factory.mktemp('mujoco') / 'MUJOCO_LOG.TXT')
+    config.set()
+    yield
+    config = mjref.mujoco.MjLogConfig.get()
+    config.logfile = previous
+    config.set()
+
+
 @pytest.fixture(autouse=True)
 def _trn2_target(request, monkeypatch):
     """Compile for one trn2 core unless the test says otherwise."""

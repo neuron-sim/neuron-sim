@@ -67,6 +67,7 @@ _DEFAULT_RESOLUTION = (320, 240)
 _DEFAULT_MODEL_NAME = "MuJoCo Model"  # the model name MuJoCo uses when a file gives none
 _ADDERS = {"mjGEOM_BOX": "add_box", "mjGEOM_SPHERE": "add_sphere", "mjGEOM_CAPSULE": "add_capsule",
            "mjGEOM_CYLINDER": "add_cylinder", "mjGEOM_MESH": "add_mesh"}
+_CONTACT_CAP = "max_contact_points"   # the numeric the contact layout reads (runtime.layout_contact)
 _ELEMENT_LISTS = ("bodies", "joints", "geoms", "sites", "cameras", "lights", "meshes", "frames", "actuators")
 
 
@@ -193,6 +194,16 @@ def _names_of(spec: Any) -> set[str]:
             if name:
                 names.add(str(name))
     return names
+
+
+def _contact_cap(spec: Any) -> int | None:
+    """The ``max_contact_points`` numeric of a robot file, None without one (the last one counts, as in the
+    contact layout)."""
+    cap = None
+    for numeric in getattr(spec, "numerics", ()):
+        if str(numeric.name) == _CONTACT_CAP and len(numeric.data):
+            cap = int(numeric.data[0])
+    return cap if cap is not None and cap >= 0 else None
 
 
 def _top_bodies(spec: Any) -> list[Any]:
@@ -840,6 +851,9 @@ class Scene:
         self._resized = False
         self._deformables = None              # a deformables.assembly.DeformableSet, made by add_deformable
         self._keyframes: dict[str, dict] = {}  # robot name -> the keyframes of its file (Entity.keyframe)
+        # robot name -> the max_contact_points numeric of its file, None without one (_lift_contact_cap)
+        self._contact_caps: dict[str, int | None] = {}
+        self._lifted_cap: Any = None          # the numeric _lift_contact_cap added, None when it added none
         # An empty world whose integrator nobody chose, and whether add_robot gave it velocity gains: build
         # then steps it with implicitfast (see _servo_integrator).
         self._integrator_free = source is None and integrator is None
@@ -947,6 +961,12 @@ class Scene:
         prefix ``"<name>/"`` in the model; the entity handle accepts them with or without it. Mesh, height
         field and texture files are found relative to the robot file, as when the file is loaded on its
         own. The file's ``<option>`` and ``<visual>`` settings are not used: the scene's are.
+
+        Contact slots: a ``max_contact_points`` numeric in the file (it caps the contact slots of each condim,
+        see docs/known-limits.md) is attached with the prefix and would not be read, so the scene takes it
+        over at build: when every robot added this way has the numeric and the scene has none of its own,
+        the scene gets one whose value is the sum of the robots' values. A robot without the numeric leaves
+        the scene uncapped; a numeric of the scene's own (its source, or ``scene.spec.add_numeric``) wins.
 
         Keyframes: the scene's state has another size than the file's, so the file's ``<key>`` elements are
         not in the scene model (``sim.mjmodel.nkey`` does not count them), but they are kept on the entity:
@@ -1088,6 +1108,7 @@ class Scene:
             damped = _add_actuators(child, kp=kp, kv=kv, control=control, force_range=force_range, joints=joints)
 
         roots = tuple(str(body.name) for body in top)
+        cap = _contact_cap(child)
         name = self._claim(name, _slug(stem, "robot"))
         prefix = f"{name}/"
         frame = self._spec.worldbody.add_frame(pos=frame_pos, quat=frame_quat)
@@ -1100,6 +1121,7 @@ class Scene:
         self._resized = True
         self._velocity_gains = self._velocity_gains or damped
         self._keyframes[name] = _prefixed_keyframes(poses, prefix)
+        self._contact_caps[name] = cap
         full = tuple(f"{prefix}{root}" for root in roots)
         return self._record(Entity(name, roots=full, prefix=prefix), prefix, full)
 
@@ -1981,6 +2003,26 @@ class Scene:
                         ". Set them through scene.spec, or add a camera with the resolution the others should "
                         "take (cameras without a resolution take it)")
 
+    def _lift_contact_cap(self) -> None:
+        """Give the scene the ``max_contact_points`` numeric of its robots' files.
+
+        Attaching prefixes a file's numeric (``arm/max_contact_points``), and the contact layout reads only the
+        unprefixed name. So when every robot added with :meth:`add_robot` has the numeric in its file and the
+        scene has none of its own, the scene gets one: the sum of the robots' values, so each robot keeps the
+        slots its file asks for. A robot without the numeric is uncapped, and so then is the scene. A numeric
+        the scene sets itself (its source, or ``scene.spec.add_numeric``) is kept as it is. A build that failed
+        leaves the numeric it added; the next build replaces it, so robots added in between count.
+        """
+        if self._lifted_cap is not None:
+            self._spec.delete(self._lifted_cap)
+            self._lifted_cap = None
+        caps = list(self._contact_caps.values())
+        if not caps or any(cap is None for cap in caps):
+            return
+        if any(str(numeric.name) == _CONTACT_CAP for numeric in getattr(self._spec, "numerics", ())):
+            return
+        self._lifted_cap = self._spec.add_numeric(name=_CONTACT_CAP, data=[float(sum(caps))], size=1)
+
     def _compile(self) -> Any:
         """Compile the specification; keyframes of the source are dropped only when they keep it from compiling.
 
@@ -2113,6 +2155,7 @@ class Scene:
         if deformables is not None:
             deformables.prepare(self._spec, entity_roots, nenv, code, dtype)
         self._harmonise_cameras()
+        self._lift_contact_cap()
 
         def make() -> tuple[Any, Any, Sim]:
             model = self._compile()

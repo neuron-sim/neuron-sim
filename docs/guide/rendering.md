@@ -507,9 +507,9 @@ bytes per partition):
 - On the simulator and trainium, in a model with a height field, the batch camera kernel takes at most
   16,384 triangles in all, the terrain's triangles included; more raise `CapacityError`. The reference
   device has no such limit.
-- The batch camera kernel draws images of at most 256 pixels in width and height; a larger resolution, the
-  default `(320, 240)` included, raises `ValueError` when `camera.render()` runs. The reference device has no
-  such limit.
+- The batch camera kernel takes any resolution: it draws the image in tiles of 8 x 16 pixels, so its work
+  grows with the pixel count. The NKI simulator is slow at full size (one `(256, 192)` frame of the
+  quick-start hand took over 45 minutes); use small images there.
 - The simulator and trainium run float32 only.
 
 ## Debug preview: `ns.preview`

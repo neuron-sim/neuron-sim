@@ -16,6 +16,9 @@ __pycache__/
 .ruff_cache/
 .mypy_cache/
 
+# MuJoCo's warning log, written to the working directory
+MUJOCO_LOG.TXT
+
 # Compiled kernels and the device compiler cache
 *.neff
 .neuron_cache/

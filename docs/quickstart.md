@@ -11,8 +11,8 @@ import neuron_sim as ns
 
 scene = ns.Scene()
 scene.add_plane()
-arm = scene.add_robot(ns.asset("arm"), name="arm", kp=50.0, kv=5.0)
-camera = scene.add_camera("front", pos=(2.0, 0.0, 1.0), lookat=(0.0, 0.0, 0.3), resolution=(320, 240))
+arm = scene.add_robot(ns.asset("arm"), name="arm", pos=(0.0, 0.0, 0.15), world=False, kp=50.0, kv=5.0)
+camera = scene.add_camera("front", pos=(2.0, 0.0, 1.0), lookat=(0.3, 0.0, 0.2), resolution=(320, 240))
 sim = scene.build(nenv=16, device="cpu")       # the NumPy reference device; see below for the chip
 
 for _ in range(100):
@@ -24,14 +24,11 @@ rgb = camera.render()["rgb"]                    # uint8, (16, 240, 320, 3)
 print(qpos.shape, rgb.shape)
 ```
 
-The scene builds and steps on `device="simulator"` and `"trainium"` too (see [Other devices](#other-devices)).
-The hand's geoms and the ground plane make 274 geom pairs that could hold 498 contacts at once; the constraint
-rows of that many do not fit the on-chip memory of one NeuronCore partition. So on those devices the Sim caps
-the contact slots at 113, the most that fit; the quick start uses 17 to 28 of them, and its steps match the cpu
-device. An environment with more contacts than the slots keeps the deepest and sets its `CONTACT_OVERFLOW` flag
-([Known limits](known-limits.md#contact)). There, the camera needs a resolution of at most 256 pixels a side,
-for example `resolution=(256, 192)`: `camera.render()` refuses `(320, 240)` with a `ValueError`
-([Known limits](known-limits.md#rendering)).
+The scene runs unchanged on `device="simulator"` and `"trainium"` too, the `(320, 240)` camera included (see
+[Other devices](#other-devices)). The hand hangs 0.15 m above the ground and touches it nowhere: its contacts
+are the ball in the hand and fingers touching fingers, at most 12 at a time in these 100 steps. The model file's
+`max_contact_points` numeric (15) caps the contact slots on every device; an environment with more contacts
+keeps the deepest and sets its `CONTACT_OVERFLOW` flag ([Known limits](known-limits.md#contact)).
 
 Line by line:
 
@@ -43,14 +40,18 @@ Line by line:
   its own floor plane at z = -0.1 and two lights, and a loose `"object"` body, a small ball with a free
   joint. `ns.assets.names()` lists the other shipped models (`"humanoid"`, `"quadruped"`, `"drone"`, ...).
 - `scene.add_robot(...)` adds everything in the file's world body, the file's own floor and lights included;
-  `pos` and `quat` move all of it. `world=False` leaves out what the file puts directly in its world body, so
-  only the scene's ground is used. With `kp` (and optionally `kv`) every hinge and slide joint gets a
+  `pos` and `quat` move all of it. Here `pos` raises the hand 0.15 m, so it hangs above the scene's ground,
+  and `world=False` leaves out what the file puts directly in its world body (its floor and lights), so only
+  the scene's ground is used; the ball falls onto it once it rolls out of the hand. The file's
+  `max_contact_points` numeric becomes the scene's (with several robots, the sum of theirs; a scene's own
+  numeric wins). With `kp` (and optionally `kv`) every hinge and slide joint gets a
   position actuator: `kp * (target - q) - kv * qdot`. The file's own actuators on those joints are removed.
   The gains are fixed at build and are the same in every environment. Because of `kv`, the scene is built with
   the `implicitfast` integrator, which keeps the damping of the light finger joints stable (Euler would
   diverge within ten steps). The call returns an entity handle; it works once the scene is built.
-- `scene.add_camera(...)` adds a camera on a mocap body, so it can be moved later. `resolution` is
-  `(width, height)`. All cameras of a scene share one resolution.
+- `scene.add_camera(...)` adds a camera on a mocap body, so it can be moved later; it looks at the hand.
+  `resolution` is `(width, height)`, any size on every device. All cameras of a scene share one resolution.
+  The scene has no lights, so the camera shades with a light along its own axis.
 - `scene.build(nenv=16, device="cpu")` compiles the model, makes the `ns.Sim` with 16 environments and binds
   every handle to it. It also computes the kinematics once, so positions and images can be read at once. A
   scene is built once.

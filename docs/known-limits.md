@@ -65,18 +65,19 @@ is a way. The topic and guide pages give more detail.
   and a `max_contact_points` numeric in the model caps the slots of each condim. On the simulator and
   trainium, a model without the numeric whose candidates' constraint rows do not fit one NeuronCore partition
   gets an automatic cap: the most slots that fit by a conservative estimate of the step's on-chip memory, at
-  one environment per partition (113 for the quick-start hand on a plane, whose 498 candidates need 2040
-  rows). The reference device keeps a slot for every candidate, so the two devices agree while no
-  environment overflows; their states have different contact-slot counts, and a checkpoint of one does not
-  load into the other. When an environment has more contacts than the slots hold, the deepest are kept, the
+  one environment per partition. The reference device keeps a slot for every candidate, so the two devices
+  agree while no environment overflows; their states have different contact-slot counts, and a checkpoint of
+  one does not load into the other. When an environment has more contacts than the slots hold, the deepest are kept, the
   others are dropped, and the `CONTACT_OVERFLOW` flag of that environment is set (`sim.flags()["decoded"]`).
   A model whose rows fit but whose step kernels still do not, and a model with so many dofs that not even one
   slot fits, raise `CapacityError` when the step is built; set a smaller `max_contact_points`, or use the
   reference device. The cap is sized for one environment per partition: inside `ns.envs_per_partition` above
   1 a capped model can still raise it.
-- A `max_contact_points` numeric inside a file added with `Scene.add_robot` takes the robot's name prefix
-  (`arm/max_contact_points`) and is not read. Add the numeric to the scene itself:
-  `scene.spec.add_numeric(name="max_contact_points", data=[n], size=1)` before `scene.build`.
+- A `max_contact_points` numeric inside a file added with `Scene.add_robot` becomes the scene's at build: when
+  every robot added that way has one, the scene's cap is the sum of theirs. A robot without the numeric leaves
+  the scene without a cap. A numeric of the scene's own wins
+  (`scene.spec.add_numeric(name="max_contact_points", data=[n], size=1)` before `scene.build`); add one when
+  the scene's own shapes add many contacts, since the robots' sum does not count them.
 - Some geom pairs have no contact routine: a cylinder or an ellipsoid against a box, a mesh or a height
   field; two height fields; and any SDF geom. A model that would collide such a pair raises
   `UnsupportedPairError` (an `ns.errors.UnsupportedModelError`, also a `NotImplementedError`, from
@@ -264,9 +265,6 @@ is a way. The topic and guide pages give more detail.
 - On the simulator and trainium, in a model with a height field, the batch camera draws at most 16,384
   triangles in all, the terrain's triangles included (`CapacityError`). The reference device has no such
   limit.
-- On the simulator and trainium, the batch camera draws images of at most 256 pixels in width and height:
-  `camera.render()` with a larger resolution, the default `(320, 240)` included, raises `ValueError`
-  ("raster image dimensions exceed 256"). Use a resolution such as `(256, 192)`, or the reference device.
 - On trainium, `camera.render` writes into the published raster fields, so it replaces the lit frame of
   `ns.render.Options(lighting=True)` for that step.
 - Images show the poses of the last step or forward. After a `sim.reset`, `sim.write` or `camera.set_pose`

@@ -339,7 +339,7 @@ def test_action_width_can_be_read_after_the_build():
 def test_documented_example_builds_first():
     scene = Scene()
     scene.add_plane()
-    arm = scene.add_robot(ns.asset("arm"), fixed_base=True, kp=50.0, kv=5.0)
+    arm = scene.add_robot(ns.asset("arm"), pos=(0, 0, 0.15), world=False, fixed_base=True, kp=50.0, kv=5.0)
     sim = scene.build(nenv=4, device="cpu")
     env = GymBatch(sim, action=arm.control_dofs_position, action_width=arm.n_dofs, max_episode_steps=3,
                    autoreset=True, seed=0, reset_noise=0.05)
