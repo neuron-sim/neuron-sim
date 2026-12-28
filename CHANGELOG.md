@@ -245,6 +245,18 @@ simulator or a chip.
 
 ### Changed
 
+- Three operators that read "reference only" have a status they earned. `pathtrace` and
+  `rk4_transient_contact_velocity` are `"chip"`: their simulator tests (the path tracer against its NumPy render,
+  stage by stage and resident; the free-sphere contact RK4 program against the MuJoCo C step) pass with every launch
+  on a Trainium2 core (`tests/chip/render/test_pathtrace.py`, `tests/chip/render/test_pathtrace_resident.py`,
+  `tests/chip/rigid/test_rk4_transient_contact_velocity.py`). `fem_cloth_advance` is `"simulator"`: it builds no
+  kernel of its own (its ports run the leaves of `cloth_step_entry` and `fem_step_entry`) and had no test; its new
+  test steps the fem-cloth link on the simulator against the reference device, every field of both domains within
+  16 float32 eps of 1 + |value| over three steps, and passes on a core too, but the link refuses device
+  `"trainium"` at attach. The six joined-link terms `mpm_fem_coupling`, `mpm_fem_heat_exchange`,
+  `mpm_pbd_exchange`, `sph_fem_heat_exchange`, `sph_mpm_drag` and `sph_mpm_heat_exchange` stay `"reference"`:
+  their kernels pass their simulator tests on a core (`tests/chip/coupling/test_<operator>.py`), but have no device
+  entry, so the coupling topic runs them on cpu only.
 - Every public actuation operator with a kernel now has status `"chip"` (127 promoted from `"simulator"`): each one's
   simulator tests ran again with every kernel launch on a Trainium2 core (`tests/chip/actuation/test_<operator>.py`,
   run by `tests/support/chip_rerun.py`) and passed against the same reference and tolerances.
