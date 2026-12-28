@@ -7,10 +7,9 @@ path runs there. The state a term needs is carried there too: the cloth's ``clot
 resident cloth program adds to the step and zeroes, ``cloth_resident.build(applied=True)``) and its optional
 fields such as ``cloth_temperature``, and the cable's ``cable_node_temperature``, each allocated only when a cloth
 or cable term that keeps it is attached; the stage of pbd_fem_interface inside the step has a kernel
-(``pbd_fem_interface.start_kernel``). Two terms are refused on trainium, and ``Options.attach`` says why
-(``coupling.solver._trainium_refusals``): rigid_fem_cable_joint and rigid_cloth_cable_joint take the bodies as the
-coming step starts from a forward pass on a copy of the state, and the poses the resident batch holds after a step
-are those the step started from.
+(``pbd_fem_interface.start_kernel``). rigid_fem_cable_joint and rigid_cloth_cable_joint take the bodies as the
+coming step starts: on trainium from the kinematics passes of the step run on the resident batch into scratch
+storage (``launcher.kinematics``), since the poses the batch holds after a step are those the step started from.
 
 ``SCENES`` holds one scene per term that runs on trainium: the topics' Options, the term, the fields it writes
 and the device the run is compared with (cpu; the simulator for the scenes with a cable, which has no cpu step).
@@ -19,10 +18,11 @@ operators' kernel bound, 16 float32 eps times (1 + |value|), of the other device
 the scenes that no other simulator test compares with cpu; tests/chip/coupling/test_joined_resident.py runs every
 scene on a NeuronCore with the resident batch. ``test_trainium_layout`` attaches every scene on a trainium Sim
 backed by the in-memory runtime of tests/runtime (no launch): the terms are not refused and the resident batch
-holds the fields the terms read.
+holds the fields the terms read. The two terms that act on the bodies also run on
+``tests.support.simulated_trainium`` (the trainium code with its launches in the NKI simulator): ``compare`` against
+the simulator, and ``follow``, the row over several coupled steps with moving bodies.
 """
 
-from types import SimpleNamespace
 from typing import NamedTuple
 
 import numpy as np
@@ -42,7 +42,8 @@ from tests.coupling.wiring import (test_cable_fem_attachment, test_cable_pbd_hea
                                    test_mpm_cloth_exchange, test_mpm_cloth_heat, test_mpm_fem_coupling,
                                    test_mpm_fem_heat_exchange, test_mpm_fem_surface_heat, test_mpm_pbd_attachment,
                                    test_mpm_pbd_exchange, test_mpm_pbd_heat, test_mpm_sph_heat, test_pbd_fem_interface,
-                                   test_rigid_cloth_cable_heat, test_sph_cable_exchange, test_sph_cable_heat,
+                                   test_rigid_cloth_cable_heat, test_rigid_cloth_cable_joint,
+                                   test_rigid_fem_cable_joint, test_sph_cable_exchange, test_sph_cable_heat,
                                    test_sph_cable_load, test_sph_cloth_cable_step, test_sph_cloth_heat,
                                    test_sph_cloth_pressure, test_sph_fem_heat_exchange, test_sph_fem_permeation,
                                    test_sph_mpm_drag, test_sph_mpm_heat_exchange, test_sph_pbd_heat,
@@ -58,11 +59,6 @@ from tests.fem.core.test_fem_step_state import _case as fem_case
 from tests.fem.core.test_step_fem_behaviour import XML as FEM_XML
 from tests.mpm.wiring.test_advance import _values
 from tests.sph.wiring.test_sph_compression_loss import CONFIG, state
-
-# the refused terms, by a phrase of their message
-REFUSED = {'rigid_cloth_cable_joint': ('forward pass on a copy of the state', 'one step behind'),
-           'rigid_fem_cable_joint': ('forward pass on a copy of the state', 'one step behind')}
-
 
 class Scene(NamedTuple):
     """A joined scene: ``options()`` the topics' Options, ``use`` the term, ``fields`` ({topic: names}) the state
@@ -239,7 +235,21 @@ SCENES = {
                                 {'sph': ('vel',), 'cable': CABLE}, CABLE_XML, against='sim', nenv=THREE, first=1),
     'sph_cable_load': Scene(lambda: (sph_options(THREE), cable_options()), test_sph_cable_load.USE,
                             {'sph': ('vel',), 'cable': CABLE}, CABLE_XML, against='sim', nenv=THREE, first=1),
+    # the terms that act on the bodies: one coupled step here, since the resident cable program departs from the
+    # simulator's by itself from its second step on the simulated trainium of tests/support (a cable alone, with no
+    # term, does so too); ``follow`` takes them over several steps, each from the same state
+    'rigid_cloth_cable_joint': Scene(lambda: (cable_cloth(ZERO_LOAD), cable_options()),
+                                     test_rigid_cloth_cable_joint.USE,
+                                     {'cloth': ('cloth_applied_force', 'position', 'velocity'), 'cable': CABLE,
+                                      'coupling': ('cloth_cable_joint_load',)}, CABLE_XML, steps=1, against='sim',
+                                     nenv=THREE),
+    'rigid_fem_cable_joint': Scene(lambda: (cable_fem_options(), cable_options()), test_rigid_fem_cable_joint.USE,
+                                   {'fem': ('velocity', 'position'), 'cable': CABLE,
+                                    'coupling': ('fem_cable_joint_load',)}, CABLE_XML, steps=1, against='sim',
+                                   nenv=THREE),
 }
+# the terms that take the bodies as the coming step starts
+BODY_TERMS = ('rigid_cloth_cable_joint', 'rigid_fem_cable_joint')
 # the scenes another simulator test already compares with cpu (test_<term>_on_simulator)
 COMPARED = ('mpm_fem_coupling', 'mpm_fem_heat_exchange', 'mpm_pbd_exchange', 'sph_fem_heat_exchange', 'sph_mpm_drag',
             'sph_mpm_heat_exchange')
@@ -324,35 +334,48 @@ def compare(scene, device):
             assert error.max() <= 1, (stage, key, float(error.max()))
 
 
+def follow(name, device, steps=3):
+    """The body term ``name`` over ``steps`` coupled steps on ``device`` next to the simulator, each step from the
+    same state: the slide body starts moving (``qvel`` 0.5) and the term's load moves it on. Before each call of the
+    row the declared state both Sims keep and ``qpos``, ``qvel`` and ``time`` of the simulator Sim are written into
+    the Sim on ``device`` (the resident cable program departs from the simulator's after its first step by itself).
+    After each call every field the row writes (the scene's fields and ``xfrc_applied``) is the simulator's within
+    16 float32 eps of 1 + |value|, and the bodies the term took are those of a forward of the state: the body has
+    moved, so the poses the batch holds (those of the start of the last step) would give another load."""
+    from neuron_sim.runtime import step_extension
+
+    scene = SCENES[name]
+    sims = [build(scene, device), build(scene, 'sim')]
+    for sim in sims:
+        sim.write(qvel=np.full((scene.nenv, 1), .5, np.float32))
+    for stage in range(steps):
+        if stage:
+            kept, given = step_extension.read_state(sims[0]), step_extension.read_state(sims[1])
+            attach.write_state(sims[0], **{key: value for key, value in given.items() if key in kept})
+            sims[0].write(**sims[1].read('qpos', 'qvel', 'time'))
+        for sim in sims:
+            call(sim, scene.use)
+        actual, expected = (read(sim, scene.fields) | {('rigid', 'xfrc_applied'): sim.read('xfrc_applied')[
+            'xfrc_applied']} for sim in sims)
+        assert np.any(expected[('rigid', 'xfrc_applied')]), stage
+        for key, value in expected.items():
+            value = value.astype(np.float64)
+            error = np.abs(actual[key] - value) / (16 * np.finfo(np.float32).eps * (1 + np.abs(value)))
+            assert error.max() <= 1, (stage, key, float(error.max()))
+        for sim in sims:
+            sim.step()
+    assert not np.allclose(sims[1].read('qpos')['qpos'], 0)
+
+
 def _links(name):
     links = solver._TERMS[name][0]
     return links if isinstance(links[0], tuple) else (links,)
 
 
-def test_every_joined_term_is_refused_or_has_a_scene():
-    joined = {name for name in solver._TERMS if solver._joined_only(name)}
-    assert set(REFUSED) | set(SCENES) == joined and not set(REFUSED) & set(SCENES)
-    assert set(solver._trainium_refusals(sorted(joined))) == set(REFUSED)
-
-
-@pytest.mark.parametrize('name', sorted(REFUSED))
-def test_refused_on_trainium_with_what_it_lacks(name):
-    options = ns.coupling.Options(*(ns.coupling.Link(*link) for link in _links(name)), terms=[name])
-    with pytest.raises(NotImplementedError) as raised:
-        options.attach(SimpleNamespace(_device='trn'))
-    message = str(raised.value)
-    assert message.startswith(f'coupling Options.terms: {name} ')
-    assert all(phrase in message for phrase in REFUSED[name]), message
-    assert message.endswith('Such terms run on devices "cpu" and "simulator"')
-
-
-def test_one_message_names_every_refused_term():
-    names = ['fem_cable_heat', 'rigid_fem_cable_joint', 'cloth_cable_heat', 'rigid_cloth_cable_joint']
-    options = ns.coupling.Options(ns.coupling.Link('fem', 'cable'), ns.coupling.Link('cloth', 'cable'), terms=names)
-    with pytest.raises(NotImplementedError, match='rigid_fem_cable_joint takes .*; rigid_cloth_cable_joint takes') \
-            as raised:
-        options.attach(SimpleNamespace(_device='trn'))
-    assert 'heat' not in str(raised.value)
+def test_every_joined_term_has_a_scene():
+    """Every term of a joined link runs on trainium: each has a scene, and none is refused there."""
+    assert set(SCENES) == {name for name in solver._TERMS if solver._joined_only(name)}
+    assert not hasattr(solver, '_trainium_refusals')
 
 
 @pytest.mark.parametrize('name', sorted(set(SCENES) - set(COMPARED)
@@ -483,3 +506,17 @@ def test_trainium_refuses_what_the_resident_programs_lack(trainium):
                                                    heat_capacity=1., heat_fraction=.5, expansion=0.,
                                                    reference_temperature=0.)),
             state={'cable_node_temperature': np.zeros((THREE, *target['position'].shape[1:3]), np.float32)}))
+
+
+@pytest.mark.simulator
+@pytest.mark.parametrize('name', BODY_TERMS)
+def test_body_term_on_simulated_trainium(name):
+    """The terms that act on the bodies on a trainium Sim (the trainium code with its launches in the NKI
+    simulator): the call and the first coupled step as on the simulator, and the row over three coupled steps from
+    the same state (``follow``)."""
+    from tests.support.simulated_trainium import trainium
+
+    with trainium() as runtime:
+        compare(SCENES[name], 'trn')
+        follow(name, 'trn')
+    assert {'kinematics', 'com_pos', 'com_vel'} <= set(runtime.executed) and runtime.operators

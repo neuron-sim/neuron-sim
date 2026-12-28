@@ -248,15 +248,21 @@ they first run.
   keeps it is attached: the cloth's `cloth_applied_force` (a cloth load term; the trainium cloth program adds it to
   the step and zeroes it) and `cloth_temperature` (a cloth thermal term), and the cable's `cable_node_temperature`
   (a cable thermal term). `pbd_fem_interface` keeps the FEM positions of the start of the step with a one-copy
-  kernel inside the step (also on the simulator). On trainium a Sim attaches every term of a joined link except
-  `rigid_fem_cable_joint` and `rigid_cloth_cable_joint`, which are refused with the reason: they take the bodies as
-  the coming step starts (`xipos`, `xquat`, `cvel`, `subtree_com`) from a forward pass on a copy of the state. A
-  trainium step leaves in device memory the poses it started from, one step behind (zero before the first step),
-  so they cannot stand in for it, and the device state cannot be copied for that pass.
+  kernel inside the step (also on the simulator). On trainium a Sim attaches every term of a joined link.
+
+  `rigid_fem_cable_joint` and `rigid_cloth_cable_joint` take the bodies as the coming step starts (`xipos`,
+  `xquat`, `cvel`, `subtree_com`). Before each call they run the kinematics, centre-of-mass and body-velocity
+  passes of the step on the current state. These are the passes of a forward pass that those fields come from.
+  On cpu and the simulator the passes run on a copy of the state. On trainium they run on the device state, and
+  their outputs go to scratch device memory, so no field the step or `sim.read` sees is written. The poses device
+  memory holds after a trainium step are those the step started from: one step behind, and zero before the first
+  step. So the passes are needed, and they cost three kernel launches per call (see
+  [Devices](../devices.md#terms-queries-and-tools)).
 
   The terms that run on trainium are checked against cpu (the simulator, for those with a cable) on the
   simulator; the same check on a NeuronCore is `tests/chip/coupling/test_joined_resident.py`, not yet run on a
-  chip.
+  chip. `rigid_fem_cable_joint` and `rigid_cloth_cable_joint` are also checked on a trainium Sim whose launches
+  run in the NKI simulator, over three coupled steps with a moving body.
 - Through `add_deformable` the device is also limited by the material: a cable runs on the simulator and
   trainium only, and PBD `attach=` is refused on trainium.
 

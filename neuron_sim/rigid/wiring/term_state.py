@@ -6,10 +6,13 @@ its previous contribution (and the history its operator feeds back) in declared 
 treats any other change of ``xfrc_applied`` between steps as an edit of the user's own load.
 
 A load term computes its load from the poses and velocities the step itself starts from: before the
-term runs, :func:`at_step_start` runs a forward pass on a copy of the state (positions, velocities
-and mocap poses as they are now) and hands its fields to the term. The stored poses of the
-simulation are those of the last step or forward (one step behind, or zero after a reset) and are
-not used; the simulation state is left as it is.
+term runs, :func:`at_step_start` runs the passes of the step that place the bodies and give their
+velocities (``launcher.kinematics``: kinematics, the centre-of-mass pass and com_vel, on the positions,
+velocities, mocap poses and body records as they are now) and hands their fields to the term. The stored
+poses of the simulation are those of the last step or forward (one step behind, or zero after a reset)
+and are not used; the simulation state is left as it is. On cpu and the simulator the passes run on a copy
+of the state; on trainium they run on the resident batch and write scratch storage of it, never its
+published fields, so the terms run on every device.
 
 ``TERM_STATE`` maps a load term to ``fields(model, nenv, dtype, constants) -> {name: (FieldSpec, initial)}``;
 ``CARRIED`` is ``TERM_STATE`` plus the other terms with carried state (mocap playback). ``TERM_SIZES`` names the
@@ -26,7 +29,6 @@ index is not derived from the simulation time: time adds up in the Sim dtype, an
 ``rint(time / timestep)`` is off by one after about 10^4 steps.
 """
 
-import dataclasses
 import functools
 import inspect
 
@@ -36,7 +38,7 @@ from neuron_sim.runtime import attach, step_extension
 from neuron_sim.runtime.layout import FieldSpec
 
 __all__ = ['CARRIED', 'EPISODES', 'SEGMENT', 'TERM_SIZES', 'TERM_STATE', 'applied', 'at_step_start', 'body_tables', 'com_motion',
-           'extension', 'per_env', 'start_poses', 'step_count']
+           'extension', 'per_env', 'records', 'start_poses', 'step_count']
 
 SEGMENT = 'rigid_term_state'
 EPISODES = ('correlated_external_load_episode',)
@@ -48,14 +50,25 @@ def applied(xfrc_applied, previous, load):
 
 
 def start_poses(sim, names):
-    """Fields ``names`` of a forward pass on a copy of the current state of ``sim``; ``sim`` is unchanged."""
+    """Fields ``names`` of the body poses and velocities the current state of ``sim`` gives, as the coming step
+    starts from them (``launcher.kinematics``, the values a forward pass gives); ``sim`` is unchanged."""
     from neuron_sim.runtime import launcher
 
-    data = sim._data
-    copy = data.replace(**{field.name: getattr(data, field.name).copy() for field in dataclasses.fields(data)
-                           if field.name not in ('nenv', 'dtype')})
-    forwarded = launcher.run_plan(sim._model, copy, device=sim._device, nstep=0)
-    return {name: getattr(forwarded, name) for name in names}
+    return launcher.kinematics(sim._model, sim._data, names, device=sim._device)
+
+
+def records(sim):
+    """The per-environment body records the step of ``sim`` uses (``body_override_com_pos.static.records``), read
+    from the resident batch on trainium; None when the step uses the model's."""
+    from neuron_sim.rigid.core.body_override_com_pos.static import body_records, records as stored
+
+    if not sim._adapter:
+        return stored(sim._model, sim._data)
+    found = body_records(sim._model, strict=False)
+    if found is None:
+        return None
+    values = sim._read(*found[1])
+    return tuple(values[name] for name in found[1])
 
 
 def body_tables(sim):
@@ -66,10 +79,9 @@ def body_tables(sim):
     ``body_mass`` and ``body_inertia`` (rotated by ``body_iquat``), the same in every environment.
     """
     from neuron_sim.primitives.vector_math.reference import quat_to_mat
-    from neuron_sim.rigid.core.body_override_com_pos.static import records
 
     model, data = sim._model, sim._data
-    found = records(model, data)
+    found = records(sim)
     if found is not None:
         return np.asarray(found[0], data.dtype), np.asarray(found[2], data.dtype)
     rotation = quat_to_mat(np.asarray(model.body_iquat, data.dtype))

@@ -81,7 +81,9 @@ repeats its attach episode. Only `sim.solver("rigid").reset` starts a new random
 Load terms run before every step and add a body load to `xfrc_applied`. Each keeps its own history, so it
 replaces its load of the previous step and keeps every other change of `xfrc_applied` as your own load. It
 computes its load from the poses and velocities the step starts from, so no `sim.forward()` is needed after
-a reset; each load term adds one forward pass on a copy of the state per step.
+a reset. Before each step every load term runs the kinematics, centre-of-mass and body-velocity passes of the
+step on the current state: on `"cpu"` and `"simulator"` on a copy of it, on `"trainium"` on the device state
+with their outputs in scratch device memory, which leaves the state unchanged.
 
 - `disturbance_event`: scheduled world wrenches at body-local points. Constants: `start`, `stop` (step
   indices), `body_id`, `local_pos`, `force`, `torque`; tables are `(N, ...)` for every environment or
@@ -152,9 +154,10 @@ runs the NKI kernels in the NKI simulator and `"trainium"` on a NeuronCore. See 
   the same.
 - The subtree momentum kernel reads the record mass and inertia on `"simulator"` and `"trainium"`, so the
   subtree velocity sensors follow the records on every device.
-- The load terms run on the host, on `"cpu"` and `"simulator"`. On `"trainium"` attaching one raises
-  `NotImplementedError` naming the terms: each needs a forward pass on a copy of the state, and the trainium
-  batch stays on the device.
+- The load terms run on the host on every device. On `"trainium"` they read their history and `xfrc_applied` from
+  the device, and the passes that give the bodies' poses run there (three kernel launches per term and step). That
+  path is checked on trainium code whose launches run in the NKI simulator, not yet on a chip. Next to body
+  records, a model with gravity compensation or fluid forces is refused on `"trainium"` as above.
 - `resident_mocap_sequence` (mocap playback, one sample per step) runs on `"simulator"` only; other devices
   raise `NotImplementedError`.
 - `inverse` on `"trainium"` computes the same terms from the device state. It needs continuous dynamics

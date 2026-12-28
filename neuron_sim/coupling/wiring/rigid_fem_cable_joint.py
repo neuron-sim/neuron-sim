@@ -46,7 +46,6 @@ def _bodies(sim, body_inv_mass, inv_inertia, dtype):
     and ``inv_inertia``.
     """
     from neuron_sim.primitives.vector_math.reference import quat_to_mat
-    from neuron_sim.rigid.core.body_override_com_pos.static import records
     from neuron_sim.rigid.wiring import term_state
 
     model = sim._model
@@ -64,7 +63,7 @@ def _bodies(sim, body_inv_mass, inv_inertia, dtype):
                                                        dtype=xipos.dtype))
         xipos = xipos + arm
         velocity = velocity + np.cross(omega, arm)
-    if records(model, sim._data) is None:
+    if term_state.records(sim) is None:
         inv_mass, world = _rigid.response(fixed, body_inv_mass, inv_inertia, dtype)
     else:
         mass, central = term_state.body_tables(sim)

@@ -21,6 +21,14 @@ release is made.
   thermal fields, cable node temperatures, `pbd_fem_interface`'s host stage, `rigid_fem_cable_joint`'s state copy).
   Checked against cpu on the simulator; `tests/chip/coupling/test_joined_resident.py` has not run on a chip yet.
 
+- On `"trainium"` `rigid_fem_cable_joint`, `rigid_cloth_cable_joint` and the seven rigid load terms now attach (were
+  refused), so every joined-link term runs there. They take the bodies as the coming step starts from the
+  kinematics, centre-of-mass and com_vel passes of the step (`launcher.kinematics`). On trainium those passes run
+  on the device state with their outputs in scratch device memory (three launches per term and step, 11 to 17% of
+  a humanoid or quadruped step's instructions). Before, the terms ran a whole forward pass on a copy of the state.
+  On cpu and the simulator they now run those passes on a copy too. The values are bit-identical to the forward
+  pass's on cpu, at a third to a quarter of its time. Checked on trainium code whose launches run in the NKI
+  simulator, against cpu (the simulator for the cable terms) over several steps. The chip tests have not run yet.
 ### Fixed
 
 - On `"simulator"` and `"trainium"`, `camera.render()` (the batch camera) raised `ValueError` for a side above
