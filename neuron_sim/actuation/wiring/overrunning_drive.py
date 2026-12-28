@@ -12,7 +12,6 @@ Constants ``gear`` (rotor velocity per load velocity), ``rotor_inertia``, ``dire
 
 import numpy as np
 
-from neuron_sim import ops
 from neuron_sim.actuation.wiring import chain
 from neuron_sim.actuation.wiring.drive_notch_response import load
 from neuron_sim.actuation.wiring.motor_current import parameters, timestep
@@ -43,15 +42,16 @@ def check(model, constants):
         chain.refuse(name, f'constant direction must be +1 or -1, got {constants["direction"]!r}')
 
 
-def apply(m, d, ctrl, force, state, *, gear, rotor_inertia, direction, torque_limit, enabled=True):
+def apply(m, d, ctrl, force, state, *, gear, rotor_inertia, direction, torque_limit, enabled=True,
+          device='reference'):
     motor = force['actuator_force']
     dtype, nu = motor.dtype, motor.shape[1]
     velocity, invweight, applied = load(m, d, dtype)
     gear, rotor_inertia, torque_limit = parameters(dtype, (nu,), gear, rotor_inertia, torque_limit)
-    result = ops.reference('overrunning_drive')(
-        state['rotor_velocity'], velocity, motor, applied, invweight, state['engaged'], timestep(m, dtype), gear,
-        rotor_inertia, np.array(np.broadcast_to(np.asarray(direction), (nu,))), torque_limit,
-        enabled=np.asarray(enabled))
+    result = chain.run(
+        'overrunning_drive', state['rotor_velocity'], velocity, motor, applied, invweight, state['engaged'],
+        timestep(m, dtype), gear, rotor_inertia, np.array(np.broadcast_to(np.asarray(direction), (nu,))),
+        torque_limit, enabled=np.asarray(enabled), device=device)
     return ({'actuator_force': result.qfrc_actuator},
             {'rotor_velocity': result.rotor_velocity, 'engaged': result.history, 'impulse': result.impulse,
              'load_velocity': result.qvel})

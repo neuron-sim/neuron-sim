@@ -38,7 +38,7 @@ def check(model, constants):
                        env=False)
 
 
-def apply(m, d, ctrl, force, state, *, rotor_inertia, torque_limit, rise, fall):
+def apply(m, d, ctrl, force, state, *, rotor_inertia, torque_limit, rise, fall, device='reference'):
     from neuron_sim.errors import OptionsError
 
     command = force['actuator_force']
@@ -49,9 +49,8 @@ def apply(m, d, ctrl, force, state, *, rotor_inertia, torque_limit, rise, fall):
                            'inertia')
     load_inertia = (1 / invweight).astype(dtype)
     rotor_inertia, torque_limit, rise, fall = parameters(dtype, (nu,), rotor_inertia, torque_limit, rise, fall)
-    result = ops.reference('drive_clutch_sync')(
-        state['rotor_velocity'], velocity, state['pressure'], command, timestep(m, dtype), rotor_inertia,
-        load_inertia, torque_limit, rise, fall)
+    result = ops.run('drive_clutch_sync', state['rotor_velocity'], velocity, state['pressure'], command,
+                     timestep(m, dtype), rotor_inertia, load_inertia, torque_limit, rise, fall, device=device)
     return ({'actuator_force': result.actuator_force},
             {'rotor_velocity': result.rotor_velocity, 'pressure': result.history, 'work': result.dissipated_work,
              'locked': result.locked, 'load_velocity': result.qvel})

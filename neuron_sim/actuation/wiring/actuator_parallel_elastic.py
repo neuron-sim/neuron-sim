@@ -36,11 +36,11 @@ def check(model, constants, nenv=None):
     chain.ordered(name, 'force_min', low, 'force_max', high)
 
 
-def apply(m, d, ctrl, force, state, *, stiffness, **optional):
+def apply(m, d, ctrl, force, state, *, stiffness, device='reference', **optional):
     candidate = force['actuator_force']
-    result = ops.reference('actuator_parallel_elastic')(
-        _support.full_m(m, d), d.actuator_moment, d.qvel, d.actuator_length, candidate, stiffness,
-        np.asarray(m.opt.timestep, dtype=candidate.dtype), qfrc_applied=d.qfrc_applied, **optional)
+    result = ops.run('actuator_parallel_elastic', _support.full_m(m, d), d.actuator_moment, d.qvel, d.actuator_length,
+                     candidate, stiffness, np.asarray(m.opt.timestep, dtype=candidate.dtype),
+                     qfrc_applied=d.qfrc_applied, **optional, device=device)
     return ({'actuator_force': result.actuator_force},
             {'spring_force': result.spring_force, 'elastic_energy': result.elastic_energy,
              'drive_work': result.drive_work, 'regen_work': result.regen_work, 'load_work': result.load_work})

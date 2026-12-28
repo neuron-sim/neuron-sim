@@ -37,14 +37,14 @@ def check(model, constants):
     pd_law.check_body_list(model, 'pd_nullspace', constants['bodies'])
 
 
-def apply(m, d, state, *, bodies, **optional):
+def apply(m, d, state, *, bodies, device='reference', **optional):
     bodies = np.reshape(bodies, (-1,))
     jacp = pd_law.jacobian(m, d, bodies)[..., :3]
     jac = jacp.transpose(0, 1, 3, 2).reshape(d.nenv, 3 * bodies.size, m.nv)
-    task_force, primary, secondary, submitted, _, valid = ops.reference('pd_nullspace')(
-        pd_law.inertia(m, d), jac, d.xpos[:, bodies].reshape(d.nenv, -1), d.qpos, d.qvel, state['target_xpos'],
-        state['target_vel'], state['kp'], state['kd'], state['ref_qpos'], state['posture_kp'], state['posture_kd'],
-        pd_law.timestep(m, d), **optional)
+    task_force, primary, secondary, submitted, _, valid = ops.run(
+        'pd_nullspace', pd_law.inertia(m, d), jac, d.xpos[:, bodies].reshape(d.nenv, -1), d.qpos, d.qvel,
+        state['target_xpos'], state['target_vel'], state['kp'], state['kd'], state['ref_qpos'], state['posture_kp'], state['posture_kd'],
+        pd_law.timestep(m, d), device=device, **optional)
     return ({'qfrc_actuator': d.qfrc_actuator + submitted},
             {'task_force': task_force, 'valid': valid, 'primary': primary, 'secondary': secondary,
              'force': submitted})

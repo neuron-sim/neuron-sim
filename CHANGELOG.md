@@ -39,6 +39,13 @@ release is made.
 
 ### Fixed
 
+- On `"simulator"` the actuation drive chain (`Options(drive=...)`, `Options(inserts=...)`) and the PD laws
+  (`Options(pd_law=...)`) ran their operators' NumPy references on the host. Each of the 116 operators now runs its
+  kernel there: `ops.run` on the Sim's device, or for the 21 port-only operators a kernel the wiring builds and
+  launches; the chain's standard `actuation` runs its segment kernel. Checked against cpu per operator
+  (`tests/actuation/wiring/test_on_simulator_*.py`, table in `docs/design/wiring-audit-actuation.md`); chip rerun files
+  written, not yet run on a chip. The transmission of a replaced force is still NumPy.
+
 - On `"simulator"` and `"trainium"`, `camera.render()` (the batch camera) raised `ValueError` for a side above
   256 pixels, the default `(320, 240)` included. The limit had no cause in the kernel, which draws 8 x 16 pixel
   tiles in a device loop; it is gone, and images of any size match the cpu device within the raster tolerances.

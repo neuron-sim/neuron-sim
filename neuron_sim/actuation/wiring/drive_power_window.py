@@ -40,13 +40,14 @@ def check(model, constants):
                            'length')
 
 
-def apply(m, d, ctrl, force, state, *, group_slots, capacity, window, energy_limit, enabled=True, **regen):
+def apply(m, d, ctrl, force, state, *, group_slots, capacity, window, energy_limit, enabled=True, device='reference',
+          **regen):
     candidate = force['actuator_force']
     slots = np.asarray(group_slots)
     ring = WindowState(state['duration'], state['drive'], state['regen'], state['cursor'])
-    result = ops.reference('drive_power_window')(
-        d.actuator_moment, d.qvel, candidate, slots, ring, timestep(m, candidate.dtype), window, energy_limit,
-        enabled=np.asarray(enabled, dtype=bool), **regen)
+    result = ops.run('drive_power_window', d.actuator_moment, d.qvel, candidate, slots, ring,
+                     timestep(m, candidate.dtype), window, energy_limit, enabled=np.asarray(enabled, dtype=bool),
+                     **regen, device=device)
     return ({'actuator_force': np.where(listed(slots, candidate.shape[1]), result.power.actuator_force, candidate)},
             {'duration': result.state.duration, 'drive': result.state.drive, 'regen': result.state.regen,
              'cursor': result.state.cursor, 'available_energy': result.available_energy,

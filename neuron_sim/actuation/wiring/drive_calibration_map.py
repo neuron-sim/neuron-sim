@@ -32,12 +32,12 @@ def check(model, constants):
     chain.standard_actuators(model, 'drive_calibration_map')
 
 
-def apply(m, d, ctrl, force, state, *, map_id, speed_axis, command_axis, torque, loss, valid=True):
+def apply(m, d, ctrl, force, state, *, map_id, speed_axis, command_axis, torque, loss, valid=True, device='reference'):
     dtype = ctrl.dtype
     tables = (np.asarray(value, dtype=dtype) for value in (speed_axis, command_axis, torque, loss))
-    result = ops.reference('drive_calibration_map')(
-        d.actuator_moment, d.qvel, ctrl, np.asarray(map_id), *tables, valid=np.asarray(valid, dtype=bool))
-    dynamics = ops.reference('actuation')(m, d.replace(ctrl=ctrl))
+    result = ops.run('drive_calibration_map', d.actuator_moment, d.qvel, ctrl, np.asarray(map_id), *tables,
+                     valid=np.asarray(valid, dtype=bool), device=device)
+    dynamics = ops.run('actuation', m, d.replace(ctrl=ctrl), device=device)
     committed, load = chain.actuation_transmit(m, d, result.actuator_force, chain.masked_moment(d, valid),
                                            forcerange=True)
     committed = np.where(chain.channel_mask(d, valid), committed, 0)

@@ -26,9 +26,9 @@ def check(model, constants):
     pd_law.joint_space(model, 'trajectory_implicit_pd')
 
 
-def apply(m, d, state, *, key_time, key_qpos, key_qvel, kp, kd, **optional):
-    target_qpos, target_qvel, target_qacc, _, force, _ = ops.reference('trajectory_implicit_pd')(
+def apply(m, d, state, *, key_time, key_qpos, key_qvel, kp, kd, device='reference', **optional):
+    target_qpos, target_qvel, target_qacc, _, force, _ = ops.run('trajectory_implicit_pd',
         pd_law.inertia(m, d), d.qpos, d.qvel, d.time, key_time, key_qpos, key_qvel, kp, kd,
-        pd_law.timestep(m, d), qfrc_applied=pd_law.held_load(d), **optional)
+        pd_law.timestep(m, d), qfrc_applied=pd_law.held_load(d), device=device, **optional)
     return ({'qfrc_actuator': d.qfrc_actuator + force},
             {'target_qpos': target_qpos, 'target_qvel': target_qvel, 'target_qacc': target_qacc, 'force': force})

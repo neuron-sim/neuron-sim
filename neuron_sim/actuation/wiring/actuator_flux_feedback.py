@@ -44,15 +44,15 @@ def check(model, constants):
     chain.ordered(name, 'flux_range[:, 0]', flux_range[:, 0], 'flux_range[:, 1]', flux_range[:, 1])
 
 
-def apply(m, d, ctrl, force, state, *, flux_range, **constants):
+def apply(m, d, ctrl, force, state, *, flux_range, device='reference', **constants):
     voltage = force['actuator_force']
     dtype, nu = voltage.dtype, voltage.shape[1]
     motor = dict(zip(MOTOR, parameters(dtype, (nu,), *(constants[name] for name in MOTOR)), strict=True))
     (flux_range,) = parameters(dtype, (nu, 2), flux_range)
     one = dtype.type(1)
-    result = ops.reference('actuator_flux_feedback')(
-        d.actuator_moment, d.qvel, voltage, state['current'], state['temperature'], one - state['flux_loss'],
-        timestep(m, dtype), flux_range=flux_range, **motor)
+    result = ops.run('actuator_flux_feedback', d.actuator_moment, d.qvel, voltage, state['current'],
+                     state['temperature'], one - state['flux_loss'], timestep(m, dtype), flux_range=flux_range, **motor,
+                     device=device)
     return ({'actuator_force': result.actuator_force},
             {'current': result.history, 'flux_loss': one - result.retention, 'flux': result.flux,
              'shaft_power': result.shaft_power, 'copper_loss': result.copper_loss})

@@ -22,7 +22,10 @@ handles), the chain runs again with those environments' fields replaced by a fin
 (``copy_rows``), keeps the members' results for the finite environments only, and gives the others the
 standard ``actuation`` operator's outputs on their guarded control, with their member state unchanged. The
 non-finite value stays in its own row, as it does without a chain. When no environment holds a non-finite
-value the error is raised as it was; a step whose members accept the batch is not changed.
+value the error is raised as it was; a step whose members accept the batch is not changed. On ``"simulator"`` most
+members' kernels do not refuse a batch as their references do (the port-only members check the inputs their
+reference refuses): a non-finite value then reaches only its own environment's row, whose outputs and member state
+are the kernel's.
 
 The drive laws send their own force through the same transmission as ordinary actuation
 (``actuation_transmit`` with ``forcerange=True``): actuators in groups turned off by
@@ -44,18 +47,26 @@ check        (optional) ``check(model, constants)`` refuses a model or constants
              Sim's batch size and precision.
 apply        ``apply(m, d, ctrl, force, state, **constants)`` returns ``(outputs, state)``: ``outputs``
              holds ``ctrl`` (ctrl stage), the law's ``WRITES`` (law) or ``actuator_force`` (force
-             stage); ``state`` holds its updated state fields by short name.
+             stage); ``state`` holds its updated state fields by short name. An ``apply`` with a
+             ``device`` parameter also receives the Sim's device (``"reference"`` or ``"sim"``) and runs
+             its operator there (``ops.run(..., device=device)``): the kernel on the simulator.
 transmit     (laws) ``transmit(m, d, force, **constants)`` returns ``(actuator_force,
              qfrc_actuator)``: the law's transmission of a replaced (nenv, nu) actuator force, with the
              model's tendon and joint force limits and gravity compensation; ``forcerange`` is not
-             applied to an inserted force. With no law the chain uses the ``transmit`` entry of
+             applied to an inserted force. A ``transmit`` with a ``device`` parameter receives the Sim's device as
+             ``apply`` does. With no law the chain uses the ``transmit`` entry of
              the ``actuation`` operator. Law state keeps the values of the law's own force.
 
 The chain runs on the host, on devices ``"reference"`` and ``"simulator"`` (there the step calls it
-between the simulator's kernels); ``Options.attach`` refuses ``"trainium"``.
+between the simulator's kernels); ``Options.attach`` refuses ``"trainium"``. On ``"simulator"`` each
+member that has a device entry launches its operator's kernel, and the standard ``actuation`` operator
+(no law, and the rows a refused batch leaves to it) runs its segment kernel; ``transmit`` stays the
+NumPy transmission of the ``actuation`` operator (it has no device entry of its own).
 """
 
 import dataclasses
+import inspect
+import types
 
 import numpy as np
 
@@ -363,6 +374,16 @@ def actuation_transmit(m, d, force, moment=None, *, forcerange=False):
     return ops.reference('actuation', 'transmit')(m, d, force, moment, forcerange=forcerange)
 
 
+def run(name, *args, device='reference', **kwargs):
+    """``ops.run(name, *args, device=device, **kwargs)``, the operator on the Sim's device.
+
+    A ``prepared`` operator's kernel returns ``{output: array}``; it comes back as a namespace, so a member reads
+    its fields by name on every device as it reads the reference's result.
+    """
+    result = ops.run(name, *args, device=device, **kwargs)
+    return types.SimpleNamespace(**result) if isinstance(result, dict) else result
+
+
 def channel_mask(d, mask):
     """``mask`` (scalar, (nu,) or (nenv, nu)) as a boolean (nenv, nu) array."""
     return np.broadcast_to(np.asarray(mask, dtype=bool), d.actuator_moment.shape[:2])
@@ -386,11 +407,18 @@ def _fields(name, module, constants):
     return tuple((field, f'{name}_{field}', shape, kind) for field, shape, kind in module.state(constants))
 
 
-def extension(model, law, inserts, *, nenv=None, dtype=None):
+def takes_device(module):
+    """True when ``module.apply`` takes the Sim's device (a ``device`` parameter)."""
+    return 'device' in inspect.signature(module.apply).parameters
+
+
+def extension(model, law, inserts, *, nenv=None, dtype=None, device='reference'):
     """Declare the chain for a drive law and inserts: ``(name, module, constants)`` items or None.
 
     ``nenv`` and ``dtype``, the Sim's batch size and precision, reach each member's ``check`` that takes
-    them as keywords, so a per-environment constant of the wrong length is refused at attach.
+    them as keywords, so a per-environment constant of the wrong length is refused at attach. ``device``
+    (``"reference"`` or ``"sim"``) reaches each member's ``apply`` that takes it, and runs the standard
+    ``actuation`` operator of the chain.
     """
     members = ((law,) if law is not None else ()) + tuple(inserts)
     for _name, module, constants in members:
@@ -410,13 +438,20 @@ def extension(model, law, inserts, *, nenv=None, dtype=None):
             reads.append(full)
             if field not in inputs:
                 outputs.append(full)
-        plans.append((name, module, dict(constants), fields))
+        constants = dict(constants)
+        if takes_device(module):
+            constants['device'] = device
+        plans.append((name, module, constants, fields))
     binding = Binding(SEGMENT, tuple(dict.fromkeys(reads)), tuple(dict.fromkeys(outputs)))
     stages = {stage: tuple(item for item in plans if item[1].STAGE == stage) for stage in STAGES}
     law_writes = tuple(law[1].WRITES) if law is not None else ()
     transmit = actuation_transmit if law is None else getattr(law[1], 'transmit', None)
     law_constants = {} if law is None else dict(law[2])
-    actuation = ops.reference('actuation')
+    if transmit is not None and 'device' in inspect.signature(transmit).parameters:
+        law_constants['device'] = device      # a law whose own transmission runs its operator (cam, slider-crank)
+
+    def actuation(m, d):
+        return ops.run('actuation', m, d, device=device)
 
     def call(m, d, ctrl, force, item, updates):
         name, module, constants, fields = item

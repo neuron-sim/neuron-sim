@@ -7,8 +7,13 @@ during the solve, and adds its clipped force to ``qfrc_actuator``. Constants ``i
 of freedom (``ImplicitPD(initial=...)`` and ``Solver.write``): ``implicit_pd_antiwindup_target_qpos``,
 ``_target_qvel``, ``_kp``, ``_kd``, ``_ki`` and ``_enabled`` (false: no force, the integral is held).
 State ``implicit_pd_antiwindup_integral`` (carried from step to step), ``_force``, ``_unlimited_force``
-and ``_saturated``.
+and ``_saturated``. On the simulator the step runs the operator's kernel (built per degree-of-freedom count).
 """
+
+import functools
+import types
+
+import numpy as np
 
 from neuron_sim import ops
 from neuron_sim.actuation.wiring import pd_law
@@ -31,11 +36,34 @@ def check(model, constants):
     pd_law.joint_space(model, 'implicit_pd_antiwindup')
 
 
-def apply(m, d, state, *, integral_min, integral_max, **optional):
-    result = ops.reference('implicit_pd_antiwindup')(
-        pd_law.inertia(m, d), d.qpos, d.qvel, state['target_qpos'], state['target_qvel'], state['kp'],
-        state['kd'], pd_law.held_load(d), pd_law.timestep(m, d), state['integral'], state['ki'], integral_min,
-        integral_max, enabled=state['enabled'], **optional)
+@functools.cache
+def _kernel(nv):
+    from neuron_sim.actuation.pd.implicit_pd_antiwindup import kernel
+
+    return kernel.build(nv=nv)
+
+
+def _launch(device, *args, **options):
+    """The operator's kernel on ``device`` (inputs packed by its ``bind``): the reference's result fields, (nenv,
+    nv), reals in the step's precision."""
+    from neuron_sim.actuation.pd.implicit_pd_antiwindup import kernel
+
+    data = kernel.bind(*args, **options)
+    built = _kernel(data.inertia.shape[1])
+    result = ops.launch(built, device=device, **{name: getattr(data, name) for name in built.reads})
+    dtype = args[1].dtype
+    return types.SimpleNamespace(**{name: value.reshape(data.nenv, -1).astype(bool if name == 'saturated' else dtype)
+                                    for name, value in result.items()})
+
+
+def apply(m, d, state, *, integral_min, integral_max, device='reference', **optional):
+    inputs = (pd_law.inertia(m, d), d.qpos, d.qvel, state['target_qpos'], state['target_qvel'], state['kp'],
+              state['kd'], pd_law.held_load(d), pd_law.timestep(m, d), state['integral'], state['ki'], integral_min,
+              integral_max)
+    if device != 'reference':
+        result = _launch(device, *inputs, enabled=np.asarray(state['enabled'], dtype=bool), **optional)
+    else:
+        result = ops.reference('implicit_pd_antiwindup')(*inputs, enabled=state['enabled'], **optional)
     return ({'qfrc_actuator': d.qfrc_actuator + result.actuator_force},
             {'integral': result.next_integral, 'force': result.actuator_force,
              'unlimited_force': result.unlimited_force, 'saturated': result.saturated})

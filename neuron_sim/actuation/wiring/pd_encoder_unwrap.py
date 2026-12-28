@@ -45,7 +45,8 @@ def check(model, constants):
     pd_law.joint_space(model, 'pd_encoder_unwrap')
 
 
-def apply(m, d, state, *, modulus, direction, zero, speed_min, speed_max, force_min=-np.inf, force_max=np.inf):
+def apply(m, d, state, *, modulus, direction, zero, speed_min, speed_max, force_min=-np.inf, force_max=np.inf,
+          device='reference'):
     started = state['started']
     shape = state['count'].shape
     origin = np.where(started, state['origin'], np.broadcast_to(np.asarray(zero, dtype=np.int64), shape))
@@ -53,12 +54,12 @@ def apply(m, d, state, *, modulus, direction, zero, speed_min, speed_max, force_
                            np.where(started, state['turns'], 0).astype(np.int64), origin.astype(np.int64),
                            np.where(started, state['last_time'], 0).astype(state['last_time'].dtype),
                            started & state['anchored'], started & state['lost'])
-    result = ops.reference('pd_encoder_unwrap')(
+    result = ops.run('pd_encoder_unwrap',
         state['count'], state['time'][:, 0], modulus, direction, zero, speed_min, speed_max,
         inertia=pd_law.inertia(m, d), target_qpos=state['target_qpos'], target_qvel=state['target_qvel'],
         kp=state['kp'], kd=state['kd'], qfrc_applied=pd_law.held_load(d), timestep=pd_law.timestep(m, d),
         force_min=force_min, force_max=force_max, state=history, missing=state['missing'],
-        rezero=state['rezero'], enabled=state['enabled'])
+        rezero=state['rezero'], enabled=state['enabled'], device=device)
     changed = {'last_count': result.state.count, 'turns': result.state.turns, 'origin': result.state.zero,
                'last_time': result.state.time, 'anchored': result.state.valid, 'lost': result.state.lost,
                'started': np.ones_like(started), 'qpos': result.qpos, 'qvel': result.qvel,

@@ -20,7 +20,6 @@ returns through the same transmission, without ``forcerange``.
 
 import numpy as np
 
-from neuron_sim import ops
 from neuron_sim.actuation.drives.drive_fractional_delay.reference import History
 from neuron_sim.actuation.wiring import chain
 
@@ -56,13 +55,13 @@ def check(model, constants):
 
 
 def apply(m, d, ctrl, force, state, *, capacity, delay, second_order, gain, bias, linear=True, enabled=True,
-          **response):
+          device='reference', **response):
     dtype, nu = d.act.dtype, m.nu
     address = np.asarray(m.actuator_actadr, dtype=np.intp)
     tau_rise, tau_release, omega, damping = (chain.per_actuator(response.get(name, 1), nu, dtype)
                                              for name in ('tau_rise', 'tau_release', 'omega', 'damping'))
-    result = ops.reference('drive_fractional_delay')(
-        History(state['time'], state['ctrl'], state['cursor'][:, 0], state['length'][:, 0]),
+    result = chain.run(
+        'drive_fractional_delay', History(state['time'], state['ctrl'], state['cursor'][:, 0], state['length'][:, 0]),
         d.time.astype(dtype, copy=False), ctrl, np.asarray(delay, dtype=dtype), np.asarray(m.opt.timestep, dtype=dtype),
         np.ascontiguousarray(d.act[:, address]), state['act_dot'],
         chain.bounds(m.actuator_actlimited, m.actuator_actrange, dtype),
@@ -70,10 +69,12 @@ def apply(m, d, ctrl, force, state, *, capacity, delay, second_order, gain, bias
         linear=np.asarray(linear, dtype=bool), second_order=np.asarray(second_order, dtype=bool),
         tau_rise=tau_rise, tau_release=tau_release,
         ctrlrange=chain.bounds(m.actuator_ctrllimited, m.actuator_ctrlrange, dtype), omega=omega, damping=damping,
-        enabled=np.asarray(enabled, dtype=bool))
+        enabled=np.asarray(enabled, dtype=bool), device=device)
     act = d.act.copy()
     act[:, address] = result.act
-    ring = result.history
+    # the reference returns the ring as a History; the kernel writes its fields flat
+    ring = result.history if device == 'reference' else History(
+        result.history_time, result.history_ctrl, result.cursor, result.length)
     committed, load = chain.actuation_transmit(m, d, result.actuator_force, chain.masked_moment(d, enabled),
                                            forcerange=True)
     committed = np.where(chain.channel_mask(d, enabled), committed, 0)

@@ -41,7 +41,7 @@ def check(model, constants):
     pd_law.joint_space(model, 'pd_coupled_antiwindup')
 
 
-def apply(m, d, state, *, backcalc, weight=1, force_min=None, force_max=None):
+def apply(m, d, state, *, backcalc, weight=1, force_min=None, force_max=None, device='reference'):
     dtype = d.qvel.dtype
     slots = pd_law.outputs(m)
     # actuators of disabled groups give no force, so the allocation and the integrals do not count on them
@@ -50,11 +50,11 @@ def apply(m, d, state, *, backcalc, weight=1, force_min=None, force_max=None):
     ranges = np.asarray(m.actuator_forcerange, dtype=dtype)
     lower = np.where(limited, ranges[:, 0], -np.inf).astype(dtype) if force_min is None else force_min
     upper = np.where(limited, ranges[:, 1], np.inf).astype(dtype) if force_max is None else force_max
-    result = ops.reference('pd_coupled_antiwindup')(
+    result = ops.run('pd_coupled_antiwindup',
         pd_law.inertia(m, d), d.actuator_moment[:, slots], d.qpos, d.qvel, state['target_qpos'],
         state['target_qvel'], state['kp'], state['kd'], pd_law.timestep(m, d), state['integral'], state['ki'],
         backcalc, force_min=lower, force_max=upper, available=available, weight=weight,
-        qfrc_applied=pd_law.actuator_load(m, d, available))
+        qfrc_applied=pd_law.actuator_load(m, d, available), device=device)
     return (pd_law.replace_forces(m, d, available, result.actuator_force),
             {'integral': result.next_integral, 'target': result.target, 'unmet': result.unmet,
              'delta_qvel': result.delta_qvel})

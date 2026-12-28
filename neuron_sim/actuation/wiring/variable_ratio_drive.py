@@ -54,14 +54,15 @@ def check(model, constants, nenv=None):
 
 
 def apply(m, d, ctrl, force, state, *, rise, fall, lower, upper, speed, drive, brake, drive_efficiency,
-          regen_efficiency):
+          regen_efficiency, device='reference'):
     command = force['actuator_force']
     dtype = command.dtype
     speed, drive, brake = (np.asarray(table, dtype=dtype) for table in (speed, drive, brake))
-    result = ops.reference('variable_ratio_drive')(
-        d.actuator_length.astype(dtype, copy=False), d.actuator_moment.astype(dtype, copy=False),
-        d.qvel.astype(dtype, copy=False), command, state['ratio'], state['target'], timestep(m, dtype), rise, fall,
-        lower, upper, speed, drive, brake, drive_efficiency, regen_efficiency)
+    result = ops.run(
+        'variable_ratio_drive', d.actuator_length.astype(dtype, copy=False),
+        d.actuator_moment.astype(dtype, copy=False), d.qvel.astype(dtype, copy=False), command, state['ratio'],
+        state['target'], timestep(m, dtype), rise, fall, lower, upper, speed, drive, brake, drive_efficiency,
+        regen_efficiency, device=device)
     return ({'actuator_force': result.actuator_force},
             {'ratio': result.history, 'motor_torque': result.motor_torque, 'saturated': result.saturated,
              'shaft_power': result.shaft_power, 'load_power': result.load_power,

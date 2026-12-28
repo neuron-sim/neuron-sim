@@ -38,13 +38,13 @@ def check(model, constants):
     pd_law.check_body(model, 'pd_payload', constants)
 
 
-def apply(m, d, state, *, body, body_mass, body_ipos, body_inertia, **optional):
-    result = ops.reference('pd_payload')(
+def apply(m, d, state, *, body, body_mass, body_ipos, body_inertia, device='reference', **optional):
+    result = ops.run('pd_payload',
         pd_law.inertia(m, d), d.qpos, d.qvel, state['target_qpos'], state['target_qvel'], state['kp'],
         state['kd'], pd_law.timestep(m, d), jac=pd_law.jacobian(m, d, [body])[:, 0], xmat=d.xmat[:, body],
         gravity=np.asarray(m.opt.gravity), tool_id=state['tool_id'][:, 0], body_mass=body_mass,
         body_ipos=body_ipos, body_inertia=body_inertia, qfrc_bias=d.qfrc_bias, qfrc_applied=pd_law.held_load(d),
-        target_qacc=state['target_qacc'], enabled=state['enabled'], **optional)
+        target_qacc=state['target_qacc'], enabled=state['enabled'], device=device, **optional)
     return ({'qfrc_actuator': d.qfrc_actuator + result.qfrc_actuator},
             {'added_inertia': result.added_inertia, 'qfrc_gravity': result.qfrc_gravity,
              'feedforward_force': result.feedforward_force, 'unlimited_force': result.unlimited_force,

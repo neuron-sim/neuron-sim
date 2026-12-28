@@ -37,12 +37,12 @@ def check(model, constants):
     pd_law.joint_space(model, 'pd_momentum_observer')
 
 
-def apply(m, d, state, *, time_constant, **optional):
+def apply(m, d, state, *, time_constant, device='reference', **optional):
     history = History(state['prediction'], state['elapsed'], state['estimate'], state['observed'])
-    result = ops.reference('pd_momentum_observer')(
+    result = ops.run('pd_momentum_observer',
         pd_law.inertia(m, d), d.qpos, d.qvel, state['target_qpos'], state['target_qvel'], state['kp'],
         state['kd'], pd_law.timestep(m, d), time_constant, history, qfrc_applied=pd_law.held_load(d),
-        qfrc_bias=d.qfrc_bias, enabled=state['enabled'], **optional)
+        qfrc_bias=d.qfrc_bias, enabled=state['enabled'], device=device, **optional)
     following = result.history
     return ({'qfrc_actuator': d.qfrc_actuator + result.qfrc_actuator},
             {'prediction': following.prediction, 'elapsed': following.timestep, 'estimate': following.estimate,

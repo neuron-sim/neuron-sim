@@ -36,12 +36,12 @@ def check(model, constants):
     pd_law.check_body(model, 'pd_relative_frame', constants, 'body', 'reference')
 
 
-def apply(m, d, state, *, body, reference, **optional):
+def apply(m, d, state, *, body, reference, device='reference', **optional):
     jac = pd_law.jacobian(m, d, [body, reference])
-    result = ops.reference('pd_relative_frame')(
+    result = ops.run('pd_relative_frame',
         d.xpos[:, body], d.xquat[:, body], jac[:, 0], d.xpos[:, reference], d.xquat[:, reference], jac[:, 1],
         d.qvel, d.mass_response, state['target_xpos'], state['target_xquat'], state['target_vel'], state['kp'],
-        state['kd'], pd_law.timestep(m, d), enabled=state['enabled'], **optional)
+        state['kd'], pd_law.timestep(m, d), enabled=state['enabled'], device=device, **optional)
     return ({'qfrc_actuator': d.qfrc_actuator + result.qfrc_actuator},
             {'xpos': result.xpos, 'xquat': result.xquat, 'velocity': result.velocity, 'error': result.error,
              'feedback': result.feedback, 'force': result.qfrc_actuator, 'valid': result.valid})

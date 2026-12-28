@@ -11,7 +11,12 @@ and ``qfrc_bias`` of the step and gives the joint targets (state ``target_qpos``
 selected output at ``dofs[k]``; the other controls are kept. Optional constants ``command``
 (``"qfrc_inverse"``, the default, ``"target_qpos"``, ``"target_qvel"`` or ``"target_qacc"``) and
 ``enabled`` (per degree of freedom).
+
+On the simulator the step runs the operator's kernel (built once per degree-of-freedom count, launched port by
+port); on cpu its NumPy reference.
 """
+
+import functools
 
 import numpy as np
 
@@ -47,16 +52,45 @@ def check(model, constants):
         raise OptionsError(f"actuation Options.inserts: drive_path_timing command is one of {', '.join(COMMANDS)}")
 
 
+@functools.cache
+def _kernel(nv):
+    return ops.build('drive_path_timing', nv=nv)
+
+
+def _launch(device, inertia, qpos, tangent, curvature, qfrc_bias, phase, speed, endpoint, timestep, velocity_min,
+            velocity_max, force_min, force_max, *, enabled):
+    """The kernel's outputs by output name, shaped as the reference's (per environment (nenv,), per degree of
+    freedom (nenv, nv); ``feasible`` boolean): every joint value broadcast to (nenv, nv), the timestep to (nenv,)."""
+    nenv, nv = qpos.shape
+    if not all(np.isfinite(value).all() for value in (inertia, qpos, tangent, curvature, qfrc_bias, phase, speed,
+                                                       endpoint)):
+        raise ValueError('drive_path_timing: expected finite inertia and path data')   # as the reference refuses
+    joint = {name: np.broadcast_to(value, (nenv, nv)) for name, value in (
+        ('velocity_min', velocity_min), ('velocity_max', velocity_max), ('force_min', force_min),
+        ('force_max', force_max), ('enabled', np.asarray(enabled, dtype=bool)))}
+    outputs = ops.launch(_kernel(nv), device=device, inertia=inertia, qpos=qpos, tangent=tangent,
+                         curvature=curvature, qfrc_bias=qfrc_bias, phase=phase, speed=speed, endpoint=endpoint,
+                         timestep=np.broadcast_to(timestep, (nenv,)), **joint)
+    result = {}
+    for name, value in outputs.items():
+        value = value.reshape(nenv, -1)
+        value = value.astype(bool) if name == 'feasible' else value.astype(qpos.dtype)
+        result[name] = value if name in COMMANDS else value[:, 0]
+    return result
+
+
 def apply(m, d, ctrl, force, state, *, velocity_min, velocity_max, force_min, force_max, dofs, actuators,
-          command='qfrc_inverse', enabled=True):
+          command='qfrc_inverse', enabled=True, device='reference'):
     dtype = ctrl.dtype
-    result = ops.reference('drive_path_timing')(
-        _support.full_m(m, d).astype(dtype, copy=False), state['path_qpos'], state['tangent'], state['curvature'],
-        d.qfrc_bias.astype(dtype, copy=False), state['phase'][:, 0], state['speed'][:, 0],
-        state['endpoint'][:, 0], np.asarray(m.opt.timestep, dtype=dtype), velocity_min, velocity_max,
-        force_min, force_max, enabled=enabled)
-    outputs = result._asdict()
+    arguments = (_support.full_m(m, d).astype(dtype, copy=False), state['path_qpos'], state['tangent'],
+                 state['curvature'], d.qfrc_bias.astype(dtype, copy=False), state['phase'][:, 0], state['speed'][:, 0],
+                 state['endpoint'][:, 0], np.asarray(m.opt.timestep, dtype=dtype), velocity_min, velocity_max,
+                 force_min, force_max)
+    if device != 'reference':
+        outputs = _launch(device, *arguments, enabled=enabled)
+    else:
+        outputs = ops.reference('drive_path_timing')(*arguments, enabled=enabled)._asdict()
     applied = ctrl.copy()
     applied[:, np.asarray(actuators)] = outputs[command][:, np.asarray(dofs)]
-    return {'ctrl': applied}, {'phase': result.phase, 'speed': result.speed, 'feasible': result.feasible,
+    return {'ctrl': applied}, {'phase': outputs['phase'], 'speed': outputs['speed'], 'feasible': outputs['feasible'],
                                **{name: outputs[name] for name in COMMANDS}}

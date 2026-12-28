@@ -39,12 +39,13 @@ def check(model, constants):
     pd_law.check_body_list(model, 'pd_hybrid_force', constants['bodies'])
 
 
-def apply(m, d, state, *, bodies, **optional):
+def apply(m, d, state, *, bodies, device='reference', **optional):
     bodies = np.reshape(bodies, (-1,))
-    result = ops.reference('pd_hybrid_force')(
+    result = ops.run('pd_hybrid_force',
         d.xpos[:, bodies], pd_law.jacobian(m, d, bodies)[..., :3], d.qvel, d.mass_response, state['frame'],
         state['target_xpos'], state['target_vel'], state['target_force'], state['position_mask'],
-        state['force_mask'], state['kp'], state['kd'], pd_law.timestep(m, d), enabled=state['enabled'], **optional)
+        state['force_mask'], state['kp'], state['kd'], pd_law.timestep(m, d), enabled=state['enabled'],
+        device=device, **optional)
     return ({'qfrc_actuator': d.qfrc_actuator + result.qfrc_actuator},
             {'task_force': result.task_force, 'valid': result.valid, 'unlimited_force': result.unlimited_force,
              'force': result.qfrc_actuator})

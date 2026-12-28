@@ -35,11 +35,11 @@ def check(model, constants):
     pd_law.check_body(model, 'pd_task_subspace', constants)
 
 
-def apply(m, d, state, *, body, **optional):
-    result = ops.reference('pd_task_subspace')(
+def apply(m, d, state, *, body, device='reference', **optional):
+    result = ops.run('pd_task_subspace',
         d.xpos[:, body], d.xquat[:, body], pd_law.jacobian(m, d, [body])[:, 0], d.qvel, d.mass_response,
         state['target_xpos'], state['target_xquat'], state['target_vel'], state['task_xquat'], state['active'],
-        state['kp'], state['kd'], pd_law.timestep(m, d), **optional)
+        state['kp'], state['kd'], pd_law.timestep(m, d), device=device, **optional)
     return ({'qfrc_actuator': d.qfrc_actuator + result.qfrc_actuator},
             {'error': result.error, 'velocity_error': result.velocity_error, 'feedback': result.feedback,
              'task_force': result.task_force, 'force': result.qfrc_actuator, 'valid': result.valid})

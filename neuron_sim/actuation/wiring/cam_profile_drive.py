@@ -15,6 +15,8 @@ force goes through the same transmission (``transmit``): the cam turns the new f
 torque; the state keeps the values of the law's own force.
 """
 
+import functools
+
 import numpy as np
 
 from neuron_sim import ops
@@ -37,6 +39,11 @@ def _shaft_torque(cam, shaft, force, angle, lift, slope, drive_efficiency, regen
     """
     loaded = cam(*shaft, -force, angle, lift, slope, regen_efficiency, drive_efficiency)
     return loaded, -loaded.drive_torque
+
+
+def _cam(device):
+    """The ``cam_profile_drive`` operator on ``device``: a function of the reference's arguments."""
+    return functools.partial(ops.run, 'cam_profile_drive', device=device)
 
 
 def _cams(model, constants):
@@ -62,7 +69,8 @@ def check(model, constants):
     chain.standard_actuators(model, 'cam_profile_drive')
 
 
-def transmit(m, d, force, *, angle, lift, slope, drive_efficiency=1, regen_efficiency=1, actuators=None):
+def transmit(m, d, force, *, angle, lift, slope, drive_efficiency=1, regen_efficiency=1, actuators=None,
+             device='reference'):
     """Joint loads of a replaced actuator force: cam torque at the shafts, the standard path for the rest."""
     cams = _cams(m, {'actuators': actuators})
     joint = np.asarray(m.actuator_trnid)[cams, 0]
@@ -72,7 +80,7 @@ def transmit(m, d, force, *, angle, lift, slope, drive_efficiency=1, regen_effic
     moment[:, out] = 0
     force, qfrc = chain.actuation_transmit(m, d, force, moment)
     shaft = (d.qpos[:, position], d.qvel[:, dof], d.qacc[:, dof])
-    _, torque = _shaft_torque(ops.reference('cam_profile_drive'), shaft, force[:, out], angle, lift, slope,
+    _, torque = _shaft_torque(_cam(device), shaft, force[:, out], angle, lift, slope,
                               drive_efficiency, regen_efficiency)
     for column, index in enumerate(dof):
         qfrc[:, index] += torque[:, column]
@@ -80,20 +88,20 @@ def transmit(m, d, force, *, angle, lift, slope, drive_efficiency=1, regen_effic
 
 
 def apply(m, d, ctrl, force, state, *, angle, lift, slope, drive_efficiency=1, regen_efficiency=1,
-          actuators=None):
+          actuators=None, device='reference'):
     cams = _cams(m, {'actuators': actuators})
     joint = np.asarray(m.actuator_trnid)[cams, 0]
     position, dof = np.asarray(m.jnt_qposadr)[joint], np.asarray(m.jnt_dofadr)[joint]
     out = np.asarray(m.actuator_outadr)[cams]
     shaft = (d.qpos[:, position], d.qvel[:, dof], d.qacc[:, dof])
-    cam = ops.reference('cam_profile_drive')
+    cam = _cam(device)
     geometry = cam(*shaft, np.zeros_like(shaft[0]), angle, lift, slope, drive_efficiency, regen_efficiency)
     length, velocity, moment = d.actuator_length.copy(), d.actuator_velocity.copy(), d.actuator_moment.copy()
     length[:, out] = geometry.actuator_length
     velocity[:, out] = geometry.actuator_velocity
     moment[:, out] = 0
-    result = ops.reference('actuation')(m, d.replace(ctrl=ctrl, actuator_length=length, actuator_velocity=velocity,
-                                                     actuator_moment=moment))
+    result = ops.run('actuation', m, d.replace(ctrl=ctrl, actuator_length=length, actuator_velocity=velocity,
+                                               actuator_moment=moment), device=device)
     loaded, torque = _shaft_torque(cam, shaft, result.actuator_force[:, out], angle, lift, slope, drive_efficiency,
                                    regen_efficiency)
     qfrc = result.qfrc_actuator.copy()

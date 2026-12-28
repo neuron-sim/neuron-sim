@@ -10,7 +10,13 @@ speed. The step itself integrates the joint velocities with it. State
 ``friction_brake_drive_temperature`` (brakes, raw degrees Celsius: give the starting temperature, normally
 ``ambient``, with ``Options(initial=...)``) and ``_dissipated_energy`` are fed back on the next step;
 ``_heat`` reports the step. Optional ``enabled`` is a scalar or one flag per brake.
+
+On the simulator the step runs the operator's kernel (built once per brake-to-shaft routing and joint count,
+its ports bound with the kernel's ``bind``, launched port by port; float32); on cpu its NumPy reference.
 """
+
+import functools
+import types
 
 import numpy as np
 
@@ -44,8 +50,37 @@ def check(model, constants):
                            'every shaft 0 .. max with a brake')
 
 
+@functools.cache
+def _kernel(shaft, nv):
+    from neuron_sim.actuation.drives.friction_brake_drive.kernel import BrakeSpec
+
+    return ops.build('friction_brake_drive', BrakeSpec(shaft, max(shaft) + 1, nv))
+
+
+def _launch(device, actuator_moment, shaft, shaft_velocity, inertia, request, max_torque, temperature, dt, ambient,
+            capacity, conductance, onset, cutoff, *, dissipated_energy, enabled):
+    """The kernel's outputs as (nenv, -1) arrays by output name: the ports of the kernel's ``bind`` on the
+    reference's arguments in float32, the shaft routing static in the build."""
+    from neuron_sim.actuation.drives.friction_brake_drive import kernel as brake
+
+    def real(value):
+        return np.asarray(value, dtype=np.float32)
+
+    on = np.broadcast_to(enabled, request.shape)
+    if not all(np.isfinite(value).all() for value in (
+            shaft_velocity, temperature[on], request[on], actuator_moment[on],
+            np.broadcast_to(dissipated_energy, request.shape)[on])):
+        raise ValueError('friction_brake_drive: expected finite shaft speeds and active state')   # as the reference
+    kernel = _kernel(tuple(int(index) for index in shaft), actuator_moment.shape[2])
+    data = brake.bind(real(actuator_moment), real(shaft_velocity), inertia, real(request), max_torque,
+                      real(temperature), float(dt), ambient, capacity, conductance, onset, cutoff,
+                      dissipated_energy=dissipated_energy, enabled=enabled)
+    outputs = ops.launch(kernel, device=device, **{name: getattr(data, name) for name in brake.BINDING.reads})
+    return {name: value.reshape(len(request), -1).astype(request.dtype) for name, value in outputs.items()}
+
+
 def apply(m, d, ctrl, force, state, *, shaft_id, inertia, max_torque, ambient, capacity, conductance, onset,
-          cutoff, enabled=True):
+          cutoff, enabled=True, device='reference'):
     candidate = force['actuator_force']
     shaft_id = np.asarray(shaft_id)
     brakes = _brakes(shaft_id)
@@ -53,10 +88,13 @@ def apply(m, d, ctrl, force, state, *, shaft_id, inertia, max_torque, ambient, c
     first = np.unique(shaft, return_index=True)[1]
     velocity = d.actuator_velocity[:, brakes][:, first]
     request = np.maximum(candidate[:, brakes], 0)
-    result = ops.reference('friction_brake_drive')(
-        d.actuator_moment[:, brakes], shaft, velocity, inertia, request, max_torque, state['temperature'],
-        timestep(m, candidate.dtype), ambient, capacity, conductance, onset, cutoff,
-        dissipated_energy=state['dissipated_energy'], enabled=np.asarray(enabled, dtype=bool))
+    arguments = (d.actuator_moment[:, brakes], shaft, velocity, inertia, request, max_torque, state['temperature'],
+                 timestep(m, candidate.dtype), ambient, capacity, conductance, onset, cutoff)
+    options = dict(dissipated_energy=state['dissipated_energy'], enabled=np.asarray(enabled, dtype=bool))
+    if device != 'reference':
+        result = types.SimpleNamespace(**_launch(device, *arguments, **options))
+    else:
+        result = ops.reference('friction_brake_drive')(*arguments, **options)
     after = candidate.copy()
     after[:, brakes] = result.actuator_force
     return ({'actuator_force': after},

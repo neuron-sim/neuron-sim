@@ -6,8 +6,11 @@ actuator force of a winding's actuator is its terminal voltage; ``inductance`` b
 backward Euler and the force of a winding's actuator becomes ``torque_constant * current``; actuators
 outside ``windings`` keep their force. An environment with an invalid inductance block or a failed
 solve gets zero winding force. State ``drive_mutual_inductance_current`` (groups, width; fed back on the
-next step), ``_copper_loss`` and ``_bad``.
+next step), ``_copper_loss`` and ``_bad``. On the simulator the step runs the operator's kernel (one build per
+group count, width and degree-of-freedom count).
 """
+
+import functools
 
 import numpy as np
 
@@ -36,14 +39,52 @@ def check(model, constants):
                            'distinct actuator indices')
 
 
+@functools.cache
+def _kernel(groups, width, nv):
+    from neuron_sim.actuation.drives.drive_mutual_inductance import kernel
+
+    return kernel.build(groups=groups, width=width, nv=nv)
+
+
+def _launch(device, moment, qvel, current, voltage, resistance, inductance, dt, emf_constant, torque_constant,
+            current_limit=np.inf, enabled=True):
+    """The operator's kernel on ``device``: ``{output port: array}``, the windings of an environment in rows.
+
+    Every parameter broadcasts as in the reference: ``inductance`` over (nenv, groups, width, width), the others
+    over the (nenv, groups, width) current, so scalars, per-winding and per-environment values all reach the kernel.
+    """
+    nenv, groups, width = current.shape
+    rows = (nenv, groups * width)
+
+    def per_winding(value, dtype=np.float32):
+        return np.broadcast_to(np.asarray(value, dtype), current.shape).reshape(rows)
+
+    ports = dict(actuator_moment=moment.reshape(*rows, -1), qvel=qvel, current=per_winding(current),
+                 voltage=per_winding(voltage), resistance=per_winding(resistance),
+                 inductance=np.broadcast_to(np.asarray(inductance, np.float32),
+                                            (*current.shape, width)).reshape(*rows, width),
+                 timestep=np.full((nenv, 1), dt, np.float32), emf_constant=per_winding(emf_constant),
+                 torque_constant=per_winding(torque_constant), current_limit=per_winding(current_limit),
+                 enabled=per_winding(enabled, bool))
+    return ops.launch(_kernel(groups, width, qvel.shape[1]), device=device, **ports)
+
+
 def apply(m, d, ctrl, force, state, *, windings, resistance, inductance, emf_constant, torque_constant,
-          **optional):
+          device='reference', **optional):
     candidate = force['actuator_force']
     windings = np.asarray(windings)
-    result = ops.reference('drive_mutual_inductance')(
-        d.actuator_moment[:, windings], d.qvel, state['current'], candidate[:, windings], resistance, inductance,
-        timestep(m, candidate.dtype), emf_constant, torque_constant, **optional)
+    inputs = (d.actuator_moment[:, windings], d.qvel, state['current'], candidate[:, windings], resistance,
+              inductance, timestep(m, candidate.dtype), emf_constant, torque_constant)
     after = candidate.copy()
+    if device != 'reference':
+        result = _launch(device, *inputs, **optional)
+        shape, dtype = state['current'].shape, candidate.dtype
+        after[:, windings] = result['actuator_force'].reshape(shape)
+        return ({'actuator_force': after},
+                {'current': result['current'].reshape(shape).astype(dtype),
+                 'copper_loss': result['copper_loss'].reshape(shape).astype(dtype),
+                 'bad': result['bad_env'].reshape(-1, 1).astype(bool)})
+    result = ops.reference('drive_mutual_inductance')(*inputs, **optional)
     after[:, windings] = result.actuator_force
     return ({'actuator_force': after},
             {'current': result.current, 'copper_loss': result.copper_loss, 'bad': result.bad_env})

@@ -41,11 +41,11 @@ def check(model, constants):
                            'freedom indices')
 
 
-def apply(m, d, state, *, edges, ratio, **optional):
-    result = ops.reference('pd_sync_graph')(
+def apply(m, d, state, *, edges, ratio, device='reference', **optional):
+    result = ops.run('pd_sync_graph',
         pd_law.inertia(m, d), d.qpos, d.qvel, edges, ratio, state['target_phase'], state['target_velocity'],
         state['kp'], state['kd'], pd_law.timestep(m, d), enabled=state['enabled'], qfrc_applied=pd_law.held_load(d),
-        **optional)
+        device=device, **optional)
     return ({'qfrc_actuator': d.qfrc_actuator + result.qfrc_actuator},
             {'unlimited_force': result.unlimited_force, 'edge_force': result.edge_force,
              'force': result.qfrc_actuator})

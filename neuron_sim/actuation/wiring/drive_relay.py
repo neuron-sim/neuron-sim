@@ -32,14 +32,14 @@ def check(model, constants):
     chain.standard_actuators(model, 'drive_relay')
 
 
-def apply(m, d, ctrl, force, state, *, engage, release, min_dwell, tau, gain, enabled=True):
+def apply(m, d, ctrl, force, state, *, engage, release, min_dwell, tau, gain, enabled=True, device='reference'):
     dtype, nu = d.act.dtype, m.nu
     address = np.asarray(m.actuator_actadr, dtype=np.intp)
-    result = ops.reference('drive_relay')(
-        state['mode'].astype(np.int8), state['elapsed'], np.ascontiguousarray(d.act[:, address]), ctrl,
+    result = ops.run(
+        'drive_relay', state['mode'].astype(np.int8), state['elapsed'], np.ascontiguousarray(d.act[:, address]), ctrl,
         d.actuator_length, d.actuator_moment, np.asarray(m.opt.timestep, dtype=dtype),
         *(chain.per_actuator(value, nu, dtype) for value in (engage, release, min_dwell, tau, gain)),
-        enabled=np.asarray(enabled, dtype=bool))
+        enabled=np.asarray(enabled, dtype=bool), device=device)
     act = d.act.copy()
     act[:, address] = result.act
     committed, load = chain.actuation_transmit(m, d, result.actuator_force, chain.masked_moment(d, enabled),

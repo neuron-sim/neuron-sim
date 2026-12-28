@@ -67,7 +67,7 @@ def check(model, constants):
 
 
 def apply(m, d, state, *, sources, packets, velocity_sources=None, velocity_packets=None, position_max_age=np.inf,
-          velocity_max_age=np.inf, position_available=True, velocity_available=True, **bounds):
+          velocity_max_age=np.inf, position_available=True, velocity_available=True, device='reference', **bounds):
     started = state['started'][:, :, None]
     limits = {'position': (position_max_age, position_available), 'velocity': (velocity_max_age, velocity_available)}
     samples, history = [], []
@@ -79,10 +79,10 @@ def apply(m, d, state, *, sources, packets, velocity_sources=None, velocity_pack
         history.append(History(np.where(started, state[f'{stream}_held_value'], 0).astype(held_time.dtype),
                                np.where(started, held_time, -np.inf).astype(held_time.dtype),
                                np.where(started, state[f'{stream}_held_confidence'], 0).astype(held_time.dtype)))
-    result = ops.reference('pd_async_measurement')(
+    result = ops.run('pd_async_measurement',
         pd_law.inertia(m, d), samples[0], samples[1], d.time, state['target_qpos'], state['target_qvel'],
         state['kp'], state['kd'], pd_law.held_load(d), pd_law.timestep(m, d), enabled=state['enabled'],
-        state=tuple(history), **bounds)
+        state=tuple(history), device=device, **bounds)
     changed = {'qpos': result.qpos, 'qvel': result.qvel, 'qpos_valid': result.qpos_valid,
                'qvel_valid': result.qvel_valid, 'force': result.actuator_force,
                'unlimited_force': result.unlimited_force, 'started': np.ones_like(state['started'])}

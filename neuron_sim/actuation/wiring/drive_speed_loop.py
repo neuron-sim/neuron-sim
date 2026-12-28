@@ -8,7 +8,12 @@ speed-dependent and supply limits; the winding (``resistance``, ``inductance``, 
 ``drive_speed_loop_remaining`` (steps to the next sample; zero samples at once), ``_integral``,
 ``_unlimited_current``, ``_current_request`` and ``_current`` are fed back on the next step;
 ``_sampled`` and ``_voltage`` report the step.
+
+On the simulator the step runs the operator's kernel (built once per actuator and joint count, launched port by
+port; its ``period`` and ``remaining`` ports are int32); on cpu its NumPy reference.
 """
+
+import functools
 
 import numpy as np
 
@@ -42,8 +47,39 @@ def check(model, constants, nenv=None):
                        positive=key in ('speed_limit', 'resistance'), env=False)
 
 
-def apply(m, d, ctrl, force, state, *, period, enabled=True, **constants):
+@functools.cache
+def _kernel(nu, nv):
+    return ops.build('drive_speed_loop', nu=nu, nv=nv)
+
+
+def _launch(device, actuator_moment, qvel, target_velocity, dt, *, period, state, enabled, **constants):
+    """The kernel's outputs as (nenv, nu) arrays by output name (``remaining`` in the state's integer dtype,
+    ``sampled`` boolean): every constant broadcast over the environments, the timestep per environment."""
+    nenv, nu, nv = actuator_moment.shape
+    if np.any(np.asarray(period) > np.iinfo(np.int32).max) or np.any(state['remaining'] > np.iinfo(np.int32).max):
+        raise NotImplementedError('drive_speed_loop: the kernel holds period and remaining in int32; a period above '
+                                  f'{np.iinfo(np.int32).max} steps runs on cpu only')
+    if not all(np.isfinite(value).all() for value in (target_velocity, *(state[field] for field in HISTORY))):
+        raise ValueError('drive_speed_loop: expected finite speed targets and history')   # as the reference refuses
+    if np.any(state['remaining'] < 0) or np.any(state['remaining'] >= period):
+        raise ValueError('drive_speed_loop: invalid sampling countdown')   # as the reference refuses
+    ports = {name: np.broadcast_to(value, (nenv, nu)) for name, value in (*constants.items(), ('period', period),
+                                                                         ('enabled', enabled))}
+    outputs = ops.launch(_kernel(nu, nv), device=device, actuator_moment=actuator_moment, qvel=qvel,
+                         target_velocity=target_velocity, timestep=np.broadcast_to(dt, (nenv,)),
+                         **{field: state[field] for field in ('remaining', *HISTORY)}, **ports)
+    dtypes = {'remaining': state['remaining'].dtype, 'sampled': bool}
+    return {name: value.reshape(nenv, -1).astype(dtypes.get(name, target_velocity.dtype))
+            for name, value in outputs.items()}
+
+
+def apply(m, d, ctrl, force, state, *, period, enabled=True, device='reference', **constants):
     candidate = force['actuator_force']
+    if device != 'reference':
+        result = _launch(device, d.actuator_moment, d.qvel, candidate, timestep(m, candidate.dtype),
+                         period=np.asarray(period), state=state, enabled=np.asarray(enabled, dtype=bool), **constants)
+        return ({'actuator_force': result['actuator_force']},
+                {name: result[name] for name in ('remaining', *HISTORY, 'sampled', 'voltage')})
     previous = State(state['remaining'].astype(np.int64), *(state[field] for field in HISTORY))
     result = ops.reference('drive_speed_loop')(
         d.actuator_moment, d.qvel, candidate, timestep(m, candidate.dtype), period=np.asarray(period),

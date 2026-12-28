@@ -31,11 +31,11 @@ def check(model, constants):
     pd_law.check_body(model, 'pose_implicit_pd', constants)
 
 
-def apply(m, d, state, *, body, **optional):
-    result = ops.reference('pose_implicit_pd')(
+def apply(m, d, state, *, body, device='reference', **optional):
+    result = ops.run('pose_implicit_pd',
         d.xpos[:, body], d.xquat[:, body], pd_law.jacobian(m, d, [body])[:, 0], d.qvel, d.mass_response,
         state['target_xpos'], state['target_xquat'], state['target_vel'], state['kp'], state['kd'],
-        pd_law.timestep(m, d), enabled=state['enabled'], **optional)
+        pd_law.timestep(m, d), enabled=state['enabled'], device=device, **optional)
     return ({'qfrc_actuator': d.qfrc_actuator + result.qfrc_actuator},
             {'error': result.error, 'feedback': result.feedback, 'force': result.qfrc_actuator,
              'valid': result.valid})

@@ -36,13 +36,12 @@ def check(model, constants):
         chain.refuse('action_interpolation', f"constant mode must be 'linear' or 'smooth', got {mode!r}")
 
 
-def apply(m, d, ctrl, force, state, *, mode='linear'):
+def apply(m, d, ctrl, force, state, *, mode='linear', device='reference'):
     dtype = ctrl.dtype
     history = InterpolationHistory(state['origin'], state['target'], state['segment_start'][:, 0],
                                    state['segment_end'][:, 0], state['time'][:, 0])
-    result = ops.reference('action_interpolation')(
-        state['current'], ctrl, d.time.astype(dtype, copy=False), state['start'][:, 0], state['end'][:, 0],
-        mode=mode, history=history)
+    result = ops.run('action_interpolation', state['current'], ctrl, d.time.astype(dtype, copy=False),
+                     state['start'][:, 0], state['end'][:, 0], mode=mode, history=history, device=device)
     kept = result.history
     return {'ctrl': result.ctrl}, {'current': result.ctrl, 'origin': kept.origin, 'target': kept.target,
                                    'segment_start': kept.start, 'segment_end': kept.end, 'time': kept.time,

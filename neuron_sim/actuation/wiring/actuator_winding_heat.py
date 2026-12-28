@@ -43,13 +43,12 @@ def check(model, constants):
 
 
 def apply(m, d, ctrl, force, state, *, windings, resistance, inductance, emf_constant, torque_constant,
-          current_limit, **thermal):
+          current_limit, device='reference', **thermal):
     candidate = force['actuator_force']
     windings = np.asarray(windings)
-    result = ops.reference('actuator_winding_heat')(
-        d.actuator_moment[:, windings], d.qvel, state['current'], state['temperature'], candidate[:, windings],
-        resistance, inductance, timestep(m, candidate.dtype), emf_constant, torque_constant, current_limit,
-        **thermal)
+    result = ops.run('actuator_winding_heat', d.actuator_moment[:, windings], d.qvel, state['current'],
+                     state['temperature'], candidate[:, windings], resistance, inductance, timestep(m, candidate.dtype),
+                     emf_constant, torque_constant, current_limit, **thermal, device=device)
     after = candidate.copy()
     after[:, windings] = result.actuator_force
     return ({'actuator_force': after},

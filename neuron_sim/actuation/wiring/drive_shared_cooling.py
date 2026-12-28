@@ -9,8 +9,12 @@ node permits the full ``force_limit`` up to its onset and linearly less to zero 
 clipped to the tighter of the two. State ``drive_shared_cooling_winding_temperature`` (nu) and
 ``_sink_temperature`` (sinks) are fed back on the next step (raw degrees Celsius: give the starting
 temperatures, normally ``ambient``, with ``Options(initial=...)``); ``_loss_power``, ``_ambient_heat`` and
-``_available_force`` report the step.
+``_available_force`` report the step. On the simulator the step runs the operator's kernel (built per actuator
+and heat sink count).
 """
+
+import functools
+import types
 
 import numpy as np
 
@@ -44,14 +48,38 @@ def check(model, constants):
                            'indices')
 
 
-def apply(m, d, ctrl, force, state, *, group, torque_constant, **constants):
+@functools.cache
+def _kernel(nu, sinks):
+    from neuron_sim.actuation.drives.drive_shared_cooling import kernel
+
+    return kernel.build(nu=nu, ngroup=sinks)
+
+
+# the operator's per-sink parameters; the others are per winding
+_SINK = ('sink_capacity', 'conductance', 'ambient', 'sink_onset', 'sink_cutoff')
+
+
+def _launch(device, winding, sink, current, dt, group, **constants):
+    """The operator's kernel on ``device``: ``{output: (nenv, nodes)}`` in the step's precision."""
+    (nenv, nu), sinks = winding.shape, sink.shape[1]
+    ports = {key: np.broadcast_to(np.asarray(value, dtype=winding.dtype), (nenv, sinks if key in _SINK else nu))
+             for key, value in constants.items()}
+    result = ops.launch(_kernel(nu, sinks), device=device, winding_temperature=winding, sink_temperature=sink,
+                        current=current, dt=np.broadcast_to(dt, (nenv, 1)),
+                        group=np.broadcast_to(group.astype(np.int32), (nenv, nu)), **ports)
+    return {key: value.reshape(nenv, -1).astype(winding.dtype) for key, value in result.items()}
+
+
+def apply(m, d, ctrl, force, state, *, group, torque_constant, device='reference', **constants):
     candidate = force['actuator_force']
     dtype, nu = candidate.dtype, candidate.shape[1]
     (constant,) = parameters(dtype, (nu,), torque_constant)
     current = np.divide(candidate, constant, out=np.zeros_like(candidate), where=constant != 0)
-    result = ops.reference('drive_shared_cooling')(
-        state['winding_temperature'], state['sink_temperature'], current, timestep(m, dtype), np.asarray(group),
-        **constants)
+    inputs = (state['winding_temperature'], state['sink_temperature'], current, timestep(m, dtype), np.asarray(group))
+    if device != 'reference':
+        result = types.SimpleNamespace(**_launch(device, *inputs, **constants))
+    else:
+        result = ops.reference('drive_shared_cooling')(*inputs, **constants)
     limit = result.available_force
     return ({'actuator_force': np.clip(candidate, -limit, limit)},
             {'winding_temperature': result.winding_temperature, 'sink_temperature': result.sink_temperature,

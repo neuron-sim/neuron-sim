@@ -33,11 +33,11 @@ def check(model, constants):
     pd_law.check_body(model, 'pd_target_region', constants)
 
 
-def apply(m, d, state, *, body, **optional):
-    result = ops.reference('pd_target_region')(
+def apply(m, d, state, *, body, device='reference', **optional):
+    result = ops.run('pd_target_region',
         d.xpos[:, body], pd_law.jacobian(m, d, [body])[:, 0, :, :3], d.qvel, d.mass_response, state['center'],
         state['rotation'], state['semiaxes'], state['kp'][:, 0], state['kd'][:, 0], pd_law.timestep(m, d),
-        **optional)
+        device=device, **optional)
     return ({'qfrc_actuator': d.qfrc_actuator + result.qfrc_actuator},
             {'closest': result.closest, 'normal': result.normal, 'distance': result.distance,
              'outside': result.outside, 'feedback': result.feedback, 'force': result.qfrc_actuator})

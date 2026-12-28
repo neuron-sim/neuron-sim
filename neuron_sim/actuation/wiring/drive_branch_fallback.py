@@ -50,12 +50,11 @@ def check(model, constants):
 
 
 def apply(m, d, ctrl, force, state, *, branches, positive_capacity, negative_capacity, weight, actuators=None,
-          recovery_step=1.):
+          recovery_step=1., device='reference'):
     candidate = force['actuator_force']
     index = np.arange(candidate.shape[1]) if actuators is None else np.asarray(actuators)
-    result = ops.reference('drive_branch_fallback')(
-        candidate[:, index], ~state['failed'], positive_capacity, negative_capacity, weight,
-        recovery=1 - state['lost'], recovery_step=recovery_step)
+    result = ops.run('drive_branch_fallback', candidate[:, index], ~state['failed'], positive_capacity,
+                     negative_capacity, weight, recovery=1 - state['lost'], recovery_step=recovery_step, device=device)
     after = candidate.copy()
     after[:, index] = result.shaft_torque
     return ({'actuator_force': after},

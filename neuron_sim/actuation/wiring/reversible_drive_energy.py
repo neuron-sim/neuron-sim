@@ -44,11 +44,12 @@ def check(model, constants, nenv=None):
         chain.fraction(name, key, constants[key], shape, env=nenv)
 
 
-def apply(m, d, ctrl, force, state, *, inertia, gear, drive_efficiency, backdrive_efficiency, **limit):
+def apply(m, d, ctrl, force, state, *, inertia, gear, drive_efficiency, backdrive_efficiency, device='reference',
+          **limit):
     motor = force['actuator_force']
-    result = ops.reference('reversible_drive_energy')(
-        state['rotor_velocity'], motor, state['external_torque'], timestep(m, motor.dtype), inertia, gear,
-        drive_efficiency, backdrive_efficiency, **limit)
+    result = ops.run('reversible_drive_energy', state['rotor_velocity'], motor, state['external_torque'],
+                     timestep(m, motor.dtype), inertia, gear, drive_efficiency, backdrive_efficiency, **limit,
+                     device=device)
     return ({'actuator_force': motor},
             {'rotor_velocity': result.rotor_velocity, 'load_torque': result.load_torque,
              'motor_work': result.motor_work, 'load_work': result.load_work,

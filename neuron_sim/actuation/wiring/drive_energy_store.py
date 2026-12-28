@@ -6,8 +6,12 @@ work discharges it, within ``charge_limit`` / ``discharge_limit`` (W), ``capacit
 energy (``charge_efficiency``, ``discharge_efficiency``); each direction is scaled in proportion and the
 scaled forces replace the law forces. Optional ``bypass`` (scalar or one flag per actuator) passes an axis
 outside the store. State ``drive_energy_store_energy`` (per reservoir; zero: empty) is fed back on the next
-step; ``_charge_power``, ``_discharge_power``, ``_loss`` and ``_unmet_force`` report the step.
+step; ``_charge_power``, ``_discharge_power``, ``_loss`` and ``_unmet_force`` report the step. On the simulator
+the step runs the operator's kernel (built per actuator, degree-of-freedom and reservoir count).
 """
+
+import functools
+import types
 
 import numpy as np
 
@@ -42,14 +46,45 @@ def check(model, constants, nenv=None):
         chain.fraction(name, key, constants.get(key, 1.), groups, env=nenv)
 
 
+@functools.cache
+def _kernel(nu, nv, ngroup):
+    from neuron_sim.actuation.drives.drive_energy_store import kernel
+
+    return kernel.build(kernel.StoreSpec(nu, nv, ngroup))
+
+
+def _launch(device, moment, qvel, request, slots, energy, capacity, charge_limit, discharge_limit, dt, bypass,
+            **efficiency):
+    """The operator's kernel on ``device``: ``{output: array}``, each (nenv, nu) or (nenv, groups), in the
+    request's dtype. The kernel takes each axis's speed, its reservoir and whether a reservoir lists it."""
+    from neuron_sim.actuation.drives.drive_energy_store import kernel
+
+    nenv, nu, nv = moment.shape
+    dtype, single = request.dtype, np.float32
+    speed = (moment @ qvel[..., None])[..., 0]
+    group_id = np.full(nu, -1, np.int32)
+    for group, row in enumerate(slots):
+        group_id[row[row >= 0]] = group
+    data = kernel.bind(moment.astype(single), speed.astype(single), request.astype(single), group_id,
+                       group_id >= 0, energy.astype(single), capacity, charge_limit, discharge_limit, dt,
+                       bypass=bypass, **efficiency)
+    result = ops.launch(_kernel(nu, nv, len(slots)), device=device,
+                        **{name: getattr(data, name) for name in kernel.BINDING.reads})
+    return {name: value.reshape(nenv, -1).astype(dtype) for name, value in result.items()}
+
+
 def apply(m, d, ctrl, force, state, *, group_slots, capacity, charge_limit, discharge_limit, bypass=False,
-          **efficiency):
+          device='reference', **efficiency):
     candidate = force['actuator_force']
     slots = np.asarray(group_slots)
-    result = ops.reference('drive_energy_store')(
-        d.actuator_moment, d.qvel, candidate, slots, state['energy'], capacity, charge_limit, discharge_limit,
-        timestep(m, candidate.dtype), bypass=np.asarray(bypass, dtype=bool), **efficiency)
     keep = listed(slots, candidate.shape[1])
+    arguments = (d.actuator_moment, d.qvel, candidate, slots, state['energy'], capacity, charge_limit,
+                 discharge_limit, timestep(m, candidate.dtype))
+    if device != 'reference':
+        result = types.SimpleNamespace(**_launch(device, *arguments, np.asarray(bypass, dtype=bool), **efficiency))
+    else:
+        result = ops.reference('drive_energy_store')(*arguments, bypass=np.asarray(bypass, dtype=bool),
+                                                     **efficiency)
     return ({'actuator_force': np.where(keep, result.actuator_force, candidate)},
             {'energy': result.energy, 'charge_power': result.charge_power,
              'discharge_power': result.discharge_power, 'loss': result.loss,

@@ -12,7 +12,7 @@ at the start, or give it with ``Options(initial=...)``) is fed back on the next 
 
 import numpy as np
 
-from neuron_sim import ops
+from neuron_sim.actuation.wiring import chain
 from neuron_sim.actuation.wiring.motor_current import timestep
 
 STAGE = 'force'
@@ -35,10 +35,10 @@ def check(model, constants):
                            'once, -1 pads')
 
 
-def apply(m, d, ctrl, force, state, *, rise, fall, group_slots, drive_budget, regen_budget):
+def apply(m, d, ctrl, force, state, *, rise, fall, group_slots, drive_budget, regen_budget, device='reference'):
     candidate = force['actuator_force']
-    result = ops.reference('drive_joint_limits')(
-        d.actuator_moment, d.qvel, state['previous'], candidate, timestep(m, candidate.dtype), rise, fall,
-        np.asarray(group_slots), drive_budget, regen_budget)
+    result = chain.run(
+        'drive_joint_limits', d.actuator_moment, d.qvel, state['previous'], candidate, timestep(m, candidate.dtype),
+        rise, fall, np.asarray(group_slots), drive_budget, regen_budget, device=device)
     return ({'actuator_force': result.actuator_force},
             {'previous': result.history, 'drive_used': result.drive_used, 'regen_used': result.regen_used})

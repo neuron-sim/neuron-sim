@@ -187,14 +187,18 @@ runs the NKI kernels in the NKI simulator and `"trainium"` on a NeuronCore. See 
   the same reference and tolerances. Their status is `"chip"`; inside a trainium step they are still refused, as
   the next item says.
 - The drive laws of the drive chain, every `inserts` operator and every other `pd_law` run on the host, on
-  `"cpu"` and `"simulator"`. On `"trainium"` attaching one raises `NotImplementedError` naming it: the
-  trainium step program does not include them.
+  `"cpu"` and `"simulator"`. On `"simulator"` each one runs its operator's kernel from the host, between the
+  step's kernels (and the chain's standard `actuation` its segment kernel), never the NumPy reference; the
+  transmission of a replaced force (`transmit` of `actuation`) is still NumPy. On `"trainium"` attaching one
+  raises `NotImplementedError` naming it: the trainium step program does not include them.
 - The drive chain guards its control as ordinary actuation does: a row with a non-finite control, or a value
   above 1e10, gets zero control in every channel; the other rows run as given.
 - The drive chain and the host PD laws also keep a diverged environment to itself. When a member refuses
   the batch because some rows hold a non-finite state, those rows get the standard actuation outputs (under
   a PD law: the forces ordinary actuation gave them) and keep their operator state. The other rows run as
-  without them. The non-finite value stays in its own row, so a batch can reset that environment.
+  without them. The non-finite value stays in its own row, so a batch can reset that environment. On
+  `"simulator"` a member whose kernel does not refuse the batch gives the diverged row the kernel's output; the
+  other rows are those of a run without it.
 - `general_actuator_restart` and `implicit_pd_restart` work on a host batch only; `"trainium"` raises.
 - `drive_wakeup` is accepted on every device.
 

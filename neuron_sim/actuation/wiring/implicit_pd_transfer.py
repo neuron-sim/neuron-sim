@@ -61,16 +61,16 @@ def check(model, constants, nenv=None):
                                f'activation range must include zero), got {value[bad].flat[0]!r}')
 
 
-def apply(m, d, state, *, gain, tau, **limits):
+def apply(m, d, state, *, gain, tau, device='reference', **limits):
     slots = pd_law.outputs(m)
     # actuators of disabled groups give no force, so the law does not count on them
     enabled = state['enabled'] & pd_law.switched_on(m)
-    result = ops.reference('implicit_pd_transfer')(
+    result = ops.run('implicit_pd_transfer',
         pd_law.inertia(m, d), d.actuator_moment[:, slots], d.actuator_length[:, slots],
         d.actuator_velocity[:, slots], state['target_length'], state['target_velocity'], state['kp'], state['kd'],
         pd_law.timestep(m, d), available=state['available'] & enabled[..., None], derating=state['derating'],
         gain=gain, act=state['act'], active=state['active'], previous_force=state['force'], tau=tau,
-        qfrc_applied=pd_law.actuator_load(m, d, enabled), **limits)
+        qfrc_applied=pd_law.actuator_load(m, d, enabled), device=device, **limits)
     return (pd_law.replace_forces(m, d, enabled, result.actuator_force),
             {'act': result.act, 'active': result.active, 'initial_act': result.initial_act,
              'force': result.actuator_force, 'unlimited_force': result.unlimited_force})

@@ -45,14 +45,14 @@ def check(model, constants):
     pd_law.joint_space(model, 'pd_periodic_track')
 
 
-def apply(m, d, state, **optional):
+def apply(m, d, state, *, device='reference', **optional):
     phases = [Phase(state[f'{stream}_angle'], state[f'{stream}_turns'].astype(np.int64),
                     state[f'{stream}_direction'].astype(np.int8)) for stream in STREAMS]
     history = History(*phases, state['direction'].astype(np.int8), state['valid'])
-    result = ops.reference('pd_periodic_track')(
+    result = ops.run('pd_periodic_track',
         pd_law.inertia(m, d), d.qpos, d.qvel, state['target_qpos'], state['target_qvel'], state['kp'], state['kd'],
         pd_law.held_load(d), pd_law.timestep(m, d), history=history, shortest=state['shortest'],
-        turns=state['turns'], enabled=state['enabled'], **optional)
+        turns=state['turns'], enabled=state['enabled'], device=device, **optional)
     following = result.history
     changed = {'direction': following.direction, 'valid': following.valid, 'qpos': result.qpos,
                'target': result.target_qpos, 'target_turns': result.target_turns,

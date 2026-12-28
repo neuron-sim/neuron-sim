@@ -7,8 +7,12 @@ step (positive: draw). Each source (``open_voltage``, series ``resistance``, a p
 ``voltage_max`` and ``discharge_limit`` / ``charge_limit`` (A); only the excess direction is curtailed,
 proportionally. A curtailed drive's force becomes its delivered power over its actuator velocity. State
 ``drive_source_polarization_polarization`` (RC volts per source; zero: relaxed) is fed back on the next
-step; ``_bus_power``, ``_bus_voltage``, ``_current`` and ``_unmet_power`` report the step.
+step; ``_bus_power``, ``_bus_voltage``, ``_current`` and ``_unmet_power`` report the step. On the simulator the
+step runs the operator's kernel (built per actuator count and group layout).
 """
+
+import functools
+import types
 
 import numpy as np
 
@@ -44,13 +48,35 @@ def check(model, constants, nenv=None):
     chain.ordered(name, 'voltage_min', values['voltage_min'], 'voltage_max', values['voltage_max'])
 
 
-def apply(m, d, ctrl, force, state, *, group_slots, **constants):
+@functools.cache
+def _kernel(nu, slots):
+    from neuron_sim.actuation.drives.drive_source_polarization import kernel
+
+    return kernel.build(nu=nu, group_slots=np.array(slots))
+
+
+def _launch(device, requested, slots, previous, dt, **constants):
+    """The operator's kernel on ``device``: ``{output: array}``, (nenv, nu) or (nenv, groups), in the request's
+    dtype; every parameter per environment and group."""
+    nenv, nu = requested.shape
+    groups = previous.shape
+    ports = {name: np.broadcast_to(np.asarray(value, np.float32), groups)
+             for name, value in dict(constants, timestep=dt).items()}
+    result = ops.launch(_kernel(nu, tuple(map(tuple, slots.tolist()))), device=device, requested_power=requested,
+                        previous=previous, **ports)
+    return {name: value.reshape(nenv, -1).astype(requested.dtype) for name, value in result.items()}
+
+
+def apply(m, d, ctrl, force, state, *, group_slots, device='reference', **constants):
     candidate = force['actuator_force']
     slots = np.asarray(group_slots)
     velocity = d.actuator_velocity
     requested = candidate * velocity
-    result = ops.reference('drive_source_polarization')(
-        requested, slots, state['polarization'], timestep(m, candidate.dtype), **constants)
+    arguments = (requested, slots, state['polarization'], timestep(m, candidate.dtype))
+    if device != 'reference':
+        result = types.SimpleNamespace(**_launch(device, *arguments, **constants))
+    else:
+        result = ops.reference('drive_source_polarization')(*arguments, **constants)
     delivered = result.electrical_power
     curtailed = listed(slots, candidate.shape[1]) & (delivered != requested)
     after = np.where(curtailed, np.divide(delivered, velocity, out=np.zeros_like(delivered), where=velocity != 0),

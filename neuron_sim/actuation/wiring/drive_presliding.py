@@ -40,13 +40,13 @@ def check(model, constants):
 
 
 def apply(m, d, ctrl, force, state, *, stiffness, static_friction, dynamic_friction, stribeck_velocity, viscous,
-          enabled=True):
+          enabled=True, device='reference'):
     candidate = force['actuator_force']
     dtype, nu = candidate.dtype, candidate.shape[1]
     model = (np.array(np.broadcast_to(np.asarray(value, dtype=dtype), (nu,)))
              for value in (stiffness, static_friction, dynamic_friction, stribeck_velocity, viscous))
     mask = np.broadcast_to(np.asarray(enabled, dtype=bool), candidate.shape)
-    result = ops.reference('drive_presliding')(d.actuator_moment, d.qvel, candidate, state['displacement'],
-                                               np.asarray(m.opt.timestep, dtype=dtype), *model, enabled=mask)
+    result = ops.run('drive_presliding', d.actuator_moment, d.qvel, candidate, state['displacement'],
+                     np.asarray(m.opt.timestep, dtype=dtype), *model, enabled=mask, device=device)
     return ({'actuator_force': np.where(mask, result.actuator_force, candidate)},
             {'displacement': result.displacement, 'friction_force': result.friction_force})

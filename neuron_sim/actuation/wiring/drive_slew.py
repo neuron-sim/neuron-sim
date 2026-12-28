@@ -34,7 +34,7 @@ def check(model, constants, nenv=None):
                            f'lower={constants["lower"]!r}, upper={constants["upper"]!r}')
 
 
-def apply(m, d, ctrl, force, state, *, rise, fall, lower, upper):
-    result = ops.reference('drive_slew')(state['applied'], ctrl, np.asarray(m.opt.timestep, dtype=ctrl.dtype),
-                                         rise, fall, lower, upper)
+def apply(m, d, ctrl, force, state, *, rise, fall, lower, upper, device='reference'):
+    result = ops.run('drive_slew', state['applied'], ctrl, np.asarray(m.opt.timestep, dtype=ctrl.dtype),
+                     rise, fall, lower, upper, device=device)
     return {'ctrl': result.ctrl}, {'applied': result.history, 'direction': result.direction.astype(np.int32)}

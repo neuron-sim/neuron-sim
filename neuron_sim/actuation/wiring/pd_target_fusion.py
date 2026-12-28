@@ -42,11 +42,11 @@ def check(model, constants):
                            'target estimates')
 
 
-def apply(m, d, state, *, body, sources, **optional):
-    result = ops.reference('pd_target_fusion')(
+def apply(m, d, state, *, body, sources, device='reference', **optional):
+    result = ops.run('pd_target_fusion',
         d.xpos[:, body], pd_law.jacobian(m, d, [body])[:, 0, :, :3], d.qvel, d.mass_response, state['target_xpos'],
         state['target_vel'], state['kp'], state['kd'], pd_law.timestep(m, d), state['confidence'],
-        enabled=state['enabled'], **optional)
+        enabled=state['enabled'], device=device, **optional)
     return ({'qfrc_actuator': d.qfrc_actuator + result.qfrc_actuator},
             {'feedback': result.feedback, 'end_error': result.end_error, 'unlimited_force': result.unlimited_force,
              'force': result.qfrc_actuator})

@@ -37,11 +37,11 @@ def check(model, constants):
     pd_law.joint_space(model, 'pd_stopping_envelope')
 
 
-def apply(m, d, state, *, lower, upper, brake_lower, brake_upper, **optional):
-    result = ops.reference('pd_stopping_envelope')(
+def apply(m, d, state, *, lower, upper, brake_lower, brake_upper, device='reference', **optional):
+    result = ops.run('pd_stopping_envelope',
         pd_law.inertia(m, d), d.qpos, d.qvel, state['target_qpos'], state['target_qvel'], state['kp'], state['kd'],
         pd_law.held_load(d), pd_law.timestep(m, d), lower, upper, brake_lower, brake_upper,
-        enabled=state['enabled'], **optional)
+        enabled=state['enabled'], device=device, **optional)
     changed = dict(zip(SHAPED, result[:6], strict=True))
     changed.update(limited=result.limited, infeasible=result.infeasible, force=result.actuator_force)
     return {'qfrc_actuator': d.qfrc_actuator + result.actuator_force}, changed

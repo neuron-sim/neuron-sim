@@ -38,15 +38,15 @@ def check(model, constants):
     pd_law.joint_space(model, 'pd_gain_transition')
 
 
-def apply(m, d, state, **optional):
+def apply(m, d, state, *, device='reference', **optional):
     started = state['started']
     history = History(state['last_kp'], state['last_kd'], started & state['last_enabled'], state['last_force'],
                       state['bias'], state['remaining'])
-    result = ops.reference('pd_gain_transition')(
+    result = ops.run('pd_gain_transition',
         pd_law.inertia(m, d), d.qpos, d.qvel, state['target_qpos'], state['target_qvel'], state['kp'],
         state['kd'], pd_law.held_load(d), pd_law.timestep(m, d),
         np.where(started, state['duration'], 0).astype(state['duration'].dtype), history,
-        enabled=state['enabled'], **optional)
+        enabled=state['enabled'], device=device, **optional)
     following = result.history
     changed = {'last_kp': following.kp, 'last_kd': following.kd, 'last_enabled': following.enabled,
                'last_force': following.actuator_force, 'bias': following.bias, 'remaining': following.remaining,

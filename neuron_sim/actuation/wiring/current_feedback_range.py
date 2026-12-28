@@ -52,7 +52,7 @@ def check(model, constants, dtype=None):
 
 
 def apply(m, d, ctrl, force, state, *, thresholds, zero, gain, max_code, kp, ki, voltage_limit, resistance,
-          inductance, torque_constant):
+          inductance, torque_constant, device='reference'):
     candidate = force['actuator_force']
     dtype, nu = candidate.dtype, candidate.shape[1]
     kp, ki, voltage_limit, resistance, inductance, constant = parameters(
@@ -62,10 +62,11 @@ def apply(m, d, ctrl, force, state, *, thresholds, zero, gain, max_code, kp, ki,
     zero = np.array(np.broadcast_to(np.asarray(zero), (nu, 2)))
     max_code = np.array(np.broadcast_to(np.asarray(max_code), (nu,)))
     target = np.divide(candidate, constant, out=np.zeros_like(candidate), where=constant != 0)
-    result = ops.reference('current_feedback_range')(
-        state['current'], state['wide'], state['integral'], target, constant * d.actuator_velocity,
-        timestep(m, dtype), thresholds=thresholds, zero=zero, gain=gain, max_code=max_code, kp=kp, ki=ki,
-        voltage_limit=voltage_limit, resistance=resistance, inductance=inductance)
+    result = ops.run(
+        'current_feedback_range', state['current'], state['wide'], state['integral'], target,
+        constant * d.actuator_velocity, timestep(m, dtype), thresholds=thresholds, zero=zero, gain=gain,
+        max_code=max_code, kp=kp, ki=ki, voltage_limit=voltage_limit, resistance=resistance, inductance=inductance,
+        device=device)
     return ({'actuator_force': constant * result.current},
             {'current': result.current, 'wide': result.wide, 'integral': result.integral, 'code': result.code,
              'measured': result.measured, 'voltage': result.voltage, 'saturated': result.saturated,

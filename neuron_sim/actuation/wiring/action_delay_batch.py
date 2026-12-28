@@ -40,14 +40,15 @@ def transmit(m, d, force, **constants):
     return chain.actuation_transmit(m, d, force)
 
 
-def apply(m, d, ctrl, force, state, *, capacity, delay, gain=1, bias=0, disabled=None):
+def apply(m, d, ctrl, force, state, *, capacity, delay, gain=1, bias=0, disabled=None, device='reference'):
     dtype = ctrl.dtype
     nenv = ctrl.shape[0]
-    effective, queue, cursor, bad = ops.reference('action_delay_batch')(
-        ctrl, state['queue'], state['cursor'][:, 0], np.array(np.broadcast_to(np.asarray(delay), (nenv,))),
+    effective, queue, cursor, bad = ops.run(
+        'action_delay_batch', ctrl, state['queue'], state['cursor'][:, 0],
+        np.array(np.broadcast_to(np.asarray(delay), (nenv,))),
         np.array(np.broadcast_to(np.asarray(gain, dtype=dtype), ctrl.shape)),
         np.array(np.broadcast_to(np.asarray(bias, dtype=dtype), ctrl.shape)),
-        chain.bounds(m.actuator_ctrllimited, m.actuator_ctrlrange, dtype), disabled=disabled)
-    result = ops.reference('actuation')(m, d.replace(ctrl=effective))
+        chain.bounds(m.actuator_ctrllimited, m.actuator_ctrlrange, dtype), disabled=disabled, device=device)
+    result = ops.run('actuation', m, d.replace(ctrl=effective), device=device)
     return ({key: getattr(result, key) for key in ACTUATION.writes},
             {'queue': queue, 'cursor': cursor, 'bad': bad})

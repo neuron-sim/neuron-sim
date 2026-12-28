@@ -28,13 +28,12 @@ def check(model, constants):
     check_elastic('series_elastic_drive', constants, model.nu)
 
 
-def apply(m, d, ctrl, force, state, **constants):
+def apply(m, d, ctrl, force, state, *, device='reference', **constants):
     request = force['actuator_force']
     dtype, nu = request.dtype, request.shape[1]
     velocity, invweight, applied = load(m, d, dtype)
-    result = ops.reference('series_elastic_drive')(
-        state['rotor_velocity'], state['deflection'], velocity, request, applied, invweight, timestep(m, dtype),
-        *parameters(constants, nu, dtype))
+    result = ops.run('series_elastic_drive', state['rotor_velocity'], state['deflection'], velocity, request, applied,
+                     invweight, timestep(m, dtype), *parameters(constants, nu, dtype), device=device)
     return ({'actuator_force': result.qfrc_actuator},
             {'rotor_velocity': result.rotor_velocity, 'deflection': result.deflection,
              'motor_torque': result.motor_torque, 'load_velocity': result.qvel})

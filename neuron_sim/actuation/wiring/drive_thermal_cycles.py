@@ -7,8 +7,12 @@ excursion; ``damage_curve`` (range, damage per excursion) accumulates wear and `
 each actuator is clipped to ``torque_constant * current_limit`` times that ratio. State
 ``drive_thermal_cycles_initialized`` (false until the first sample, so the zero initial state is a fresh
 drive), ``_sample``, ``_trend``, ``_turning_point``, ``_reversals`` and ``_damage`` are fed back on the next
-step; ``_current_ratio`` and ``_reversal`` report the step.
+step; ``_current_ratio`` and ``_reversal`` report the step. On the simulator the step runs the operator's kernel
+(built per actuator count and curve knot counts).
 """
+
+import functools
+import types
 
 import numpy as np
 
@@ -64,13 +68,42 @@ def check(model, constants):
     chain.constant('drive_thermal_cycles', 'torque_constant', constants['torque_constant'], (model.nu,), env=False)
 
 
-def apply(m, d, ctrl, force, state, *, damage_curve, current_curve, current_limit, torque_constant, enabled=True):
+@functools.cache
+def _kernel(nu, damage_knots, current_knots):
+    from neuron_sim.actuation.drives.drive_thermal_cycles import kernel
+
+    return kernel.build(nu=nu, damage_knots=damage_knots, current_knots=current_knots)
+
+
+def _launch(device, temperature, damage_curve, current_curve, previous, enabled):
+    """The operator's kernel on ``device``, its outputs as the reference's result (floats in the step's precision)."""
+    from neuron_sim.actuation.drives.drive_thermal_cycles import kernel
+
+    damage_curve, current_curve = np.asarray(damage_curve), np.asarray(current_curve)
+    fields = kernel.pack(temperature.astype(np.float32, copy=False), damage_curve, current_curve, previous,
+                         enabled=enabled)
+    built = _kernel(temperature.shape[1], len(damage_curve), len(current_curve))
+    result = ops.launch(built, device=device, **{name: getattr(fields, name) for name in built.reads})
+    # one batch of every environment, (nenv, 1, rows, width) like the tiles unpack takes
+    result = kernel.unpack([tuple(result[name][:, None] for name in built.writes)], fields.nenv)
+    result = {key: value.astype(temperature.dtype) if value.dtype == np.float32 else value
+              for key, value in result.items()}
+    history = CycleHistory(*(result[name] for name in CycleHistory._fields))
+    return types.SimpleNamespace(current_ratio=result['current_ratio'], reversal=result['reversal'], history=history)
+
+
+def apply(m, d, ctrl, force, state, *, damage_curve, current_curve, current_limit, torque_constant, enabled=True,
+          device='reference'):
     candidate = force['actuator_force']
     dtype, nu = candidate.dtype, candidate.shape[1]
     previous = CycleHistory(state['initialized'], state['sample'], state['trend'].astype(np.int8),
                             state['turning_point'], state['reversals'].astype(np.int64), state['damage'])
-    result = ops.reference('drive_thermal_cycles')(state['temperature'], damage_curve, current_curve, previous,
-                                                   enabled=np.asarray(enabled, dtype=bool))
+    enabled = np.asarray(enabled, dtype=bool)
+    if device != 'reference':
+        result = _launch(device, state['temperature'], damage_curve, current_curve, previous, enabled)
+    else:
+        result = ops.reference('drive_thermal_cycles')(state['temperature'], damage_curve, current_curve, previous,
+                                                       enabled=enabled)
     current_limit, torque_constant = parameters(dtype, (nu,), current_limit, torque_constant)
     limit = np.abs(torque_constant) * current_limit * result.current_ratio
     history = result.history

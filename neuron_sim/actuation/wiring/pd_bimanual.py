@@ -34,11 +34,11 @@ def check(model, constants):
     pd_law.check_bodies(model, 'pd_bimanual', constants['bodies'], 2)
 
 
-def apply(m, d, state, *, bodies, **optional):
-    result = ops.reference('pd_bimanual')(
+def apply(m, d, state, *, bodies, device='reference', **optional):
+    result = ops.run('pd_bimanual',
         d.xpos[:, bodies], d.xquat[:, bodies], pd_law.jacobian(m, d, bodies), d.qvel, d.mass_response,
         state['target_xpos'], state['target_xquat'], state['target_vel'], state['kp'], state['kd'],
-        pd_law.timestep(m, d), enabled=state['enabled'], **optional)
+        pd_law.timestep(m, d), enabled=state['enabled'], device=device, **optional)
     return ({'qfrc_actuator': d.qfrc_actuator + result.qfrc_actuator},
             {'error': result.error, 'feedback': result.feedback, 'endpoint_force': result.endpoint_force,
              'force': result.qfrc_actuator, 'valid': result.valid})

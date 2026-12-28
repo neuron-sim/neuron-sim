@@ -15,7 +15,6 @@ offsets, ``gain``, ``gear``, ``rotor_inertia``, ``stiffness``, ``damping`` (per 
 
 import numpy as np
 
-from neuron_sim import ops
 from neuron_sim.actuation.drives.dual_encoder_elastic.reference import EncoderState
 from neuron_sim.actuation.wiring import chain
 from neuron_sim.actuation.wiring.drive_notch_response import check_elastic, load, parameters
@@ -48,7 +47,7 @@ def check(model, constants):
     chain.constant(name, 'gain', constants['gain'], (nu,), nonnegative=True, env=False)
 
 
-def apply(m, d, ctrl, force, state, *, zero, gain, **constants):
+def apply(m, d, ctrl, force, state, *, zero, gain, device='reference', **constants):
     request = force['actuator_force']
     dtype, nu = request.dtype, request.shape[1]
     velocity, invweight, applied = load(m, d, dtype)
@@ -56,16 +55,26 @@ def apply(m, d, ctrl, force, state, *, zero, gain, **constants):
     started = state['started'][:, 0, None, None]
     encoder = EncoderState(state['encoder_angle'], np.where(started, state['encoder_time'], -np.inf).astype(dtype),
                            state['encoder_paired'])
-    result = ops.reference('dual_encoder_elastic')(
-        state['angle'], state['stamp'], state['fresh'], np.asarray(zero, dtype=dtype), state['rotor_velocity'],
-        state['deflection'], velocity, request, state['target_load'],
+    result = chain.run(
+        'dual_encoder_elastic', state['angle'], state['stamp'], state['fresh'], np.asarray(zero, dtype=dtype),
+        state['rotor_velocity'], state['deflection'], velocity, request, state['target_load'],
         np.array(np.broadcast_to(np.asarray(gain, dtype=dtype), (nu,))), applied, invweight,
         np.asarray(m.opt.timestep, dtype=dtype), gear, rotor_inertia, stiffness, damping, motor_range,
-        encoder)
-    observation, response = result.observation, result.response
-    return ({'actuator_force': response.qfrc_actuator},
-            {'encoder_angle': observation.state.angle, 'encoder_time': observation.state.time,
-             'encoder_paired': observation.state.paired, 'started': np.ones(request.shape[0], bool),
-             'rotor_velocity': response.rotor_velocity, 'deflection': response.deflection,
-             'observed_valid': observation.valid, 'observed_load': observation.load_torque,
-             'unlimited': result.unlimited, 'load_velocity': response.qvel})
+        encoder, device=device)
+    if device == 'reference':
+        observation, response = result.observation, result.response
+        outputs = (response.qfrc_actuator, observation.state.angle, observation.state.time, observation.state.paired,
+                   response.rotor_velocity, response.deflection, observation.valid, observation.load_torque,
+                   result.unlimited, response.qvel)
+    else:
+        # the kernel writes the result's fields flat, its flags as float32 0/1
+        outputs = (result.qfrc_actuator, result.next_angle, result.next_time, result.paired.astype(bool),
+                   result.next_rotor_velocity, result.next_deflection, result.usable.astype(bool),
+                   result.load_torque, result.unlimited, result.next_qvel)
+    (motor_load, angle, stamp, paired, rotor_velocity, deflection, valid, observed_load, unlimited,
+     load_velocity) = outputs
+    return ({'actuator_force': motor_load},
+            {'encoder_angle': angle, 'encoder_time': stamp, 'encoder_paired': paired,
+             'started': np.ones(request.shape[0], bool), 'rotor_velocity': rotor_velocity,
+             'deflection': deflection, 'observed_valid': valid, 'observed_load': observed_load,
+             'unlimited': unlimited, 'load_velocity': load_velocity})

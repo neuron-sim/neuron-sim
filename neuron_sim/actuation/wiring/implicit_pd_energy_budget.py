@@ -41,17 +41,17 @@ def check(model, constants):
     pd_law.check_groups(model, 'implicit_pd_energy_budget', constants['group_slots'])
 
 
-def apply(m, d, state, *, group_slots, capacity, regen_limit=0):
+def apply(m, d, state, *, group_slots, capacity, regen_limit=0, device='reference'):
     slots = pd_law.outputs(m)
     group_slots = np.asarray(group_slots)
     # actuators of disabled groups give no force, so the law does not count on them
     enabled = state['enabled'] & pd_law.switched_on(m)
     used = pd_law.grouped(m, group_slots, enabled)
-    result = ops.reference('implicit_pd_energy_budget')(
+    result = ops.run('implicit_pd_energy_budget',
         pd_law.inertia(m, d), d.actuator_moment[:, slots], d.actuator_length[:, slots], d.qvel,
         state['target_length'], state['target_velocity'], state['kp'], state['kd'], pd_law.timestep(m, d),
         group_slots, state['energy'], capacity, regen_limit, enabled,
-        pd_law.actuator_load(m, d, used))
+        pd_law.actuator_load(m, d, used), device=device)
     return (pd_law.replace_forces(m, d, used, result.actuator_force),
             {'energy': result.energy, 'demand': result.demand, 'scale': result.scale, 'spent': result.spent,
              'recovered': result.recovered, 'dissipated': result.dissipated,

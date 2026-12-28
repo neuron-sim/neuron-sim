@@ -37,11 +37,12 @@ def check(model, constants):
     pd_law.check_body(model, 'pd_moving_reference', constants)
 
 
-def apply(m, d, state, *, body, **optional):
-    result = ops.reference('pd_moving_reference')(
+def apply(m, d, state, *, body, device='reference', **optional):
+    result = ops.run('pd_moving_reference',
         d.xpos[:, body], d.xquat[:, body], pd_law.jacobian(m, d, [body])[:, 0], state['ref_xpos'],
         state['ref_xquat'], state['ref_vel'], d.qvel, d.mass_response, state['target_xpos'], state['target_xquat'],
-        state['target_vel'], state['kp'], state['kd'], pd_law.timestep(m, d), enabled=state['enabled'], **optional)
+        state['target_vel'], state['kp'], state['kd'], pd_law.timestep(m, d), enabled=state['enabled'],
+        device=device, **optional)
     return ({'qfrc_actuator': d.qfrc_actuator + result.qfrc_actuator},
             {'world_xpos': result.target_xpos, 'world_xquat': result.target_xquat, 'world_vel': result.target_vel,
              'error': result.error, 'feedback': result.feedback, 'force': result.qfrc_actuator,

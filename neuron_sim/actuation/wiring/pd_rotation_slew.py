@@ -43,7 +43,7 @@ def check(model, constants):
         raise OptionsError('actuation Options.pd_law: pd_law pd_rotation_slew needs a model with a ball joint')
 
 
-def apply(m, d, state, *, velocity_max, acceleration_max, **optional):
+def apply(m, d, state, *, velocity_max, acceleration_max, device='reference', **optional):
     mass, load = pd_law.inertia(m, d), pd_law.held_load(d)
     qfrc = d.qfrc_actuator.copy()
     cold = ~state['started'][:, 0]
@@ -52,11 +52,11 @@ def apply(m, d, state, *, velocity_max, acceleration_max, **optional):
     for index, joint in enumerate(implicit_pd_ball._balls(m)):
         pos, dof = int(m.jnt_qposadr[joint]), int(m.jnt_dofadr[joint])
         axes = slice(dof, dof + 3)
-        result = ops.reference('pd_rotation_slew')(
+        result = ops.run('pd_rotation_slew',
             np.ascontiguousarray(mass[:, axes, axes]), d.qpos[:, pos:pos + 4], d.qvel[:, axes],
             state['command'][:, index], state['previous_qpos'][:, index], state['previous_qvel'][:, index],
             state['kp'][:, index], state['kd'][:, index], pd_law.timestep(m, d), velocity_max, acceleration_max,
-            reset=cold, enabled=state['enabled'][:, index], qfrc_applied=load[:, axes], **optional)
+            reset=cold, enabled=state['enabled'][:, index], qfrc_applied=load[:, axes], device=device, **optional)
         changed['previous_qpos'][:, index], changed['previous_qvel'][:, index] = result.history
         changed['rotation_error'][:, index] = result.rotation_error
         changed['force'][:, index] = result.actuator_force

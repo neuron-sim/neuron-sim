@@ -30,10 +30,10 @@ def check(model, constants):
     pd_law.joint_space(model, 'pd_inverse_feedforward')
 
 
-def apply(m, d, state, **optional):
-    feedforward_force, unlimited, force, *_ = ops.reference('pd_inverse_feedforward')(
+def apply(m, d, state, *, device='reference', **optional):
+    feedforward_force, unlimited, force, *_ = ops.run('pd_inverse_feedforward',
         pd_law.inertia(m, d), d.qfrc_bias, d.qpos, d.qvel, state['target_qpos'], state['target_qvel'],
         state['target_qacc'], state['kp'], state['kd'], pd_law.timestep(m, d), enabled=state['enabled'],
-        qfrc_applied=pd_law.held_load(d), **optional)
+        qfrc_applied=pd_law.held_load(d), device=device, **optional)
     return ({'qfrc_actuator': d.qfrc_actuator + force},
             {'feedforward_force': feedforward_force, 'unlimited_force': unlimited, 'force': force})

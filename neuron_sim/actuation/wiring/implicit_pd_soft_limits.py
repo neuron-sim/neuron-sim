@@ -32,10 +32,10 @@ def check(model, constants):
     pd_law.joint_space(model, 'implicit_pd_soft_limits')
 
 
-def apply(m, d, state, *, lower, upper, limit_kp, limit_kd, **optional):
-    result = ops.reference('implicit_pd_soft_limits')(
+def apply(m, d, state, *, lower, upper, limit_kp, limit_kd, device='reference', **optional):
+    result = ops.run('implicit_pd_soft_limits',
         pd_law.inertia(m, d), d.qpos, d.qvel, state['target_qpos'], state['target_qvel'], state['kp'],
         state['kd'], pd_law.held_load(d), pd_law.timestep(m, d), lower, upper, limit_kp, limit_kd,
-        enabled=state['enabled'], **optional)
+        enabled=state['enabled'], device=device, **optional)
     return ({'qfrc_actuator': d.qfrc_actuator + result.actuator_force + result.limit_force},
             {'force': result.actuator_force, 'limit_force': result.limit_force, 'active': result.active})

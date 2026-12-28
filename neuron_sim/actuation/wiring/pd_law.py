@@ -36,8 +36,10 @@ sees those loads and adds to them. It also reads ``qfrc_gravcomp``: ``replace_fo
 ``actuator_load`` send forces through the standard transmission, which adds gravity compensation.
 
 A law without ``build`` runs on the host, on devices ``"reference"`` and ``"simulator"`` (there the step
-calls it between the simulator's kernels); ``Options.attach`` refuses it on ``"trainium"``. A law with
-``build`` (``implicit_pd_ball``) runs on every device.
+calls it between the simulator's kernels); ``Options.attach`` refuses it on ``"trainium"``. On
+``"simulator"`` its ``apply`` runs the law's operator kernel (``ops.run(..., device=device)``, or the build and
+launch of a port-only operator), never the NumPy reference. A law with ``build`` (``implicit_pd_ball``) runs on
+every device.
 
 One environment whose state has diverged does not stop the others, as with the standard implicit PD
 step. When a law's host ``apply`` refuses the batch (``ValueError``, which includes
@@ -49,7 +51,8 @@ unchanged; the non-finite value stays in its own row. When no environment holds 
 error is raised as it was; a step whose law accepts the batch is not changed. This holds for a law with
 ``build`` too on device ``"reference"``, where its ``apply`` runs (its NumPy reference may refuse a
 non-finite inertia block for the whole batch). Its device kernel on ``"simulator"`` and ``"trainium"``
-has no such check: a non-finite value only reaches that environment's own row.
+has no such check: a non-finite value only reaches that environment's own row. The same holds for a law whose
+``apply`` takes the device and runs its operator's kernel on ``"simulator"``.
 """
 
 import inspect
