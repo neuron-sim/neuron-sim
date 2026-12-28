@@ -2014,6 +2014,10 @@ class Sim:
         a humanoid; :meth:`warmup` (which ``Scene.build`` calls on trainium) does that up front. :meth:`last_run`
         tells how the step ran.
 
+        Every step starts from the state the last one committed, on every device. A free cable (the cable
+        topic) binds its next frame from its last commit before a step when ``sim.solver("cable").write`` did not
+        bind one since the last step, so ``sim.step(n)`` advances it as ``Scene.step(n)`` does.
+
         With terms (``Options(terms=...)``) each step runs the ``before`` terms one at a time, then the step,
         then the ``after`` terms, and each term saves its outputs as soon as it returns. Nothing is rolled
         back: when a later term or the step itself raises, the steps already done and the writes of the terms
@@ -2036,7 +2040,10 @@ class Sim:
         self._recorder.reset()
         before = [term for term in self._terms if term[2].mode == 'before']
         after = [term for term in self._terms if term[2].mode == 'after']
-        if not before and not after:
+        # A topic handle with host work before a step (the cable binds its next frame from its last commit when
+        # no write did) has ``before_step``; ``needs_before_step`` says whether it may do any in this call.
+        hooks = [solver for solver in self._solvers.values() if hasattr(solver, 'before_step')]
+        if not before and not after and not any(solver.needs_before_step for solver in hooks):
             self._run_plan(int(n))
             return
         from neuron_sim.runtime import attach as _attach
@@ -2050,6 +2057,9 @@ class Sim:
                 # step); a failure says, in a note on the error, which terms of the failing step already wrote.
                 wrote, stepped = [], False
                 try:
+                    for solver in hooks:
+                        if solver.before_step():
+                            wrote.append(f'{solver.topic}:frame bind')
                     for topic, name, stage, constants in before:
                         _attach.call(self, topic, name, stage, constants)
                         if _writes(stage):

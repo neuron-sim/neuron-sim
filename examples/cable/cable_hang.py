@@ -22,8 +22,8 @@ is the simulator and this example needs the simulator extra:
     python examples/cable/cable_hang.py --device trainium --nenv 2 --steps 400
 
 Each cable step needs the next frame bound on the host after it. ``rope.advance(n)`` (or ``scene.step(n)``)
-does that after every step; ``sim.step(n)`` alone does not, so a scene with a cable is stepped through one of
-the first two.
+does that after every step, and ``sim.step(n)`` before every step that no bind preceded; all three give the
+same cable on every device.
 """
 
 import argparse

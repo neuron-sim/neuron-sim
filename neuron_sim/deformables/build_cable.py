@@ -34,8 +34,9 @@ Devices
 Stepping
     The cable advance binds one frame per step: after every step the next frame must be bound with
     ``sim.solver('cable').write()``. The view of each body does this in ``after_step``, which
-    ``DeformableEntity.advance`` and ``Scene.step`` call; ``sim.step`` alone repeats the same frame on the
-    simulator, and on Trainium goes on from the last commit (the resident program keeps it). The
+    ``DeformableEntity.advance`` and ``Scene.step`` call. ``sim.step`` gives the same cable on every device: it
+    binds the next frame from the last commit before a step that no bind preceded (on Trainium the resident
+    program goes on from its last commit by itself). The
     scene's warm-up step is skipped (``Built.warmup`` is False). A cable tied to rigid bodies (below) needs
     none of this: its view has ``needs_after_step`` False, ``Scene.step(n)`` is one ``sim.step(n)`` and the
     warm-up runs as for other bodies. Handles read the last committed snapshot

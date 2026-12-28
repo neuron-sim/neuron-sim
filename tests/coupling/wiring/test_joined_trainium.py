@@ -313,9 +313,9 @@ def sync(sim, source):
 
 def advance(sim, count=1):
     """``count`` steps of ``sim``, each followed, when the cable topic is attached, by the bind of the next cable
-    frame (``sim.solver('cable').write()``, what ``Scene.step`` does). ``sim.step`` alone does not bind it: the
-    simulator then repeats the bound frame, while the resident cable program of trainium goes on from its last commit,
-    as a bind with no change would (docs/topics/cable.md). So the two devices are compared on bound frames."""
+    frame (``sim.solver('cable').write()``, what ``Scene.step`` does). ``sim.step`` alone gives the same cable on
+    both devices (it binds the next frame from the last commit when no write did); the bind here keeps the frame of
+    every step explicit, so the two devices are compared on bound frames."""
     for _ in range(count):
         sim.step()
         if 'cable' in sim._solvers:

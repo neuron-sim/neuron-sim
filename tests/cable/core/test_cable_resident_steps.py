@@ -12,9 +12,9 @@ environments: every row kind of ``initial``) for ``STEPS`` steps, the next frame
 The simulator tests run trainium code whose launches run in the NKI simulator (tests/support/simulated_trainium.py);
 tests/chip/cable/test_cable_resident_steps.py runs the same trajectories on a NeuronCore.
 
-``sim.step`` without a bind goes on differently on the two devices: the simulator repeats the bound frame (its
-previous state is the one the frame was bound with), and the resident program steps from its last commit, which is
-what binding the next frame with no change does (``test_unbound_steps``).
+``sim.step`` without a bind goes on from the last commit on both devices (``test_unbound_steps``): the resident
+program reads its last commit as the next step's previous state, and on the simulator ``sim.step`` binds the next
+frame from the last commit first (``Solver.before_step``), what ``write()`` with no change does.
 """
 
 import numpy as np
@@ -29,7 +29,7 @@ COUNT = 7
 STEPS = 20
 
 
-def options(frame, count=COUNT):
+def options(frame, count=COUNT, terms=()):
     """The cable Options of frame ``frame`` of the step entry cases: frame 0 is ``initial``; frames 1 and 2 are
     built on the commit of one simulator step (a moved and moving end, a new grid on some rows)."""
     from neuron_sim.sim import Sim
@@ -40,16 +40,16 @@ def options(frame, count=COUNT):
         sim.attach(ns.cable.Options(target, cases.MATERIALS, controls))
         sim.step()
         target, controls = cases.inputs(count, frame, sim.solver('cable').read())
-    return ns.cable.Options(target, cases.MATERIALS, controls)
+    return ns.cable.Options(target, cases.MATERIALS, controls, terms=terms)
 
 
-def trajectory(device, frame, steps=STEPS, bind=True):
+def trajectory(device, frame, steps=STEPS, bind=True, terms=()):
     """The committed cable snapshot after each of ``steps`` steps on ``device``, and the Sim's time after each;
-    with ``bind`` the next frame is bound after every step."""
+    with ``bind`` the next frame is bound after every step. ``terms`` are the cable ``Options.terms``."""
     from neuron_sim.sim import Sim
 
     sim = Sim(XML, COUNT, device)
-    sim.attach(options(frame))
+    sim.attach(options(frame, terms=terms))
     handle = sim.solver('cable')
     snapshots, times = [], []
     for _ in range(steps):
@@ -94,18 +94,53 @@ def test_bound_steps_as_on_the_simulator(frame):
     assert runtime.executed.count('cable_handoff') == runtime.executed.count('cable_step_entry') == STEPS
 
 
+def assert_same(actual, expected):
+    """Two trajectories equal bit for bit: every field after every step, and the time."""
+    for step, (got, want) in enumerate(zip(actual[0], expected[0], strict=True)):
+        for name, value in want.items():
+            np.testing.assert_array_equal(got[name], value, err_msg=f'step {step + 1}: {name}')
+    for got, want in zip(actual[1], expected[1], strict=True):
+        np.testing.assert_array_equal(got, want)
+
+
+@pytest.mark.simulator
+@pytest.mark.parametrize('frame', [0, 2])
+def test_unbound_steps_on_the_simulator(frame):
+    """``sim.step`` with no bind in between, on the simulator: each step binds the next frame from the last commit
+    first, so the cable goes on as with ``write()`` after every step, bit for bit, and it moves."""
+    steps = 5
+    unbound = trajectory('sim', frame, steps, bind=False)
+    assert_same(unbound, trajectory('sim', frame, steps))
+    assert moved(unbound[0]) > 0
+    assert not any(np.array_equal(np.nan_to_num(unbound[0][0]['position']), np.nan_to_num(snapshot['position']))
+                   for snapshot in unbound[0][1:])
+
+
 @pytest.mark.simulator
 def test_unbound_steps():
-    """``sim.step`` with no bind in between: on trainium the resident program steps from its last commit, as the
-    simulator does when the next frame is bound after every step; the simulator repeats the bound frame."""
+    """``sim.step`` with no bind in between gives the same cable on both devices: the resident program (trainium
+    code, launches in the NKI simulator) steps from its last commit, as the simulator does."""
     from tests.support.simulated_trainium import trainium
 
     steps = 5
     with trainium():
         unbound = trajectory('trn', 0, steps, bind=False)
-    check(unbound, trajectory('sim', 0, steps))
-    repeated = trajectory('sim', 0, steps, bind=False)[0]
-    for snapshot in repeated[1:]:
-        for name, value in snapshot.items():
-            np.testing.assert_array_equal(value, repeated[0][name], err_msg=name)
+    check(unbound, trajectory('sim', 0, steps, bind=False))
     assert moved(unbound[0]) > 0
+
+
+@pytest.mark.simulator
+def test_unbound_steps_with_a_load_term():
+    """A ``before`` term that loads the bound frame (``cable_buoyancy``, ``Solver.load``) loads the coming step
+    only: with no bind in between the next step binds its frame from the last commit first on both devices, so the
+    loads do not pile up. The simulator gives what ``write()`` after every step gives, bit for bit, and the
+    resident program (launches in the NKI simulator) gives the simulator's commit."""
+    from tests.cable.wiring.test_cable_buoyancy import WATER
+    from tests.support.simulated_trainium import trainium
+
+    steps = 4
+    terms = (ns.ops.Use('cable_buoyancy', **WATER),)
+    unbound = trajectory('sim', 0, steps, bind=False, terms=terms)
+    assert_same(unbound, trajectory('sim', 0, steps, terms=terms))
+    with trainium():
+        check(trajectory('trn', 0, steps, bind=False, terms=terms), unbound)

@@ -29,6 +29,14 @@ release is made.
   On cpu and the simulator they now run those passes on a copy too. The values are bit-identical to the forward
   pass's on cpu, at a third to a quarter of its time. Checked on trainium code whose launches run in the NKI
   simulator, against cpu (the simulator for the cable terms) over several steps. The chip tests have not run yet.
+- `sim.step(n)` advances a free cable (the cable topic) from its last commit on every device. Before, a step with
+  no `sim.solver("cable").write()` before it repeated the bound frame on `"simulator"` while `"trainium"` went on
+  from its last commit, and on trainium a term's one-step loads (`cable_buoyancy`, `Solver.load`) piled up from
+  step to step. Now a step that no write preceded binds the next frame from the last commit first, as `write()`
+  does (on the simulator always, so `sim.step(n)` runs a free cable one step at a time there; on trainium only when
+  loads changed the frame). `scene.step`, `advance` and an explicit `write()` give what they gave. Checked on the
+  simulator and on trainium code whose launches run in the NKI simulator; the chip test has not run yet.
+
 ### Fixed
 
 - On `"simulator"` and `"trainium"`, `camera.render()` (the batch camera) raised `ValueError` for a side above
@@ -116,10 +124,8 @@ release is made.
   built `pbd_batch_state`'s `Binding` from the reference module. `Binding` and `BatchState` moved to the
   operator's static module (still importable from the reference), and a simulator-only test runs the term through
   a `Sim`.
-- The cable docs said `sim.step(n)` without a frame bind repeats the same frame. That holds on `"simulator"`; on
-  `"trainium"` the cable goes on from its last commit, as a bind with no change would. With a bind after every
-  step (`scene.step`, `advance`) the trainium cable gives the simulator's commit over 20 steps, checked on trainium
-  code whose launches run in the NKI simulator; the chip test has not run yet.
+- With a bind after every step (`scene.step`, `advance`) the trainium cable gives the simulator's commit over 20
+  steps, checked on trainium code whose launches run in the NKI simulator; the chip test has not run yet.
 
 ## [0.1.0] - 2026-12-28
 
