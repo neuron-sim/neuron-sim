@@ -76,6 +76,9 @@ rgb = camera.render()["rgb"]                    # uint8, (16, 240, 320, 3)
 print(qpos.shape, rgb.shape)
 ```
 
+The same scene builds and steps on `device="simulator"` and `"trainium"`. There the camera needs a resolution
+of at most 256 pixels a side, such as `(256, 192)` ([docs/quickstart.md](docs/quickstart.md)).
+
 A model file works without a scene:
 
 ```python

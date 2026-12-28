@@ -55,6 +55,12 @@ release is made.
   than one row: the default `PbdCloth` sheet went NaN within ten steps and a distance-mode bar flew apart in
   one, on every device, and the simulator and chip runs parted from the reference by hundreds of float32
   bounds within a few steps. The tests ran four- and five-node scenes, too small for the over-shoot to diverge.
+### Fixed
+
+- On the simulator and trainium, a model whose contact slots' constraint rows do not fit one NeuronCore
+  partition, and that has no `max_contact_points` numeric, gets an automatic cap (the most slots that fit; the
+  deepest contacts are kept and `CONTACT_OVERFLOW` is set past it) instead of a `CapacityError` at build. The
+  quick start's hand (`ns.asset("arm")` on a plane) now builds and steps there unchanged.
 
 ## [0.1.0] - 2026-12-28
 

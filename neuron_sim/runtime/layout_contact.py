@@ -9,8 +9,8 @@
 # Box-box capacity from MuJoCo 4.1.0 src/engine/engine_collision_box.c face-clipping bound.
 # Cylinder perturbation capacity from src/engine/engine_collision_convex.c (maxContacts, mjc_SubConvex).
 
-from collections import defaultdict
-from dataclasses import dataclass
+from collections import Counter, defaultdict
+from dataclasses import dataclass, replace
 from functools import cache, partial
 from itertools import combinations, product
 from math import ceil
@@ -267,16 +267,51 @@ def hfield_convex_window(model, hill, geom, pair):
     return hfield_window(model, hill, geom, pair)
 
 
+# The ``Model.stat`` key that turns on the automatic contact cap (``with_automatic_cap``).
+AUTOMATIC_CAP = 'contact_automatic_cap'
+
+
+def _numeric_cap(model):
+    """The ``max_contact_points`` numeric of the model, -1 without one."""
+    names = model.names.tobytes()
+    cap = -1
+    for index, address in enumerate(model.name_numericadr):
+        if names[address:names.index(b'\0', address)] == b'max_contact_points':
+            cap = int(model.numeric_data[model.numeric_adr[index]])
+    return cap
+
+
+def _automatic_cap(model, counts):
+    """``layout_constraint.automatic_contact_cap`` of ``counts``, candidates by condim."""
+    # Local import: layout_constraint imports this module.
+    from neuron_sim.runtime.layout_constraint import automatic_contact_cap
+
+    return automatic_contact_cap(model, counts)
+
+
+def with_automatic_cap(model):
+    """``model`` as a Sim on the simulator or trainium runs it.
+
+    A model with no ``max_contact_points`` numeric whose contact slots, one for every candidate, make more
+    constraint rows than one partition holds comes back with ``stat[AUTOMATIC_CAP]`` set: its contact layout
+    then caps each condim at ``layout_constraint.automatic_contact_cap``, as the numeric would, so the deepest
+    contacts are kept and ``CONTACT_OVERFLOW`` is set past the cap. Every other model comes back unchanged. The
+    reference device keeps one slot for every candidate.
+    """
+    if model.stat.get(AUTOMATIC_CAP) or _numeric_cap(model) >= 0:
+        return model
+    if _automatic_cap(model, Counter(make_contact_layout(model).contact_dim.tolist())) < 0:
+        return model
+    return replace(model, stat={**model.stat, AUTOMATIC_CAP: True})
+
+
 def _build(model):
     names = model.names.tobytes()
 
     def name(address):
         return names[address:names.index(b'\0', address)].decode()
 
-    cap = -1
-    for index, address in enumerate(model.name_numericadr):
-        if name(address) == 'max_contact_points':
-            cap = int(model.numeric_data[model.numeric_adr[index]])
+    cap = _numeric_cap(model)
     groups = defaultdict(list)
     for first, second, index in (() if model.opt.disableflags & DisableBit.CONTACT else _pairs(model)):
         first, second = sorted((first, second), key=model.geom_type.__getitem__)
@@ -322,6 +357,8 @@ def _build(model):
             by_dim[dim].extend(range(ncand, ncand + width))
             ncand += width
         fams.append(Family(family, slice(start, len(geom)), slice(slot, ncand)))
+    if cap < 0 and model.stat.get(AUTOMATIC_CAP):
+        cap = _automatic_cap(model, {dim: len(indices) for dim, indices in by_dim.items()})
     uncapped_candidates = {}
     for dim, indices in sorted(by_dim.items()):
         count = len(indices)
