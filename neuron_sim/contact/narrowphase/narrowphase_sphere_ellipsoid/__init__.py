@@ -10,7 +10,7 @@ OPERATOR = Operator(
     static=("BINDING",),
     host=(),
     device_entry=None,
-    status="simulator",
+    status="chip",
     internal=False,
     pattern="segment",
 )

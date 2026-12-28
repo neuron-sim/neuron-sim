@@ -583,6 +583,15 @@ simulator or a chip.
 
 ### Fixed
 
+- `narrowphase_sphere_ellipsoid` and `narrowphase_capsule_ellipsoid` on `"trainium"` (status `simulator` -> `chip`):
+  the GJK and EPA loops of the ellipsoid pairs seed their inverse square roots and reciprocals with the values the
+  NKI simulator's tables give, NumPy's `1 / np.sqrt(x)` and `1 / x` (a GpSimd square root corrected by its exact
+  residual, then the Vector reciprocal), instead of the Scalar-engine tables. On smooth surfaces these loops stop
+  where float32 can no longer resolve the support points, so an ulp in a normalization moves the contact: with the
+  trn2 tables the capsule-ellipsoid margin contact was 2.88e-5 off in position (4.2e-4 in normal) and the
+  sphere-ellipsoid near-surface normal 2.06e-5 off, where the checks allow 2e-5. Now the chip matches the simulator
+  to 6e-8 on those cases (the sphere's bit for bit), 1.28e-5 and 4.6e-6 from the reference. Simulator results are
+  unchanged.
 - `joint_state_delta` on `"trainium"`: the velocity divides with `prim_recip.emit_div_rounded`, so -14 / 2 reads -7.
   Before, the chip gave -6.9999995.
 - `narrowphase_capsule_capsule` on `"trainium"`: the closest-point weights divide as the reference does. Before, two

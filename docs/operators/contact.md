@@ -37,7 +37,7 @@ The operators whose units live under `neuron_sim/contact/` (`neuron_sim/contact/
 | `narrowphase_capsule_capsule` | Two segment-witness capsule-capsule candidates per pair, compacted into the contact buffer. | verified on Trainium | in the step |
 | `narrowphase_capsule_convex` | Signed two-slot capsule contacts with boxes and convex meshes, compacted into the contact buffer. | verified on Trainium | in the step |
 | `narrowphase_capsule_cylinder` | Capsule-cylinder contact candidates through the shared candidate emitter, compacted into contacts when run alone. | verified on Trainium | in the step |
-| `narrowphase_capsule_ellipsoid` | Capsule-ellipsoid contact candidates, one slot per pair, through the shared candidate emitter. | verified in the NKI simulator | in the step |
+| `narrowphase_capsule_ellipsoid` | Capsule-ellipsoid contact candidates, one slot per pair, through the shared candidate emitter. | verified on Trainium | in the step |
 | `narrowphase_cone` | Contact candidates between a cone and planes, spheres, capsules, height fields and convex hulls. | verified on Trainium | in the step |
 | `narrowphase_convex_convex` | Four face or edge contact candidates per box/mesh or mesh/mesh convex pair. | verified on Trainium | in the step |
 | `narrowphase_cylinder_cylinder` | Candidate-only cylinder-cylinder pairs for standalone and fused contact assembly. | verified on Trainium | in the step |
@@ -55,7 +55,7 @@ The operators whose units live under `neuron_sim/contact/` (`neuron_sim/contact/
 | `narrowphase_sphere_capsule` | One contact candidate per sphere and capsule pair, compacted into the contact buffer. | verified on Trainium | in the step |
 | `narrowphase_sphere_convex` | Sphere contacts with a closed convex polyhedron, compacted into the contact buffer. | verified on Trainium | in the step |
 | `narrowphase_sphere_cylinder` | One contact candidate per sphere and cylinder pair, written to fixed slots without compaction. | verified on Trainium | in the step |
-| `narrowphase_sphere_ellipsoid` | Sphere-ellipsoid contact candidates, one slot per pair, scattered into the candidate tiles. | verified in the NKI simulator | in the step |
+| `narrowphase_sphere_ellipsoid` | Sphere-ellipsoid contact candidates, one slot per pair, scattered into the candidate tiles. | verified on Trainium | in the step |
 | `narrowphase_sphere_sphere` | One contact candidate per pair of spheres, compacted into the contact buffer. | verified on Trainium | in the step |
 | `nonconvex_contacts` | Contact assembly for decomposed meshes, with contacts reported on the source geometries. | verified on Trainium | in the step: `Options(nonconvex=True)` |
 | `nonconvex_mesh` | Decompose closed triangle meshes into convex pieces and load the expanded collision model. | verified on Trainium | in the step: `Options(nonconvex=True)` |

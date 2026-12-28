@@ -17,6 +17,7 @@ from neuron_sim.runtime import conv as _conv
 from neuron_sim.primitives.vector_math import kernel as _math
 from neuron_sim.contact.narrowphase.native_capsule_cylinder_pair import _closest, _find, _Geometry, execute_ops
 from neuron_sim.contact.narrowphase.narrowphase_plane_cylinder.kernel import _column, _frame
+from neuron_sim.primitives.prim_recip import emit_recip
 from neuron_sim.primitives.prim_rsqrt import emit_normalize3, emit_rsqrt
 from neuron_sim.types import Binding
 
@@ -34,6 +35,101 @@ OPERATOR = Operator(
 
 BINDING = Binding('_capsule_ellipsoid_pair', ('pos1', 'mat1', 'size1', 'pos2', 'mat2', 'size2'),
                   ('valid', 'cand_dist', 'cand_pos', 'cand_frame'))
+
+
+def _rounded_sqrt(cx, x):
+    """The correctly rounded float32 ``sqrt(x)``.
+
+    The GpSimd square root is correctly rounded on Trainium2 and in the NKI simulator (all of 131072 samples over
+    [1e-8, 10], 2026-12-28), but the compiler's simulation of it is up to 7 ulp off in [2**-40, 2**40] and far more
+    outside. One correction with the exact residual ``x - s * s`` (Dekker's product on a 12-bit split, exact for
+    ``x`` in [2**-102, 2**126)) changes nothing where ``s`` is correctly rounded and, in the compiler's simulation,
+    lands on the correctly rounded root for all samples in [2**-60, 2**50] and within 1 ulp in [2**-80, 2**80].
+    """
+    root = cx.temp(*x.shape)
+    cx.ops.append(('convex_sqrt', root.ref(), x.ref(), None))
+    cx.instructions['GpSimd'] += 1
+    product = cx.binary('mul', root, root)
+    high = cx.binary('mask_bits', root, 0xfffff000)
+    low = cx.binary('sub', root, high)
+    error = cx.binary('mul', high, high)
+    cx.issue('sub', error, error, product)
+    cross = cx.binary('mul', high, low)
+    cx.issue('scale', cross, cross, 2.)
+    cx.issue('add', error, error, cross)
+    cx.issue('mul', cross, low, low)
+    cx.issue('add', error, error, cross)
+    residual = cx.binary('sub', x, product)
+    cx.issue('sub', residual, residual, error)
+    cx.issue('recip_exact', cross, root)
+    cx.issue('scale', cross, cross, .5)
+    cx.issue('mul', residual, residual, cross)
+    cx.issue('add', root, root, residual)
+    for tile in (product, high, low, error, cross, residual):
+        cx.release(tile)
+    return root
+
+
+def _rounded_rsqrt(cx, x):
+    """``1 / sqrt(x)`` as two correctly rounded float32 steps, :func:`_rounded_sqrt` and the Vector reciprocal
+    (correctly rounded on Trainium2, in the NKI simulator and in the compiler's simulation).
+
+    This is the value NumPy's ``1 / np.sqrt(x)`` and the NKI simulator's rsqrt table give.
+    """
+    root = _rounded_sqrt(cx, x)
+    inverse = cx.binary('recip_exact', root)
+    cx.release(root)
+    return inverse
+
+
+def _rounded_recip(cx, x):
+    """The correctly rounded float32 ``1 / x`` of the Vector engine, the simulator's reciprocal table value."""
+    return cx.binary('recip_exact', x)
+
+
+def _rsqrt_seeded(cx, x):
+    """``emit_rsqrt`` seeded with :func:`_rounded_rsqrt` instead of the Scalar-engine table.
+
+    The GJK and EPA loops of the ellipsoid pairs converge on smooth surfaces only as far as float32 resolves their
+    support points (a contact normal to about sqrt(float32 epsilon)), so the last bit of a normalization decides
+    where they stop. The NKI simulator's table is NumPy's ``1 / np.sqrt(x)``; the Trainium2 table is an
+    approximation, and after the two Newton steps the root equals the simulator's for 64% of samples against 79%
+    in the simulator (131072 samples over [1e-8, 10], 2026-12-28). That moved the chip's capsule-ellipsoid margin
+    contact by 2.88e-5 in position and 4.2e-4 in normal, and the sphere-ellipsoid near-surface normal by 2.06e-5,
+    from the simulator's. Seeded with the simulator's value, the chip takes the simulator's path: those contacts
+    match the simulator to 6e-8 (the sphere's bit for bit).
+    """
+    return emit_rsqrt(cx, x, seed=_rounded_rsqrt)
+
+
+def _recip_seeded(cx, x):
+    """``emit_recip`` seeded with the correctly rounded reciprocal instead of the Scalar-engine table.
+
+    The NKI simulator's table is the correctly rounded reciprocal; on Trainium2 the table plus its Newton step equals
+    it for 63% of samples (131072 samples over [1e-8, 10], 2026-12-28).
+    """
+    return emit_recip(cx, x, seed=_rounded_recip)
+
+
+class _Work(_Geometry):
+    """``_Geometry`` whose unit vectors and reciprocals take the same float32 values on the chip as in the
+    simulator (see :func:`_rsqrt_seeded`)."""
+
+    def unit(self, components):
+        square = self.dotv(components, components)
+        safe = self.op('ge', square, 1e-30)
+        inverse = self.own(_rsqrt_seeded(self.cx, self.choose(safe, square, 1.)))
+        return tuple(self.choose(safe, self.op('mul', val, inverse), float(idx == 0))
+                     for idx, val in enumerate(components))
+
+    def inverse(self, value):
+        mask = self.op('ge', self.op('abs', value), 2.**-126)
+        safe = self.choose(mask, value, 1.)
+        return self.choose(mask, self.own(_recip_seeded(self.cx, safe)), 0.)
+
+    def rsqrt(self, value):
+        """NumPy's ``1 / np.sqrt(value)``, the simulator's value of the GpSimd ``rsqrt_exact``."""
+        return self.own(_rounded_rsqrt(self.cx, value))
 
 
 def _support(work, poses, direction, core=False, normalized=False):
@@ -54,7 +150,7 @@ def _support(work, poses, direction, core=False, normalized=False):
     scaled = work.op('mul', ell_size, local)
     square = work.own(_math.emit_dot3(cx, scaled, scaled))
     nonzero = work.op('ge', square, 1e-30)
-    inverse = work.own(emit_rsqrt(cx, work.choose(nonzero, square, 1.)))
+    inverse = work.own(_rsqrt_seeded(cx, work.choose(nonzero, square, 1.)))
     offset = work.op('mul', scaled, work.op('mul', inverse, ell_size))
     fallback = work.own(_math._join(cx, ell_size.cols(0), work.constant(0.), work.constant(0.)))
     offset = work.choose(nonzero, offset, fallback)
@@ -65,7 +161,7 @@ def _support(work, poses, direction, core=False, normalized=False):
 
 
 def _gjk(cx, poses, tolerance, iterations, core=False):
-    work = _Geometry(cx)
+    work = _Work(cx)
     op = work.op
     delta = op('neg', poses[0])
     center = tuple(delta.cols(idx) for idx in range(3))
@@ -188,7 +284,7 @@ def _segment_seed(work, poses, vertices, count):
 
 def _epa(cx, poses, simplex, count, tolerance, iterations):
     """Expand the native enclosing polytope; store shared vertices only once."""
-    work = _Geometry(cx)
+    work = _Work(cx)
     op = work.op
     width = 5 + iterations
     capacity = ((2 * width + 7) // 8) * 8
@@ -371,7 +467,7 @@ def emit(cx, pos1, mat1, size1, pos2, mat2, size2, *, ccd_iterations=35, ccd_tol
     cx.ops[start:] = [('ccd_if', flags.ref(), deep.ref(), body)]
     _math._release(cx, *witness, dist, flags, deep, relative_center)
     cx.issue('add', midpoint, midpoint, pos1)
-    work = _Geometry(cx)
+    work = _Work(cx)
     frame = work.own(_frame(cx, direction))
     valid = work.op('lt', distance, 0.)
     active = work.temp(1, 1, nl.int32)
