@@ -5,6 +5,7 @@ from typing import NamedTuple
 import numpy as np
 
 from neuron_sim.pbd.core.pbd_dihedral.reference import _dihedral_gradients
+from neuron_sim.pbd.core.pbd_gather_corrections import pbd_row_scale
 from neuron_sim.pbd.core.pbd_velocity_recovery.reference import pbd_velocity_recovery
 
 
@@ -32,10 +33,13 @@ def pbd_bilayer_curvature(timestep, position, predicted_position, inv_mass, temp
 
     Other hinge fields are (E,H). Targets are unwrapped radians; only the
     residual wraps to [-pi,pi). Inactive hinges retain the permanent angle.
-    Only rest_angle carries forward. Reaction is support force on fixed nodes,
-    from the summed impulses. Each round moves a dynamic node by its summed
-    correction times the reciprocal of its count of solved hinges (a plain sum
-    over-shoots by up to a node's hinge count, a divergent iteration on a mesh).
+    Only rest_angle carries forward. Reaction is support force on fixed nodes.
+    Each round scales a hinge's multiplier change by the reciprocal of the
+    largest number of solved hinges at any of its nodes, then updates the
+    multiplier, the reaction and the nodes by that same change: a plain sum
+    over-shoots by up to a node's hinge count, a divergent iteration on a mesh,
+    while the scaled change keeps multiplier and motion consistent, so a
+    compliant hinge settles at its compliance.
     """
     if not isinstance(iterations, (int, np.integer)) or isinstance(iterations, bool) or iterations < 0:
         raise ValueError('expected nonnegative integer iterations')
@@ -98,13 +102,14 @@ def pbd_bilayer_curvature(timestep, position, predicted_position, inv_mass, temp
         change = np.zeros_like(angle)
         solved = usable & (response > 0)
         np.divide(-error - alpha * multiplier[active], response, out=change, where=solved)
+        count = np.zeros(points.shape[:-1], dtype)
+        np.add.at(count, nodes, np.broadcast_to(solved[:, None], weights.shape))
+        change *= pbd_row_scale(count[nodes], dtype)
         multiplier[active] += change
         impulse = change[:, None, None] * gradient
         total = np.zeros_like(points)
         np.add.at(total, nodes, impulse)
-        count = np.zeros(points.shape[:-1], dtype)
-        np.add.at(count, nodes, np.broadcast_to(solved[:, None], impulse.shape[:-1]))
-        correction = inv_mass[dynamic, None] * total[dynamic] * np.reciprocal(np.maximum(count[dynamic], 1))[:, None]
+        correction = inv_mass[dynamic, None] * total[dynamic]
         points[dynamic] = np.where(correction != 0, points[dynamic] + correction, points[dynamic])
         reaction[fixed] -= total[fixed] / dt_squared
     velocity = pbd_velocity_recovery(dt, position, points, inv_mass, valid)

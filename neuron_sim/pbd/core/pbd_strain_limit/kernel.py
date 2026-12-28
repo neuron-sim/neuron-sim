@@ -1,4 +1,5 @@
-"""Fused PBD prediction, Jacobi interval projections averaged per particle and velocity recovery."""
+"""Fused PBD prediction, Jacobi interval projections (each edge scaled by its particles' edge count) and velocity
+recovery."""
 
 import nki
 import nki.isa as nisa
@@ -6,7 +7,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
-from neuron_sim.pbd.core.pbd_correction_gather import emit_average, emit_count
+from neuron_sim.pbd.core.pbd_correction_gather import emit_count, emit_row_scale
 from neuron_sim.pbd.core.pbd_velocity_recovery import kernel as pbd_velocity_recovery
 from neuron_sim.pbd.core.pbd_distance.kernel import _normalize
 from neuron_sim.primitives.prim_recip import emit_div
@@ -98,6 +99,17 @@ def _project(cx, pairs, enabled, shares, bounds, active, correction):
             cx.issue('mul', move.cols(axis), column, share)
     cx.release(error)
     cx.release(delta)
+    # Each edge's correction is scaled by the reciprocal of the largest count of enabled edges with a response,
+    # binding or not, at either particle: a plain sum over-shoots by up to a particle's edge count.
+    count = cx.binary('fill', cx.fields['inv_mass'], 0.)
+    emit_count(cx, count, separated, pairs)
+    cx.release(separated)
+    scale = emit_row_scale(cx, count, pairs)
+    cx.release(count)
+    for move in moves:
+        for axis in range(3):
+            cx.issue('mul', move.cols(axis), move.cols(axis), scale)
+    cx.release(scale)
     cx.issue('fill', correction, correction, 0.)
     for edge, pair in enumerate(pairs):
         for particle, move in zip(pair, moves, strict=True):
@@ -105,11 +117,6 @@ def _project(cx, pairs, enabled, shares, bounds, active, correction):
             cx.issue('add', dest, dest, move.rows(edge, 1))
     for move in moves:
         cx.release(move)
-    count = cx.binary('fill', cx.fields['inv_mass'], 0.)
-    emit_count(cx, count, separated, pairs)
-    cx.release(separated)
-    emit_average(cx, correction, count)
-    cx.release(count)
     updated = cx.binary('add', position, correction)
     changed = cx.binary('mask_bits', correction, 0x7fffffff)
     cx.issue('copy_if', position, updated, changed)

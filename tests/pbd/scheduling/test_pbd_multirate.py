@@ -71,22 +71,27 @@ def _reference(data, position, velocity, multipliers, events):
             values *= (interval / prior)**2
         for env in range(len(position)):
             for _ in range(data['iterations']):
-                # Each node moves by the mean of its solved rows' corrections: the plain sum over-shoots a node
-                # with several rows, which diverges on a mesh. Multipliers stay unaveraged.
+                # Each row's change is scaled by the reciprocal of the largest solved-row count among its nodes, for
+                # the multiplier and the motion alike: the plain sum over-shoots a node with several rows, which
+                # diverges on a mesh.
                 update = np.zeros_like(position[env])
                 counts = np.zeros(len(position[env]))
+                rows = []
                 for slot, nodes in enumerate(group.endpoints):
                     if not group.valid[env, slot] or not valid[env, nodes].all():
                         continue
                     measure, gradient = _measure(projected[env, nodes])
                     weight = mass[env, nodes].astype(float)
-                    alpha = float(group.compliance[env, slot]) / interval**2
                     response = weight @ (gradient**2).sum(axis=1)
+                    counts[nodes] += response > 0
+                    rows.append((slot, nodes, measure, gradient, weight, response))
+                for slot, nodes, measure, gradient, weight, response in rows:
+                    alpha = float(group.compliance[env, slot]) / interval**2
                     change = (group.rest[env, slot] - measure - alpha * values[env, slot]) / (response + alpha)
+                    change /= max(counts[nodes].max(), 1)
                     values[env, slot] += change
                     update[nodes] += change * weight[:, None] * gradient
-                    counts[nodes] += response > 0
-                projected[env] += update / np.maximum(counts, 1)[:, None]
+                projected[env] += update
     recovered = np.zeros_like(position)
     recovered[moving] = (projected[moving] - position[moving]) / step
     return predicted, projected, recovered

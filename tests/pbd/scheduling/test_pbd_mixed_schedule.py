@@ -96,7 +96,7 @@ def _reference(data, schedule):
         for sweep, groups in enumerate(schedule):
             for group in groups:
                 snapshot = nodes.copy()
-                moved, hits = np.zeros_like(nodes), np.zeros(len(nodes))
+                moved, hits, solved = np.zeros_like(nodes), np.zeros(len(nodes)), []
                 for name, row, ids in active:
                     if name not in group:
                         continue
@@ -104,16 +104,20 @@ def _reference(data, schedule):
                     response = sum(weights[node] * (grad @ grad) for node, grad in zip(ids, gradients, strict=True))
                     if not response:
                         continue
+                    hits[ids] += weights[ids] > 0
+                    solved.append((name, row, ids, gap, gradients, response))
+                # Each row's change is scaled by the reciprocal of the largest solved-row count of the group among
+                # its movable nodes, for the multiplier and the motion alike: the plain sum over-shoots, and scaling
+                # each node's sum instead would soften a compliant row.
+                for name, row, ids, gap, gradients, response in solved:
                     softness = float(data[name].compliance[env, row])
                     old = multiplier[name][env, row]
-                    updated = (response * old - gap) / (response + softness / dt**2)
-                    multiplier[name][env, row] = updated
-                    increments[name][env, row] += abs(updated - old)
+                    change = -(gap + softness / dt**2 * old) / (response + softness / dt**2) / hits[ids].max()
+                    multiplier[name][env, row] = old + change
+                    increments[name][env, row] += abs(change)
                     for node, grad in zip(ids, gradients, strict=True):
-                        moved[node] += weights[node] * grad * (updated - old)
-                        hits[node] += weights[node] > 0
-                # each node moves by the mean of its solved rows' corrections, not their sum
-                nodes += moved / np.maximum(hits, 1)[:, None]
+                        moved[node] += weights[node] * grad * change
+                nodes += moved
             for name, row, ids in active:
                 residual[name][env, sweep, row] = _measure(name, nodes[ids], float(data[name].rest[env, row]))[0]
         for node in np.flatnonzero(valid & (weights > 0)):
@@ -184,8 +188,9 @@ def test_group_order(dtype):
 def test_exact_shared_average(dtype):
     """Node 1 is the only mobile node of a distance row and an area row that each want it at x = 1.
 
-    One synchronous group averages their two corrections: the node lands at x = 1 and both rows hold. A plain
-    sum would move it by both, to x = 0, overshooting each row by its whole correction.
+    One synchronous group halves each row's change (node 1 carries two rows): the node lands at x = 1, both rows
+    hold, and each row's multiplier holds half the impulse (-1 / 2). A plain sum would move it by both, to x = 0,
+    overshooting each row by its whole correction.
     """
     data = _scene(dtype)
     data['position'][0, :3] = [[0, 0, 0], [2, 0, 0], [0, 2, 0]]
@@ -200,7 +205,8 @@ def test_exact_shared_average(dtype):
     serial = _compare(data, ((('distance',), ('area',)),))
     np.testing.assert_array_equal(sync.position[0, 1], [1, 0, 0])
     np.testing.assert_array_equal(serial.position[0, 1], [1, 0, 0])
-    assert sync.multiplier['area'][0, 0] == -1 and serial.multiplier['area'][0, 0] == 0
+    assert sync.multiplier['area'][0, 0] == -0.5 and serial.multiplier['area'][0, 0] == 0
+    assert sync.multiplier['distance'][0, 0] == -0.5
     np.testing.assert_array_equal(sync.residual['area'][0, :, 0], [0, 0])
     np.testing.assert_array_equal(sync.residual['distance'][0, :, 0], [0, 0])
 
@@ -441,9 +447,11 @@ def test_shared_commit(launch):
     sync = (('distance', 'area'),)
     serial = (('distance',), ('area',))
     actual = _run(launch, _build(data, 2, 2), data, [(sync, sync), (serial, serial)], 2)
-    # the synchronous group averages the two corrections of node 1: both rows hold, as after the serial groups
+    # the synchronous group halves both rows' changes (node 1 carries two rows): both rows hold, as after the serial
+    # groups, and each multiplier holds half the impulse
     np.testing.assert_array_equal(actual['position'][:, 1, 0], [1, 1])
-    np.testing.assert_array_equal(actual['multiplier'][:, 4], [-1, 0])
+    np.testing.assert_array_equal(actual['multiplier'][:, 4], [-0.5, 0])
+    np.testing.assert_array_equal(actual['multiplier'][:, 0], [-0.5, -1])
     np.testing.assert_array_equal(actual['residual'][0, :, 4], [0, 0])
 
 

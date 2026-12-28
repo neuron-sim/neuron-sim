@@ -5,6 +5,7 @@ from typing import NamedTuple
 import numpy as np
 
 from neuron_sim.primitives.chol import reference as _chol
+from neuron_sim.pbd.core.pbd_gather_corrections import pbd_row_scale
 from neuron_sim.pbd.core.pbd_predict.reference import pbd_predict
 from neuron_sim.pbd.material.pbd_tet_shear.reference import _reference_inverse
 from neuron_sim.pbd.core.pbd_velocity_recovery.reference import pbd_velocity_recovery
@@ -64,13 +65,16 @@ def pbd_principal_limits(timestep, position, velocity, acceleration, inv_mass, r
 
     Optional (T,3,3) rows are orthonormal reference axes, defaulting to xyz.
     Bounds, compliance and signed multipliers (positive for lower) are (E,T,3).
-    Each Jacobi round sums the loads at a node and divides the sum by the
-    number of enabled rows with a response at the node, binding or not: a
-    tet's three coupled axes are one row, counted when any axis has a
-    positive response, solved or skipped. A plain sum over-shoots by up to
-    a node's row count, a divergent iteration on a tet mesh. Multipliers
-    and the reaction, the balancing support force on fixed nodes, take the
-    unaveraged loads. Immobile axes are excluded; singular active sets
+    Each Jacobi round scales a tet's block change (new minus old multipliers)
+    by the reciprocal of the largest number of enabled rows with a response
+    at any of its nodes, binding or not (a tet's three coupled axes are one
+    row, counted when any axis has a positive response, solved or skipped),
+    and the multipliers, the loads and the reaction, the balancing support
+    force on fixed nodes, all take the scaled change. A plain sum over-shoots
+    by up to a node's row count, a divergent iteration on a tet mesh; the one
+    scale per block keeps multipliers and motion consistent, so a compliant
+    block settles at its compliance, and the multipliers stay on their sides
+    (a scaled step from one feasible state toward another). Immobile axes are excluded; singular active sets
     may reduce to a feasible subset, otherwise the block keeps its old state.
     no_response marks enabled elements skipped in any round. Invalid numeric
     particle or enabled limit data zero the entire environment and set bad_env.
@@ -129,16 +133,16 @@ def pbd_principal_limits(timestep, position, velocity, acceleration, inv_mass, r
         response = weighted.reshape(*shape, 3, 12) @ gradients.reshape(*shape, 3, 12).swapaxes(-1, -2)
         updated, skipped = _project(response, strain, lower, upper, alpha, multiplier)
         no_response |= enabled & skipped
-        load = np.zeros_like(projected)
-        delta = updated - multiplier
-        np.add.at(load, (slice(None), tets), (delta[..., None, None] * gradients).sum(axis=2))
         solved = enabled & (response.diagonal(axis1=-2, axis2=-1) > 0).any(axis=-1)
         count = np.zeros(projected.shape[:-1], dtype)
         np.add.at(count, (slice(None), tets), np.broadcast_to(solved[..., None], solved.shape + (4,)))
-        change = weights[..., None] * (load * np.reciprocal(np.maximum(count, 1))[..., None])
+        delta = (updated - multiplier) * pbd_row_scale(count[:, tets], dtype)[..., None]
+        load = np.zeros_like(projected)
+        np.add.at(load, (slice(None), tets), (delta[..., None, None] * gradients).sum(axis=2))
+        change = weights[..., None] * load
         np.add(projected, change, out=projected, where=change != 0)
         reaction[prediction.fixed] -= load[prediction.fixed]
-        multiplier = updated
+        multiplier = multiplier + delta
     recovered = pbd_velocity_recovery(dt, position, projected, weights, usable)
     return PrincipalLimitsStep(prediction.predicted_position, projected, recovered, multiplier,
                                reaction / (dt * dt), no_response, bad)

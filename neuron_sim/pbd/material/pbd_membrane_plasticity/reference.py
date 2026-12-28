@@ -5,6 +5,7 @@ from typing import NamedTuple
 import numpy as np
 
 from neuron_sim.primitives.vector_math.reference import norm
+from neuron_sim.pbd.core.pbd_gather_corrections import pbd_row_scale
 from neuron_sim.pbd.core.pbd_predict.reference import pbd_predict
 from neuron_sim.pbd.core.pbd_shear.reference import _material_inverse
 from neuron_sim.pbd.core.pbd_velocity_recovery.reference import pbd_velocity_recovery
@@ -63,11 +64,14 @@ def pbd_membrane_plasticity(timestep, position, velocity, acceleration, inv_mass
     Dissipation (E,F) accumulates the elastic energy drop at fixed prediction
     with energy sum(error**2 / (2 * compliance)); compliance must be positive.
     Disabled and degenerate faces freeze history. Each XPBD round solves the
-    three modes of a face as separate scalar rows from one snapshot, sums
-    their corrections at a node and divides the sum by the number of rows
-    with a response at the node (up to three per face): a plain sum
-    over-shoots by up to a node's row count, a divergent iteration on a
-    triangle mesh. Multipliers stay unaveraged. No input is modified.
+    three modes of a face as separate scalar rows from one snapshot, scales
+    the face's multiplier changes by the reciprocal of the largest number of
+    rows with a response (up to three per face) at any of its nodes, then
+    updates the multipliers and moves the nodes by the sum of those same
+    changes: a plain sum over-shoots by up to a node's row count, a divergent
+    iteration on a triangle mesh, while the scaled change keeps multiplier and
+    motion consistent, so a compliant face settles at its compliance. No input
+    is modified.
     """
     if not isinstance(iterations, (int, np.integer)) or isinstance(iterations, bool) or iterations < 0:
         raise ValueError('expected a nonnegative integer iteration count')
@@ -128,14 +132,14 @@ def pbd_membrane_plasticity(timestep, position, velocity, acceleration, inv_mass
         delta = np.zeros_like(rest)
         solved = (active & usable)[..., None] & (response > 0)
         np.divide(updated - modes - alpha * multiplier, response + alpha, out=delta, where=solved)
+        count = np.zeros(projected.shape[:-1], projected.dtype)
+        rows = solved.sum(axis=-1, dtype=projected.dtype)
+        np.add.at(count, (slice(None), triangles), np.broadcast_to(rows[..., None], rows.shape + (3,)))
+        delta *= pbd_row_scale(count[:, triangles], delta.dtype)[..., None]
         multiplier += delta
         correction = (delta[..., None, None] * gradients).sum(axis=-3) * weights[..., None]
         total = np.zeros_like(projected)
         np.add.at(total, (slice(None), triangles), correction)
-        count = np.zeros(projected.shape[:-1], projected.dtype)
-        rows = solved.sum(axis=-1, dtype=projected.dtype)
-        np.add.at(count, (slice(None), triangles), np.broadcast_to(rows[..., None], rows.shape + (3,)))
-        total *= np.reciprocal(np.maximum(count, 1))[..., None]
         np.add(projected, total, out=projected, where=total != 0)
     recovered = pbd_velocity_recovery(dt, position, projected, inv_mass, valid)
     return MembraneStep(prediction.predicted_position, projected, recovered, multiplier, updated,

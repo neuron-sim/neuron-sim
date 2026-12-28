@@ -1,4 +1,4 @@
-"""Standalone XPBD normal-strain blocks, with the 27 KKT states in parallel, averaged per node."""
+"""Standalone XPBD normal-strain blocks, with the 27 KKT states in parallel, each block scaled by its nodes' count."""
 
 from types import SimpleNamespace
 from typing import NamedTuple
@@ -9,7 +9,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
-from neuron_sim.pbd.core.pbd_correction_gather import emit_average, emit_count
+from neuron_sim.pbd.core.pbd_correction_gather import emit_count, emit_row_scale
 from neuron_sim.primitives.vector_math.kernel import emit_cross, emit_dot3
 from neuron_sim.primitives.prim_recip import emit_recip
 from neuron_sim.primitives.prim_rsqrt import emit_rsqrt
@@ -164,7 +164,8 @@ def _inverse(cx, value):
     return emit_recip(cx, value, seed=lambda context, tile: context.binary('recip_exact', tile), steps=0)
 
 
-def _coefficients(cx, nodes):
+def _coefficients(cx, nodes, start=0):
+    """Material slopes of the tets ``nodes``, which are rows ``start`` on of the element fields."""
     points = [conv.gather_static(cx, cx.fields['reference'], vertex) for vertex in nodes.T]
     edges = [cx.binary('sub', point, points[0]) for point in points[1:]]
     normals = [emit_cross(cx, edges[(col + 1) % 3], edges[(col + 2) % 3]) for col in AXES]
@@ -175,7 +176,7 @@ def _coefficients(cx, nodes):
     basis = [cx.product(normal, scale) for normal in normals]
     weights = []
     for axis in AXES:
-        direction = cx.fields['material_axes'].cols(3 * axis, 3)
+        direction = cx.fields['material_axes'].rows(start, len(nodes)).cols(3 * axis, 3)
         slopes = [emit_dot3(cx, direction, vector) for vector in basis]
         weights.append([cx.spread(value, 3) for value in (cx.binary('neg', cx.total(slopes)), *slopes)])
     return weights
@@ -228,8 +229,37 @@ def _masks(cx, nodes):
     return valid, enabled, cx.binary('ge', bad, 0.5)
 
 
-def emit(cx, nodes, iterations):
+def _chunk(cx, nodes, start, enabled, mass, inv_dt2):
+    """Limits, node masses and slopes of the tets ``nodes`` (element rows ``start`` on)."""
     fields = cx.fields
+    part = enabled.rows(start, len(nodes))
+    active = cx.spread(part, 3)
+    bounds = [cx.select(active, fields[name].rows(start, len(nodes)), 0.) for name in ('lower', 'upper', 'compliance')]
+    limits = tuple([cx.spread(bound.cols(axis)) for axis in AXES] for bound in bounds[:2])
+    limits += (cx.binary('mul_rows', bounds[2], inv_dt2),)
+    masses = [cx.spread(cx.product(part, conv.gather_static(cx, mass, vertex)), 3) for vertex in nodes.T]
+    return limits, masses, _coefficients(cx, nodes, start)
+
+
+def _mobile(cx, enabled, response):
+    """1 where an enabled block has a positive response on any axis: it counts at its nodes, binding or not."""
+    zero = cx.binary('fill', enabled, 0.)
+    mobile = cx.total(cx.binary('greater', response[axis][axis], zero) for axis in AXES)
+    return cx.product(enabled, cx.binary('ge', mobile, 0.5))
+
+
+def emit(cx, nodes, iterations, chunk=None):
+    """Emit the step; the tets are solved ``chunk`` at a time (all at once by default) within each round.
+
+    A round has two passes over the chunks from one snapshot: the first counts the solved blocks at each node,
+    the second solves the blocks and scatters their scaled loads. Only one chunk's 27-lane KKT working set is
+    live at a time, so the SBUF footprint grows with the particle and element counts but not with the chunk
+    lanes; one chunk takes a single pass.
+    """
+    fields = cx.fields
+    elements = len(nodes)
+    chunk = elements if chunk is None else min(int(chunk), elements)
+    starts = range(0, elements, chunk)
     valid, enabled, bad = _masks(cx, nodes)
     mass = cx.select(valid, fields['inv_mass'], 0.)
     dynamic = cx.binary('greater', mass, cx.binary('fill', mass, 0.))
@@ -244,36 +274,56 @@ def emit(cx, nodes, iterations):
     old = cx.binary('fill', fields['compliance'], 0.)
     skipped = cx.binary('fill', enabled, 0.)
     inv_dt2 = _inverse(cx, cx.product(dt, dt))
-    active = cx.spread(enabled, 3)
-    bounds = [cx.select(active, fields[name], 0.) for name in ('lower', 'upper', 'compliance')]
-    limits = tuple([cx.spread(bound.cols(axis)) for axis in AXES] for bound in bounds[:2])
-    limits += (cx.binary('mul_rows', bounds[2], inv_dt2),)
-    masses = [cx.spread(cx.product(enabled, conv.gather_static(cx, mass, vertex)), 3) for vertex in nodes.T]
-    patterns = _states(cx, len(nodes))
-    weights = _coefficients(cx, nodes)
+    order, states = _states(cx, chunk)
+    # One chunk: its limits, masses and slopes stay resident for every round, and one geometry serves both passes.
+    resident = _chunk(cx, nodes, 0, enabled, mass, inv_dt2) if len(starts) == 1 else None
     for _ in range(iterations):
         keep = cx.live_slots()
-        strain, gradients, response = _geometry(cx, position, nodes, weights, masses)
-        updated, failed = _project(cx, response, strain, limits, old, patterns)
-        cx.issue('copy_if', skipped, failed, cx.product(enabled, failed))
-        delta = cx.binary('sub', updated, old)
-        cx.issue('copy', old, updated)
-        load = cx.binary('fill', position, 0.)
-        scales = [cx.spread(delta.cols(axis), 3) for axis in AXES]
-        loads = [cx.total(cx.product(scales[axis], gradients[axis][vertex]) for axis in AXES) for vertex in range(4)]
-        for index, element in enumerate(nodes):
-            for vertex, node in enumerate(element):
-                target = load.rows(int(node), 1)
-                cx.issue('add', target, target, loads[vertex].rows(index, 1))
-        cx.issue('sub', reaction, reaction, cx.select(fixed, load, 0.))
-        # Every enabled block with a response on any axis counts, binding or not; a node moves by the mean load.
-        zero = cx.binary('fill', enabled, 0.)
-        mobile = cx.total(cx.binary('greater', response[axis][axis], zero) for axis in AXES)
-        solved = cx.product(enabled, cx.binary('ge', mobile, 0.5))
+        solved = cx.binary('fill', enabled, 0.)
+        held = None
+        for start in starts:
+            inner = cx.live_slots()
+            part = nodes[start:start + chunk]
+            limits, masses, weights = resident or _chunk(cx, part, start, enabled, mass, inv_dt2)
+            strain, gradients, response = _geometry(cx, position, part, weights, masses)
+            cx.issue('copy', solved.rows(start, len(part)), _mobile(cx, enabled.rows(start, len(part)), response))
+            if resident:
+                held = limits, strain, gradients, response
+            else:
+                cx.discard_except(inner)
         count = cx.binary('fill', mass, 0.)
         emit_count(cx, count, solved, nodes)
-        emit_average(cx, load, count)
-        cx.release(count)
+        load = cx.binary('fill', position, 0.)
+        for start in starts:
+            inner = cx.live_slots()
+            part = nodes[start:start + chunk]
+            size = len(part)
+            if held is None:
+                limits, masses, weights = _chunk(cx, part, start, enabled, mass, inv_dt2)
+                strain, gradients, response = _geometry(cx, position, part, weights, masses)
+            else:
+                limits, strain, gradients, response = held
+            lanes = order.rows(0, size), [(active.rows(0, size), high.rows(0, size)) for active, high in states]
+            previous = old.rows(start, size)
+            updated, failed = _project(cx, response, strain, limits, previous, lanes)
+            rows = enabled.rows(start, size)
+            cx.issue('copy_if', skipped.rows(start, size), failed, cx.product(rows, failed))
+            # Every enabled block with a response on any axis counts, binding or not; each block's change is
+            # scaled by the reciprocal of the largest count among its nodes, for the multipliers and the loads.
+            delta = cx.binary('sub', updated, previous)
+            share = emit_row_scale(cx, count, part)
+            for axis in AXES:
+                cx.issue('mul', delta.cols(axis), delta.cols(axis), share)
+            cx.issue('add', previous, previous, delta)
+            scales = [cx.spread(delta.cols(axis), 3) for axis in AXES]
+            loads = [cx.total(cx.product(scales[axis], gradients[axis][vertex]) for axis in AXES)
+                     for vertex in range(4)]
+            for index, element in enumerate(part):
+                for vertex, node in enumerate(element):
+                    target = load.rows(int(node), 1)
+                    cx.issue('add', target, target, loads[vertex].rows(index, 1))
+            cx.discard_except(inner)
+        cx.issue('sub', reaction, reaction, cx.select(fixed, load, 0.))
         change = cx.product(cx.spread(mass, 3), load)
         cx.issue('copy_if', position, cx.binary('add', position, change), cx.binary('abs', change))
         cx.discard_except(keep)
@@ -295,11 +345,11 @@ def _validate_model(tets, nparticle, iterations):
         raise ValueError('expected nonnegative integer iterations')
 
 
-def build(tets, nparticle, iterations, G=1):
-    """Specialize only the connectivity, particle count, Jacobi rounds and batch width."""
-    _validate_model(tets, nparticle, iterations)
-    if not len(tets) or not nparticle:
-        raise ValueError('physical kernel requires at least one particle and element slot')
+# Tets per chunk tried, in order, when the whole element list does not fit one partition's SBUF at once.
+_CHUNKS = (16, 8, 4, 2, 1)
+
+
+def _emit(tets, nparticle, iterations, G, chunk):
     cx = _Context(G)
     for name in BINDING.reads:
         rows = len(tets) if name in ('lower', 'upper', 'compliance', 'constraint_valid', 'material_axes') else nparticle
@@ -307,12 +357,35 @@ def build(tets, nparticle, iterations, G=1):
         width = 1 if mask or name == 'inv_mass' else (9 if name == 'material_axes' else 3)
         cx.fields[name] = cx.temp(1 if name == 'timestep' else rows, width,
                                   nl.int32 if mask else nl.float32)
-    outputs = tuple(tile.slot for tile in emit(cx, tets, iterations))
+    outputs = tuple(tile.slot for tile in emit(cx, tets, iterations, chunk))
+    return cx, outputs
+
+
+def build(tets, nparticle, iterations, G=1):
+    """Specialize only the connectivity, particle count, Jacobi rounds and batch width.
+
+    All tets are solved at once when they fit; otherwise each round solves them in chunks of the largest size in
+    ``_CHUNKS`` that fits (same results: a round's blocks all read one snapshot). Raises CapacityError when even
+    single tets do not fit (the particle and element fields alone exceed SBUF).
+    """
+    _validate_model(tets, nparticle, iterations)
+    if not len(tets) or not nparticle:
+        raise ValueError('physical kernel requires at least one particle and element slot')
+    error = None
+    for chunk in (None, *(size for size in _CHUNKS if size < len(tets))):
+        try:
+            cx, outputs = _emit(tets, nparticle, iterations, G, chunk)
+        except conv.CapacityError as failure:
+            error = failure
+            continue
+        if cx.slot_bytes <= conv.CAPACITY:
+            break
+        error = conv.CapacityError(f'{cx.slot_bytes} bytes per partition')
+    else:
+        raise error
     shapes, dtypes, ops = tuple(cx.shapes), tuple(cx.dtypes), tuple(cx.ops)
     inputs = len(BINDING.reads)
     cx.instructions['DMA'] += inputs + len(outputs)
-    if cx.slot_bytes > conv.CAPACITY:
-        raise conv.CapacityError(f'{cx.slot_bytes} bytes per partition')
 
     @nki.jit
     def principal_kernel(timestep, position, velocity, acceleration, inv_mass, lower, upper, compliance,

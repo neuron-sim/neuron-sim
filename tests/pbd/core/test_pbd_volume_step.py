@@ -42,6 +42,7 @@ def _replay(timestep, position, velocity, acceleration, inv_mass, endpoints, res
         for round_id in range(iterations + 1):
             changes = np.zeros_like(nodes)
             counts = np.zeros(len(nodes), nodes.dtype)
+            rows = []
             for cell, indices in enumerate(endpoints):
                 weights = inv_mass[env, indices]
                 volume, gradients, norm = _element(nodes[indices], weights)
@@ -51,13 +52,16 @@ def _replay(timestep, position, velocity, acceleration, inv_mass, endpoints, res
                     residual[env, cell] = error
                     solvable[env, cell] = active
                 elif active:
-                    multiplier = -error * strength[env, cell] / norm
-                    for corner, node in enumerate(indices):
-                        changes[node] += weights[corner] * multiplier * gradients[corner]
-                        counts[node] += 1
-            # Each node moves by the mean of its solved rows' corrections; the plain sum over-shoots a node with
-            # several rows, which diverges on a mesh.
-            nodes += changes * (1 / np.maximum(counts, 1))[:, None]
+                    counts[indices] += 1
+                    rows.append((cell, indices, weights, error, gradients, norm))
+            # Each element's strength is scaled by the reciprocal of the largest solved-row count among its nodes;
+            # the plain sum over-shoots a node with several rows, which diverges on a mesh.
+            for cell, indices, weights, error, gradients, norm in rows:
+                scale = nodes.dtype.type(1) / counts[indices].max()
+                multiplier = -error * (strength[env, cell] * scale) / norm
+                for corner, node in enumerate(indices):
+                    changes[node] += weights[corner] * multiplier * gradients[corner]
+            nodes += changes
         speed[env, free] = (nodes[free] - position[env, free]) / timestep
     return final, speed, residual, solvable
 
@@ -114,9 +118,10 @@ def test_final_solvability(dtype):
     weights = np.array([[0, 0, 0, 1, 1]], dtype=dtype)
     rest = np.zeros((1, 2), dtype=dtype)
     still = np.zeros_like(position)
-    # Each node moves by the mean of its solved rows' corrections; the plain sum over-shoots a node with several
-    # rows, which diverges on a mesh. Node 3 has two solved rows: the first pulls it by -2 at strength 2, the
-    # flat second by 0, so the mean -1 lands it on the origin, where the second element can no longer be solved.
+    # Each element's strength is scaled by the reciprocal of the largest solved-row count among its nodes; the
+    # plain sum over-shoots a node with several rows, which diverges on a mesh. Nodes 0, 1 and 3 have two solved
+    # rows, so both elements are scaled by 1/2: the first pulls node 3 by -2 at strength 2, scaled to -1, the flat
+    # second by 0, which lands it on the origin, where the second element can no longer be solved.
     strength = np.array([[2, 1]], dtype=dtype)
     result = pbd_volume_step(0.25, position, still, still, weights, endpoints, rest,
                              strength, np.ones_like(rest, dtype=bool), 1)
@@ -167,9 +172,9 @@ def _scene(scene, nenv):
         velocity.fill(0)
         acceleration.fill(0)
         rest.fill(0)
-        # Node 3 moves by the mean of its two solved rows (-2 at strength 2 and 0 from the flat second element):
-        # the plain sum over-shoots a node with several rows, which diverges on a mesh. The mean lands it on the
-        # origin, where the second element can no longer be solved.
+        # Both elements share nodes 0, 2 and 3 and are scaled by 1/2 (the plain sum over-shoots a node with several
+        # rows, which diverges on a mesh): node 3 moves by half of -2 at strength 2, the flat second element adds 0,
+        # which lands it on the origin, where the second element can no longer be solved.
         strength[:] = [2, 1]
     elif scene == 'empty':
         nodes, rest, strength, valid = nodes[:0], rest[:, :0], strength[:, :0], valid[:, :0]

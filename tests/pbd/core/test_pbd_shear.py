@@ -66,6 +66,7 @@ def _replay(timestep, position, velocity, acceleration, inv_mass, material, comp
             snapshot = result[env].copy()
             moves = np.zeros_like(snapshot)
             counts = np.zeros(len(snapshot))
+            rows = []
             for face, nodes in enumerate(triangles):
                 if not constraint_valid[env, face] or not valid[env, nodes].all():
                     continue
@@ -78,15 +79,18 @@ def _replay(timestep, position, velocity, acceleration, inv_mass, material, comp
                 response = sum(weight * (grad @ grad) for weight, grad in zip(masses, gradients, strict=True))
                 if not response:
                     continue
-                alpha = float(compliance[env, face]) / timestep**2
-                delta = -(cosine + alpha * multipliers[env, face]) / (response + alpha)
-                multipliers[env, face] += delta
                 counts[nodes] += 1
+                rows.append((face, nodes, cosine, gradients, masses, response))
+            # Each face's change is scaled by the reciprocal of the largest responsive-face count among its nodes,
+            # for the multiplier and the motion alike: the plain sum over-shoots a node with several faces, which
+            # diverges on a mesh, and scaling the motion alone would soften a compliant face.
+            for face, nodes, cosine, gradients, masses, response in rows:
+                alpha = float(compliance[env, face]) / timestep**2
+                delta = -(cosine + alpha * multipliers[env, face]) / (response + alpha) / counts[nodes].max()
+                multipliers[env, face] += delta
                 for node, weight, grad in zip(nodes, masses, gradients, strict=True):
                     moves[node] += weight * delta * grad
-            # Each node moves by the mean of its responsive faces' corrections; the plain sum over-shoots a node with
-            # several faces, which diverges on a mesh.
-            result[env] += moves / np.maximum(counts, 1)[:, None]
+            result[env] += moves
     recovered = np.zeros_like(original)
     recovered[dynamic] = (result[dynamic] - original[dynamic]) / timestep
     return predicted, result, recovered, multipliers

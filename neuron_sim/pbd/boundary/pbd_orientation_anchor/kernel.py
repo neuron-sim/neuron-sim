@@ -1,4 +1,4 @@
-"""Resident Jacobi XPBD projection of distributed material normals, averaged per node."""
+"""Resident Jacobi XPBD projection of distributed material normals, each group scaled by its nodes' group count."""
 
 import nki
 import nki.isa as nisa
@@ -6,7 +6,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
-from neuron_sim.pbd.core.pbd_correction_gather import emit_average, emit_count
+from neuron_sim.pbd.core.pbd_correction_gather import emit_count, emit_row_scale
 from neuron_sim.pbd.core.pbd_distance import kernel as pbd_distance
 from neuron_sim.pbd.core.pbd_velocity_recovery import kernel as pbd_velocity_recovery
 from neuron_sim.primitives.vector_math.kernel import emit_cross, emit_dot3
@@ -190,6 +190,12 @@ def _project(cx, nodes, target, coefficients, masses, alpha):
     cx.issue('neg', residual, residual)
     numerator = cx.select(active, residual, 0.)
     change = emit_div(cx, numerator, safe)
+    # A group's change is scaled by the reciprocal of the largest solved-group count among its nodes, for the
+    # multiplier, the correction, the reaction and the motion alike.
+    scale = emit_row_scale(cx, count, nodes)
+    cx.release(count)
+    cx.issue('mul', change, change, scale)
+    cx.release(scale)
     cx.issue('add', multiplier, multiplier, change)
     for tile in (zero, active, response, safe, residual, angle, numerator):
         cx.release(tile)
@@ -209,8 +215,6 @@ def _project(cx, nodes, target, coefficients, masses, alpha):
     cx.issue('sub', torque, torque, moment)
     cx.release(moment)
     cx.release(change)
-    emit_average(cx, total, count)
-    cx.release(count)
     return total
 
 

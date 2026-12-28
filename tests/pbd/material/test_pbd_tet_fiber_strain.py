@@ -94,14 +94,14 @@ def test_second_axis_halves_the_move(dtype, length, target):
     data['position'][0, 1, 0] = length
     result = run(**data)
     impulse = (target - length) / 3
-    # Each node moves by the mean of its solved rows' corrections: the plain sum over-shoots a node with several
-    # rows, which diverges on a mesh. The second (-y) direction is solved but within its limits, so every node of
-    # the tet counts two rows and takes half of the first direction's correction; the impulse stays whole.
+    # The second (-y) direction is solved but within its limits, so every node of the tet counts two rows and the
+    # first direction's change is halved, for the impulse and the move alike: the plain sum over-shoots a node with
+    # several rows, which diverges on a mesh, and halving the move alone would soften a compliant row.
     expected = data['position'].copy()
     expected[0, 0, 0] -= impulse / 2
     expected[0, 1, 0] += impulse
     multipliers = np.zeros_like(data['compliance'])
-    multipliers[0, 0, 0] = impulse
+    multipliers[0, 0, 0] = impulse / 2
     _exact(result.multiplier, multipliers)
     _exact(result.position, expected)
     assert result.stretch[0, 0, 0] == (length + impulse) + impulse / 2
@@ -139,10 +139,14 @@ def test_no_response(dtype, mode):
         assert not result.stretch[:, 0].any() and not result.gradient[:, 0].any()
 
 
-# Node 1 moves by the mean of the two solved rows' corrections (the plain sum over-shoots a node with several rows,
-# which diverges on a mesh): from 1.625 by (-0.125 - 0.5) / 2, then by (0.125 - 0.1875) / 2 when the first row
-# releases because the second row's shared correction already brought it inside its limit.
-@pytest.mark.parametrize('rounds,expected,location', [(1, [-0.125, -0.5], 1.3125), (2, [0, -0.6875], 1.28125)])
+# Both x rows of the tet are solved at every node, so each row's change is halved, for the impulse and the move alike
+# (the plain sum over-shoots a node with several rows, which diverges on a mesh). Round 1: the clamped impulses are
+# -0.125 and -0.5, halved to -0.0625 and -0.25, and node 1 moves from 1.625 by their sum to 1.3125. Round 2: the
+# first row's free stretch 1.3125 + 0.0625 is inside its limit, so its clamped impulse is 0 and it moves halfway to
+# release (-0.03125); the second row's clamped impulse is 1.125 - (1.3125 + 0.25) = -0.4375, half the change is
+# -0.09375 (-0.34375 in all); node 1 moves by 0.03125 - 0.09375 to 1.25.
+@pytest.mark.parametrize('rounds,expected,location', [(1, [-0.0625, -0.25], 1.3125),
+                                                      (2, [-0.03125, -0.34375], 1.25)])
 def test_release_after_shared_correction(rounds, expected, location):
     data = reference_case(np.float64, rounds=rounds)
     data['constraint_valid'][:, 1] = False
@@ -165,11 +169,12 @@ def test_degenerate_neighbor(dtype):
     data['tets'][1, 3] = 1
     with np.errstate(all='raise'):
         result = run(**data)
-    # Node 1 counts both solved directions of tet 0 (the degenerate tet solves nothing), so each round moves it by
-    # half the x correction (the plain sum over-shoots a node with several rows, which diverges on a mesh):
-    # 1.625 - 0.5 / 2 = 1.375, then the impulse grows to -0.75 and 1.375 - 0.25 / 2 = 1.25.
+    # Node 1 counts both solved directions of tet 0 (the degenerate tet solves nothing), so each round halves the x
+    # row's change, for the impulse and the move alike (the plain sum over-shoots a node with several rows, which
+    # diverges on a mesh): the impulse -0.5 / 2 moves node 1 to 1.375, then the clamped impulse -0.5 again adds
+    # (-0.5 + 0.25) / 2, -0.375 in all, and node 1 reaches 1.25.
     assert result.position[0, 1, 0] == 1.25
-    assert result.multiplier[0, 0, 0] == -0.75
+    assert result.multiplier[0, 0, 0] == -0.375
     for field in result[3:]:
         assert not field[:, 1].any()
 
@@ -233,10 +238,13 @@ def _replay(data):
     near = np.zeros_like(impulse, bool)
     for env in range(len(current)):
         for iteration in range(args['iterations'] + 1):
-            # Each node moves by the mean of its solved rows' corrections: the plain sum over-shoots a node with
-            # several rows, which diverges on a mesh. Every direction is its own row and counts at all four nodes.
+            # Every direction is its own row and counts at all four nodes. A row's change is scaled by the
+            # reciprocal of the largest row count among its nodes, for the impulse and the move alike: the plain sum
+            # over-shoots a node with several rows, which diverges on a mesh, and scaling the move alone would
+            # soften a compliant row.
             total = np.zeros_like(current[env])
             counts = np.zeros(len(total))
+            rows = []
             for element, nodes in enumerate(args['tets']):
                 design = np.column_stack((args['reference'][nodes], np.ones(4)))
                 for slot, axis in enumerate(args['directions'][element]):
@@ -251,20 +259,23 @@ def _replay(data):
                             or not args['valid'][env, nodes].all()):
                         continue
                     weight = sum(mass[env, node] * row.dot(row) for node, row in zip(nodes, grad, strict=True))
-                    alpha = args['compliance'][index] / step**2
-                    old = impulse[index]
-                    lower = 1 - args['compression'][index]
-                    upper = 1 + args['extension'][index]
-                    compression = old - (length - lower + alpha * old) / (weight + alpha)
-                    tension = old - (length - upper + alpha * old) / (weight + alpha)
-                    impulse[index] = max(0, compression) + min(0, tension)
-                    for bound in (lower, upper):
-                        near[index] |= abs(length - weight * old - bound) < 16 * np.finfo(np.float32).eps * (bound + 1)
-                    for node, row in zip(nodes, grad, strict=True):
-                        total[node] += mass[env, node] * (impulse[index] - old) * row
                     if weight > 0:
                         counts[nodes] += 1
-            current[env] += total / np.maximum(counts, 1)[:, None]
+                    rows.append((index, nodes, grad, weight, length))
+            for index, nodes, grad, weight, length in rows:
+                alpha = args['compliance'][index] / step**2
+                old = impulse[index]
+                lower = 1 - args['compression'][index]
+                upper = 1 + args['extension'][index]
+                compression = old - (length - lower + alpha * old) / (weight + alpha)
+                tension = old - (length - upper + alpha * old) / (weight + alpha)
+                change = (max(0, compression) + min(0, tension) - old) / max(counts[nodes].max(), 1)
+                impulse[index] = old + change
+                for bound in (lower, upper):
+                    near[index] |= abs(length - weight * old - bound) < 16 * np.finfo(np.float32).eps * (bound + 1)
+                for node, row in zip(nodes, grad, strict=True):
+                    total[node] += mass[env, node] * change * row
+            current[env] += total
     velocity = np.zeros_like(current)
     velocity[mobile] = (current[mobile] - args['position'][mobile]) / step
     return (predicted, current, velocity, stretch, gradient, impulse, impulse != 0), near
@@ -360,7 +371,8 @@ def kernel_case(case, nenv):
         enabled[:, 1] = False
         mass[:, 0] = 0
         mass[:, 1] = 1
-        # From 1.625 the averaged moves release the first row in round two (see the reference release test).
+        # From 1.625 the first row's clamped impulse is zero in round two, the release branch: its scaled change halves
+        # its impulse (see the reference release test).
         position[:, 1, 0] = 1.625
         axes[0, 1] = [-1, 0, 0]
         compression.fill(1)
@@ -440,7 +452,7 @@ def test_step(level, case, nenv, iterations, tmp_path, monkeypatch):
     if case == 'mixed':
         assert np.all(expected.multiplier[:, 0, 0] < 0) and np.all(expected.multiplier[:, 0, 1] > 0)
     if case == 'release':
-        np.testing.assert_array_equal(expected.active[0, 0], [False, True])
+        np.testing.assert_array_equal(expected.multiplier[0, 0], [-0.03125, -0.34375])
 
 
 @pytest.mark.parametrize('level', [pytest.param('nki', marks=pytest.mark.simulator),

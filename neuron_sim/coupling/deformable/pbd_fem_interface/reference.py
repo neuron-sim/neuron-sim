@@ -5,6 +5,7 @@ from typing import NamedTuple
 import numpy as np
 
 from neuron_sim.coupling.deformable.pbd_fem_interface.static import BINDING as BINDING
+from neuron_sim.pbd.core.pbd_gather_corrections import pbd_row_scale
 from neuron_sim.pbd.core.pbd_velocity_recovery.reference import pbd_velocity_recovery
 
 
@@ -32,21 +33,21 @@ class _Side(NamedTuple):
     weight: np.ndarray
     response: np.ndarray
     mass: np.ndarray
-    share: np.ndarray | None = None
+    count: np.ndarray | None = None
 
     def sample_points(self):
         return (self.weight[..., None] * self.position[self.vertices]).sum(axis=1)
 
     def solving(self, solved):
-        """Attach each node's reciprocal count of the solved rows (R,) incident to it, one where there are none."""
+        """Attach each node's count of the solved rows (R,) incident to it."""
         count = np.zeros(self.position.shape[:-1], self.position.dtype)
         np.add.at(count, self.vertices, np.broadcast_to(solved[:, None], self.weight.shape).astype(count.dtype))
-        return self._replace(share=np.reciprocal(np.maximum(count, 1))[..., None])
+        return self._replace(count=count)
 
     def apply(self, change):
+        """Add the corrections of the (R,3) changes."""
         correction = np.zeros_like(self.position)
         np.add.at(correction, self.vertices, self.response[..., None] * change[:, None, :])
-        correction *= self.share
         np.add(self.position, correction, out=self.position, where=correction != 0)
 
 
@@ -100,13 +101,17 @@ def pbd_fem_interface(
     original positions. Active ties with zero response retain their gap only.
 
     Pass the last multiplier (E,C,3), history_valid and step for warm starts;
-    callers clear validity on slot, material or identity changes. Apply the
-    dt²-rescaled seed once before snapshot zero. Each Jacobi round (and the
-    seed) sums corrections in ascending slot then local index order and
-    divides each node's sum by the number of responsive ties at the node,
-    whatever their gap (times the reciprocal of the count): a plain sum
-    over-shoots by up to a node's tie count, a divergent iteration on a mesh.
-    Multipliers keep the full corrections.
+    callers clear validity on slot, material or identity changes. The seed,
+    half the dt²-rescaled last multiplier (a full one diverges on stiff
+    meshes, see pbd_frame_history) times the tie's round fraction (it moves
+    all ties at once), is applied once before snapshot zero. Each
+    Jacobi round scales a tie's multiplier change by the reciprocal of the
+    largest number of responsive ties, whatever their gap, at any of its nodes
+    on either side, then updates the multiplier and sums the corrections of
+    that same change in ascending slot then local index order: a plain sum
+    over-shoots by up to a node's tie count, a divergent iteration on a mesh,
+    while one scale per tie keeps multiplier and motion consistent, so
+    compliance keeps its meaning.
     Anchors, PBD minus FEM gap and lambda are (E,R+1,C,3) committed snapshots;
     delta[:,r] takes snapshot r to r+1. Zero rounds discard all history.
     """
@@ -136,6 +141,9 @@ def pbd_fem_interface(
     mass = pbd.mass + fem.mass
     responsive = mass > 0
     pbd, fem = (side.solving(responsive[active]) for side in (pbd, fem))
+    row_scale = np.ones_like(mass)
+    row_scale[active] = pbd_row_scale(np.concatenate((pbd.count[pbd.vertices], fem.count[fem.vertices]), axis=1),
+                                      dtype)
     material = np.broadcast_to(np.asarray(compliance, dtype=dtype), shape)
     if not np.all(np.isfinite(material[active]) & (material[active] >= 0)):
         raise ValueError('expected finite nonnegative compliance')
@@ -155,7 +163,7 @@ def pbd_fem_interface(
             old_step = np.asarray(previous_timestep, dtype=dtype)
             if old_step.ndim or not np.isfinite(old_step) or old_step <= 0:
                 raise ValueError('expected finite positive previous timestep')
-            history[:, 0][reuse] = previous[reuse] * (step / old_step) ** 2
+            history[:, 0][reuse] = previous[reuse] * ((step / old_step) ** 2 * 0.5) * row_scale[reuse, None]
             pbd.apply(history[:, 0][active])
             fem.apply(-history[:, 0][active])
 
@@ -169,7 +177,7 @@ def pbd_fem_interface(
         if index == rounds:
             break
         rhs = residual[:, index][responsive] + alpha[responsive, None] * history[:, index][responsive]
-        delta[:, index][responsive] = -rhs / denominator
+        delta[:, index][responsive] = -rhs / denominator * row_scale[responsive, None]
         history[:, index + 1] = history[:, index] + delta[:, index]
         pbd.apply(delta[:, index][active])
         fem.apply(-delta[:, index][active])

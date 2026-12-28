@@ -110,21 +110,22 @@ def test_shared_dense_system(dtype, count):
         check(result.fem_inv_effective_mass[env], np.diag(jacobian[:, 2:] @ response[2:]))
         alpha = 4 * data['compliance'][env, :, None].astype(float)
         diagonal = np.diag(jacobian @ response)[:, None] + alpha
-        # Each node moves by the mean of its responsive ties' corrections (both ties touch all five nodes): the
-        # plain sum over-shoots a node with several ties, which diverges on a mesh.
-        share = 1 / (jacobian != 0).sum(axis=0)[:, None]
-        multiplier = data['previous_multiplier'][env].astype(float) / 4
-        position = joined('predicted') + share * (response @ multiplier)
+        # Both ties touch all five nodes, so every node has two responsive ties: each round scales each tie's
+        # change by 1/2, for the multiplier and the motion alike (the plain sum over-shoots a node with several
+        # ties, which diverges on a mesh). The seed moves both ties at once and takes the same 1/2 of half the
+        # dt²-rescaled multiplier (dt 1/2 after 1).
+        multiplier = data['previous_multiplier'][env].astype(float) / 16
+        position = joined('predicted') + response @ multiplier
         for index in range(4):
             check(result.pbd_anchor[env, index], jacobian[:, :2] @ position[:2])
             check(result.fem_anchor[env, index], -jacobian[:, 2:] @ position[2:])
             check(result.residual[env, index], jacobian @ position)
             check(result.multiplier_history[env, index], multiplier)
             if index < 3:
-                change = -(jacobian @ position + alpha * multiplier) / diagonal
+                change = -(jacobian @ position + alpha * multiplier) / diagonal / 2
                 check(result.delta_multiplier[env, index], change)
                 multiplier += change
-                position += share * (response @ change)
+                position += response @ change
         check(result.multiplier[env], multiplier)
         check(np.concatenate([result.pbd_position[env], result.fem_position[env]]), position)
         check(np.concatenate([result.pbd_velocity[env], result.fem_velocity[env]]), 2 * (position - joined('original')))
@@ -182,7 +183,7 @@ def test_history_lifecycle(compliance):
     equal(result.active[:, 0], [True, False, False, True, True, True, True])
     equal(result.responsive[:, 0], [True, False, False, False, True, True, True])
     equal(result.history_valid, result.responsive)
-    equal(result.multiplier_history[0, 0], 4)
+    equal(result.multiplier_history[0, 0], 2)          # half of 1 * (0.5 / 0.25)²
     equal(result.multiplier_history[1:, 0], 0)
     equal(result.multiplier_history[1:4], 0)
     equal(result.residual[1:3], 0)
@@ -197,7 +198,7 @@ def test_history_lifecycle(compliance):
     restored.update(previous_multiplier=result.multiplier, previous_valid=result.history_valid,
                     previous_timestep=0.5, warm_start=True)
     following = pbd_fem_interface(**restored)
-    equal(following.multiplier_history[:, 0], result.multiplier)
+    equal(following.multiplier_history[:, 0], result.multiplier / 2)
     equal(following.multiplier_history[1:4, 0], 0)
 
 
@@ -211,8 +212,10 @@ def test_shared_slot_order(dtype):
     data['fem_inv_mass'][:] = 0
     data['fem_original'][0] = [[large, large, 0], [-large, 1, 0], [1, -large, 0]]
     result = pbd_fem_interface(**data)
-    # The three ties move the PBD node by their mean: the slot-order sum [1, 0, 0] times 1/3.
-    equal(result.pbd_position[0, 0], [np.reciprocal(dtype(3)), 0, 0])
+    # The three ties share the PBD node and every FEM node, so each tie's change (the FEM node it is tied to, over
+    # the PBD inverse mass 2) is scaled by 1/3 and the PBD node moves by their sum in slot order.
+    terms = data['fem_original'][0] * np.reciprocal(dtype(3))
+    equal(result.pbd_position[0, 0], (terms[0] + terms[1]) + terms[2])
     equal(result.fem_velocity, 0)
 
 
@@ -420,8 +423,10 @@ def test_projection(level, case, count, rounds, tmp_path, monkeypatch):
     actual = kernel.simulate(device.pack(**data))
     _check(actual, expected, data)
     if case == 'order':
-        # The three ties at PBD node 0 move it by their mean: the slot-order sum [1, 0, 0] times 1/3.
-        np.testing.assert_array_equal(actual.pbd_position[0, 0], [np.reciprocal(np.float32(3)), 0, 0])
+        # The three ties share PBD node 0 and every FEM node, so each tie's change (the FEM node it is tied to) is
+        # scaled by 1/3 and PBD node 0 moves by their sum in slot order.
+        terms = data['fem_original'][0, :3] * np.reciprocal(np.float32(3))
+        np.testing.assert_array_equal(actual.pbd_position[0, 0], (terms[0] + terms[1]) + terms[2])
     if case == 'closed':
         np.testing.assert_array_equal(actual.multiplier[0, 0], [-1, 2, -.5])
         np.testing.assert_array_equal(actual.pbd_position[0, 0], [2, -4, 1])

@@ -1,4 +1,5 @@
-"""Resident bilayer targets and simultaneous compliant dihedral projection, averaged per node."""
+"""Resident bilayer targets and simultaneous compliant dihedral projection, each hinge scaled by its nodes' hinge
+count."""
 
 from types import SimpleNamespace
 from typing import NamedTuple
@@ -9,7 +10,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
-from neuron_sim.pbd.core.pbd_correction_gather import emit_average, emit_count
+from neuron_sim.pbd.core.pbd_correction_gather import emit_count, emit_row_scale
 from neuron_sim.primitives.vector_math.kernel import _release, _scale, emit_dot3
 from neuron_sim.pbd.core.pbd_dihedral.kernel import _geometry, _recover
 from neuron_sim.primitives.prim_recip import emit_div
@@ -73,6 +74,12 @@ def _project(cx, hinges, enabled, weights, alpha, multiplier):
     _release(cx, active, positive, zero, response, residual)
     change = emit_div(cx, numerator, divisor)
     _release(cx, numerator, divisor)
+    # A hinge's change is scaled by the reciprocal of the largest solved-hinge count among its nodes, for the
+    # multiplier, the reaction and the motion alike.
+    scale = emit_row_scale(cx, count, hinges)
+    cx.release(count)
+    cx.issue('mul', change, change, scale)
+    cx.release(scale)
     cx.issue('add', multiplier, multiplier, change)
     impulses = [_scale(cx, change, gradient) for gradient in gradients]
     _release(cx, change, *gradients)
@@ -82,14 +89,12 @@ def _project(cx, hinges, enabled, weights, alpha, multiplier):
             row = total.rows(int(node), 1)
             cx.issue('add', row, row, impulse.rows(slot, 1))
     _release(cx, *impulses)
-    return total, count
+    return total
 
 
-def _commit(cx, total, count, points, mass, fixed, reaction, dt_squared):
-    """Move each dynamic node by its mean correction; the support reaction keeps the full summed impulse."""
+def _commit(cx, total, points, mass, fixed, reaction, dt_squared):
+    """Move each dynamic node by its summed (row-scaled) correction; the support reaction takes the same impulse."""
     correction = _scale(cx, mass, total)
-    emit_average(cx, correction, count)
-    cx.release(count)
     updated = cx.binary('add', points, correction)
     magnitude = cx.binary('abs', correction)
     zero = cx.binary('fill', points, 0.)
@@ -139,8 +144,8 @@ def emit(cx, model, constants=()):
         cx.issue('mul_rows', dt_squared, dt_squared, square)
         _release(cx, step, square, compliance)
         for _ in range(iterations):
-            total, count = _project(cx, hinges, enabled, weights, alpha, multiplier)
-            _commit(cx, total, count, points, mass, fixed, reaction, dt_squared)
+            total = _project(cx, hinges, enabled, weights, alpha, multiplier)
+            _commit(cx, total, points, mass, fixed, reaction, dt_squared)
         _release(cx, alpha, dt_squared, *weights, *scratch.values())
     _release(cx, mass, enabled, fixed)
     _recover(cx, dynamic)

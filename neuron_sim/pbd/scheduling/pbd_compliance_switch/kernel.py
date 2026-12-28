@@ -9,6 +9,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
+from neuron_sim.pbd.core.pbd_correction_gather import emit_count, emit_row_scale
 from neuron_sim.pbd.core.pbd_velocity_recovery import kernel as pbd_velocity_recovery
 from neuron_sim.pbd.core.pbd_distance.kernel import _normalize
 from neuron_sim.primitives.prim_recip import emit_div
@@ -104,7 +105,7 @@ def _claim(cx, model, edge, usable, scale):
     return initial
 
 
-def _project(cx, model, edge, moving, active, alpha, scale):
+def _project(cx, model, edge, moving, active, alpha, scale, mode=None):
     fields = cx.fields
     left, right = model.pairs[edge]
     points = fields['projected_position']
@@ -120,8 +121,16 @@ def _project(cx, model, edge, moving, active, alpha, scale):
     cx.release(positive)
     cx.issue('mul', usable, usable, active.rows(edge, 1))
     total = fields['multiplier'].rows(edge, 1)
-    if scale is not None:
-        change = _claim(cx, model, edge, usable, scale)
+    if mode == 'claim':
+        _claim(cx, model, edge, usable, scale)
+        for tile in (weight, length, direction, usable):
+            cx.release(tile)
+        return
+    if mode == 'seed':
+        claimed = cx.binary('ge', fields['claimed_slot'].rows(edge, 1), 0.)
+        cx.issue('mul', usable, usable, claimed)
+        cx.release(claimed)
+        change = cx.select(usable, fields['initial_multiplier'].rows(edge, 1), 0.)
         cx.issue('copy', total, change)
     else:
         cx.issue('copy', fields['solved'].rows(edge, 1), usable)
@@ -142,8 +151,7 @@ def _project(cx, model, edge, moving, active, alpha, scale):
     cx.release(length)
     for axis in range(3):
         cx.issue('mul', direction.cols(axis), direction.cols(axis), change)
-    if scale is None:
-        cx.release(change)
+    cx.release(change)
     for node, op in ((left, 'add'), (right, 'sub')):
         update = cx.binary('mul', usable, moving.rows(node, 1))
         point = points.rows(node, 1)
@@ -172,6 +180,7 @@ def emit(cx, model, constants):
         step = fields['timestep'].cols(0)
         scale = emit_div(cx, step, fields['old_step'])
         cx.issue('mul', scale, scale, scale)
+        cx.issue('scale', scale, scale, 0.5)          # half the force-preserving seed, as the reference
         steps = cx.binary('fill', active, 1.)
         cx.issue('mul_rows', steps, steps, step)
         cx.issue('mul', steps, steps, steps)
@@ -179,9 +188,24 @@ def emit(cx, model, constants):
         alpha = emit_div(cx, material, steps)
         cx.release(material)
         cx.release(steps)
+        # Claims at the prediction, then each seed times one over the largest number of claimed rows at its
+        # movable nodes (the seed moves them all at once), then the seeds row after row, as the reference.
+        for edge in range(len(model.pairs)):
+            _project(cx, model, edge, moving, active, alpha, scale, 'claim')
+        if model.pairs:
+            claimed = cx.binary('ge', fields['claimed_slot'], 0.)
+            count = cx.binary('fill', fields['inv_mass'], 0.)
+            emit_count(cx, count, claimed, model.pairs)
+            cx.release(claimed)
+            cx.issue('mul', count, count, moving)
+            share = emit_row_scale(cx, count, np.array(model.pairs))
+            cx.release(count)
+            seed = fields['initial_multiplier']
+            cx.issue('mul', seed, seed, share)
+            cx.release(share)
         for sweep in range(model.iterations + 1):
             for edge in range(len(model.pairs)):
-                _project(cx, model, edge, moving, active, alpha, scale if sweep == 0 else None)
+                _project(cx, model, edge, moving, active, alpha, None, 'seed' if sweep == 0 else None)
         cx.release(scale)
         cx.release(alpha)
         cx.release(active)

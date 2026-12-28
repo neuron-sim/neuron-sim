@@ -206,7 +206,8 @@ def test_next_substep(dtype):
     result = verify(data)
     next_step = pbd_variable_history(.125, first.position, result.velocity, *args, history=result.history)
     np.testing.assert_array_equal(next_step.claimed_slot, [[-1, 1]])
-    np.testing.assert_array_equal(next_step.initial_multiplier, [[0, first.history.multiplier[0, 1] / 4]])
+    # Half the force-preserving (1/2)² seed (see pbd_frame_history); the claimed row is alone at its nodes.
+    np.testing.assert_array_equal(next_step.initial_multiplier, [[0, first.history.multiplier[0, 1] / 8]])
     detached = pbd_variable_history(.125, first.position, result.velocity, *args[:6], result.constraint_valid,
                                     *args[7:], history=result.history)
     np.testing.assert_array_equal(detached.history.valid, [[False, True]])

@@ -54,10 +54,12 @@ def _reference(timestep, position, velocity, acceleration, inv_mass, rest_area,
     final = predicted.copy()
     for env, current in enumerate(final):
         for _ in range(iterations):
-            # Each node moves by the mean of its solved faces' corrections: the plain sum over-shoots a node with
-            # several faces, which diverges on a triangle mesh.
+            # Each face's step is scaled by the reciprocal of the largest solved-face count among its corners:
+            # the plain sum over-shoots a node with several faces, which diverges on a triangle mesh, and one scale
+            # per face keeps its correction momentum-balanced.
             moves = np.zeros_like(current)
             counts = np.zeros(len(current))
+            rows = []
             for face, nodes in enumerate(triangles):
                 if not constraint_valid[env, face] or not all(valid[env, nodes]):
                     continue
@@ -74,10 +76,13 @@ def _reference(timestep, position, velocity, acceleration, inv_mass, rest_area,
                 pairs = list(zip(nodes, gradients, strict=True))
                 response = sum(inv_mass[env, node] * (grad @ grad) for node, grad in pairs)
                 if response:
-                    for node, grad in pairs:
-                        moves[node] -= (area - rest_area[env, face]) * inv_mass[env, node] * grad / response
-                        counts[node] += 1
-            current += moves / np.maximum(counts, 1)[:, None]
+                    counts[nodes] += 1
+                    rows.append((face, nodes, pairs, area, response))
+            for face, nodes, pairs, area, response in rows:
+                step = (area - rest_area[env, face]) / response / counts[nodes].max()
+                for node, grad in pairs:
+                    moves[node] -= step * inv_mass[env, node] * grad
+            current += moves
     recovered = np.zeros_like(final)
     moving = valid & (inv_mass > 0)
     recovered[moving] = (final[moving] - original[moving]) / timestep

@@ -4,6 +4,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from neuron_sim.pbd.core.pbd_gather_corrections import pbd_row_scale
 from neuron_sim.pbd.core.pbd_predict.reference import pbd_predict
 from neuron_sim.pbd.core.pbd_velocity_recovery.reference import pbd_velocity_recovery
 
@@ -116,13 +117,14 @@ def _project(group, ids, position, inv_mass, interval, iterations, multiplier, s
         denominator = np.sum(weights * np.sum(gradients * gradients, axis=-1), axis=1)
         residual = value - group.rest[env, slot] + alpha * multiplier[env, slot]
         change = np.divide(-residual, denominator + alpha, out=np.zeros_like(value), where=denominator > 0)
+        count = np.zeros(position.shape[:-1], position.dtype)
+        np.add.at(count, (rows, nodes), np.broadcast_to((denominator > 0)[:, None], nodes.shape))
+        change *= pbd_row_scale(count[rows, nodes], change.dtype)
         multiplier[env, slot] += change
         correction = (change[:, None] * weights)[..., None] * gradients
         total = np.zeros_like(position)
         np.add.at(total, (rows, nodes), correction)
-        count = np.zeros(position.shape[:-1], position.dtype)
-        np.add.at(count, (rows, nodes), np.broadcast_to((denominator > 0)[:, None], nodes.shape))
-        position += total * np.reciprocal(np.maximum(count, 1))[..., None]
+        position += total
 
 
 def pbd_multirate(timestep, position, velocity, acceleration, inv_mass, valid, groups, iterations,
@@ -132,11 +134,13 @@ def pbd_multirate(timestep, position, velocity, acceleration, inv_mass, valid, g
     Each group has shared (C,2) or (C,4) topology and (E,C) slot fields.
     Enabled ticks start at zero. A reset or disable drops that group's clock
     and bindings. On tick % period == phase, project for all Jacobi rounds
-    before the next group reads positions. In each round a node moves by the
-    sum of its solved rows' corrections times the reciprocal of their number
-    (rows with a positive weighted gradient norm, whatever their error): a
-    plain sum over-shoots by up to a node's row count, a divergent iteration
-    on a mesh. Multipliers stay unaveraged. The first interval includes all
+    before the next group reads positions. In each round a row's multiplier
+    change is scaled by the reciprocal of the largest number of solved rows
+    (positive weighted gradient norm, whatever their error) at any of its
+    nodes, then updates the multiplier and moves the nodes by the sum: a plain
+    sum over-shoots by up to a node's row count, a divergent iteration on a
+    mesh, while one scale per row keeps multiplier and motion consistent, so
+    compliance keeps its meaning. The first interval includes all
     steps since startup; later intervals sum actual steps since the last event.
     History scale is compliance / interval², or -1 / interval² for rigid slots.
     """

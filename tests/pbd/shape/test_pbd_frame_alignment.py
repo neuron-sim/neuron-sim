@@ -105,10 +105,12 @@ def _replay(case):
     for env, current in enumerate(final):
         for _ in range(case['iterations']):
             before = current.copy()
-            # Each node moves by the mean of its solved groups' corrections: the plain sum over-shoots a node with
-            # several groups, which diverges on a mesh.
+            # A group's displacement is scaled by the reciprocal of the largest solved-group count among its nodes:
+            # the plain sum over-shoots a node with several groups, which diverges on a mesh, and one scale per group
+            # keeps its displacement a rotation step.
             moves = np.zeros_like(current)
             counts = np.zeros(len(current))
+            rows = []
             for group, indices in enumerate(case['nodes']):
                 locks = case['locked'][env, group]
                 if not case['constraint_valid'][env, group] or not locks.any():
@@ -121,11 +123,13 @@ def _replay(case):
                 jacobian = _differentiate(points, weights)[locks].reshape(len(desired), -1)
                 root = np.repeat(np.sqrt(case['inv_mass'][env, indices].astype(float)), 3)
                 step = np.linalg.lstsq(jacobian * root, desired, rcond=None)[0]
-                delta = (root * step).reshape(points.shape)
+                rows.append((group, indices, (root * step).reshape(points.shape)))
+                counts[indices] += bool(np.any(jacobian * root))
+            for group, indices, delta in rows:
+                delta = delta / max(counts[indices].max(), 1)
                 correction[env, group] += delta
                 moves[indices] += delta
-                counts[indices] += bool(np.any(jacobian * root))
-            current += moves / np.maximum(counts, 1)[:, None]
+            current += moves
     return free, final, (final - start) / dt, correction
 
 

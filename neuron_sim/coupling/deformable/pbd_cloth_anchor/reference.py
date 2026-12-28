@@ -5,6 +5,7 @@ from typing import NamedTuple
 import numpy as np
 
 from neuron_sim.coupling.deformable.pbd_cloth_anchor.static import BINDING as BINDING
+from neuron_sim.pbd.core.pbd_gather_corrections import pbd_row_scale
 from neuron_sim.pbd.core.pbd_predict.reference import pbd_predict
 from neuron_sim.pbd.core.pbd_velocity_recovery.reference import pbd_velocity_recovery
 
@@ -73,7 +74,7 @@ def _inherit(old, new, claimed, initial):
         if (before == 0) != (after == 0):
             continue
         claimed[target] = slot
-        scale = ratio * ratio
+        scale = ratio * ratio * 0.5
         if after > 0:
             scale *= before / after
         initial[target] = old.multiplier[source] * scale
@@ -97,12 +98,16 @@ def pbd_cloth_anchor(timestep, position, velocity, acceleration, inv_mass, valid
     Pass only the previous snapshot to warm start. A degenerate prediction
     disables the link for this step; once accepted the affine point remains
     defined even through collapse, but a collapsed exit cannot seed history.
-    Each round (and the warm start) sums the incident corrections of a node
-    and divides the sum by the number of solved links at the node, whatever
-    their gap (times the reciprocal of the count); a link counts once at its
-    particle and once at each face node. A plain sum over-shoots by up to a
-    node's link count, a divergent iteration on a mesh. Multipliers and
-    reactions keep the full corrections.
+    Each round scales a link's multiplier change by the reciprocal of the
+    largest number of solved links, whatever their gap, at its particle or any
+    of its face nodes (a link counts once at its particle and once at each face
+    node), then updates the multiplier and moves both sides by that same
+    change: a plain sum over-shoots by up to a node's link count, a divergent
+    iteration on a mesh, while one scale per link keeps multiplier, motion and
+    reaction consistent, so compliance keeps its meaning. The warm start seeds
+    each claimed link with half its force-preserving multiplier times the
+    link's round fraction, all links at once (a full seed diverges on stiff
+    meshes, see pbd_frame_history).
     Reaction is the support force opposing fixed-node load. response is the
     unsoftened inverse effective mass; delta_multiplier is (E,round,C,3).
     """
@@ -177,17 +182,16 @@ def pbd_cloth_anchor(timestep, position, velocity, acceleration, inv_mass, valid
         np.add.at(cloth_total, triangle, -bary[..., None] * change[:, None])
         return total, cloth_total
 
-    # Links solved this step, at their particle and at each face node: positions move by the mean correction.
+    # Links solved this step, at their particle and at each face node. A round scales each link's change by the
+    # reciprocal of the largest count among its nodes. The seed moves all links at once and takes the same fraction.
     hits = (mass > 0).astype(dtype)
     count, cloth_count = np.zeros(projected.shape[:-1], dtype), np.zeros(cloth.shape[:-1], dtype)
     np.add.at(count, point, hits)
     np.add.at(cloth_count, triangle, np.broadcast_to(hits[:, None], corners.shape))
-    share, cloth_share = (np.reciprocal(np.maximum(value, 1))[..., None] for value in (count, cloth_count))
+    row_scale = pbd_row_scale(np.concatenate((count[point][:, None], cloth_count[triangle]), axis=1), dtype)[:, None]
 
     def apply(change):
         total, cloth_total = scatter(change)
-        total *= share
-        cloth_total *= cloth_share
         projected[free.dynamic] += inv_mass[free.dynamic, None] * total[free.dynamic]
         cloth[fabric.dynamic] += cloth_inv_mass[fabric.dynamic, None] * cloth_total[fabric.dynamic]
         multiplier[env, link] += change
@@ -195,6 +199,7 @@ def pbd_cloth_anchor(timestep, position, velocity, acceleration, inv_mass, valid
     def interpolate():
         return (cloth[triangle] * bary[..., None]).sum(axis=1)
 
+    initial[env, link] *= row_scale
     if np.any(claimed >= 0):
         apply(initial[env, link])
     alpha = soft / (step * step)
@@ -202,6 +207,7 @@ def pbd_cloth_anchor(timestep, position, velocity, acceleration, inv_mass, valid
     for sweep in range(iterations):
         residual = projected[point] - interpolate() + alpha[:, None] * multiplier[env, link]
         change = np.divide(-residual, (mass + alpha)[:, None], out=np.zeros_like(residual), where=mass[:, None] > 0)
+        change *= row_scale
         increments[env, sweep, link] = change
         apply(change)
 

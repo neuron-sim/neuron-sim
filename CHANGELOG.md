@@ -96,22 +96,32 @@ release is made.
   `rigid_cloth_cable_joint` stay refused: they need the bodies at the start of the coming step, and the poses a
   trainium step leaves in the batch are one step behind. The resident cloth program is checked against the host
   step on the simulator; the chip tests have not run yet.
-- PBD modes `mixed` (`PbdCloth`) and `distance` (`PbdElastic(mode="distance")`) move each node by the mean of
-  the corrections of its rows in a synchronous group, not their sum. The sum over-shot at every node with more
+- PBD modes `mixed` (`PbdCloth`) and `distance` (`PbdElastic(mode="distance")`) scale each row of a synchronous
+  group by one over the largest number of the group's rows at any of its movable nodes, multiplier and motion
+  alike, instead of summing the corrections. The sum over-shot at every node with more
   than one row: the default `PbdCloth` sheet went NaN within ten steps and a distance-mode bar flew apart in
   one, on every device, and the simulator and chip runs parted from the reference by hundreds of float32
   bounds within a few steps. The tests ran four- and five-node scenes, too small for the over-shoot to diverge.
 - On the simulator and trainium, a model whose contact slots' constraint rows do not fit one NeuronCore
   partition, and that has no `max_contact_points` numeric, gets an automatic cap (the most slots that fit; the
   deepest contacts are kept and `CONTACT_OVERFLOW` is set past it) instead of a `CapacityError` at build.
-- The 32 PBD operators that project their rows in synchronous rounds move each node by the mean of its rows'
-  corrections, not their sum: a row counts at a node when it has a response there, binding or not; multipliers,
-  reactions and loads keep the full corrections. Area, volume, angle, dihedral, hinge, shear, strain, tet, fiber,
+- The 32 PBD operators that project their rows in synchronous rounds scale each row's change by one over the
+  largest number of rows with a response at any of its nodes (binding or not), for its multiplier, reaction, load
+  and motion alike, instead of summing the corrections; compliant rows settle at their compliance (a per-node mean
+  with full multipliers, tried first, left a compliant chain up to 1.5 times too stretched). Area, volume, angle, dihedral, hinge, shear, strain, tet, fiber,
   weave, region, frame, layer and anchor terms, `pbd_mixed_step`, `pbd_multirate`, `pbd_cloth_anchor` and
   `pbd_fem_interface`. With stiff rows on a 10 x 10 sheet or a small tet box every one but `pbd_face_orientation`
   diverged within 1 to 125 steps (most within 5); all stay finite over 200 steps now. `pbd_strain_limit`'s
-  `correction` output is the move it applied. `tests/pbd/core/test_pbd_term_trajectory.py` follows eleven of them
-  over 50 steps of a sheet or box on the simulator; its chip twin has not run on a chip yet.
+  `correction` output is the move it applied. `tests/pbd/core/test_pbd_term_trajectory.py` follows twelve of them
+  (now with `pbd_dihedral`) over 50 steps of a sheet or box on the simulator; its chip twin has not run on a chip
+  yet. A one-sided row (a fiber tension, a weave band) now releases over several rounds, halving toward zero.
+- PBD `Plan(mode="batch")`, `mode="frame"` with `warm_start=True`, `pbd_cloth_anchor` and `pbd_fem_interface` seed
+  each row with half its last multiplier times its synchronous-round fraction, not all of it: the full seed made
+  the step grow every mode the rounds left more than half unconverged, and a 10 x 10 cloth or 5 x 5 x 5 box with
+  stiff rows diverged after about 100 steps, in float64 too. They stay bounded over 300 steps now; the known
+  limit is gone.
+- `pbd_principal_limits` builds meshes of any size on the simulator and trainium: past about 26 tetrahedra a call
+  is solved in chunks of 16, 8, 4, 2 or 1 tetrahedra (a 200-tetrahedron mesh builds and matches the reference).
 - `pbd_mass_ports` as a PBD term called the NumPy reference on `"simulator"` and `"trainium"`: its host setup
   built `pbd_batch_state`'s `Binding` from the reference module. `Binding` and `BatchState` moved to the
   operator's static module (still importable from the reference), and a simulator-only test runs the term through

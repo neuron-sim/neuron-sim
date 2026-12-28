@@ -4,6 +4,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from neuron_sim.pbd.core.pbd_gather_corrections import pbd_row_scale
 from neuron_sim.pbd.core.pbd_predict.reference import pbd_predict
 from neuron_sim.pbd.core.pbd_velocity_recovery.reference import pbd_velocity_recovery
 
@@ -25,10 +26,13 @@ def pbd_region_centroid(timestep, position, velocity, acceleration, mass, member
 
     Particle vectors are (E,P,3), acceleration is mass-scaled, and mass and
     masks are (E,P). Valid fixed particles contribute to the centroid but
-    not mobility. Each Jacobi round moves a particle by the sum of its solved
-    regions' corrections times the reciprocal of their count (a plain sum
-    over-shoots by up to a particle's region count, a divergent iteration on a
-    mesh); multipliers and reactions keep each region's full change. Compliance
+    not mobility. Each Jacobi round scales a region's multiplier change by the
+    reciprocal of the largest number of solved regions at any of its mobile
+    members, then updates the multiplier, the reaction and the particles by
+    that same change: a plain sum over-shoots by up to a particle's region
+    count, a divergent iteration on a mesh, while the scaled change keeps
+    multiplier and motion consistent, so a compliant region settles at its
+    compliance. Compliance
     is (E,R,3); multipliers start at zero. Error is final centroid minus
     target, zero for empty regions. Empty and immovable regions report
     no_response (E,R). Support reaction is the (E,P,3) force exerted by
@@ -69,12 +73,12 @@ def pbd_region_centroid(timestep, position, velocity, acceleration, mass, member
     multiplier = np.zeros_like(target)
     # A solved region is one row for each of its mobile members, whatever the size of its residual.
     count = (solve & membership & prediction.dynamic[:, None, :]).sum(axis=1).astype(dtype)
-    share = np.reciprocal(np.maximum(count, 1))[..., None]
+    share = pbd_row_scale(np.where(membership, count[:, None, :], 0), dtype)[..., None]
     for _ in range(iterations):
         residual = weights @ projected - goal + alpha * multiplier
-        change = np.where(solve, -residual / denominator, 0)
+        change = np.where(solve, -residual / denominator, 0) * share
         multiplier += change
-        correction = (mobility.swapaxes(1, 2) @ change) * share
+        correction = mobility.swapaxes(1, 2) @ change
         projected[prediction.dynamic] += correction[prediction.dynamic]
 
     centroid = weights @ projected

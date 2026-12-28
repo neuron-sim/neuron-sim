@@ -104,6 +104,13 @@ def _distance_input(edges, state, old):
     if old:
         before = np.take_along_axis(old['compliance'], claimed, axis=1).astype(float)
         seed *= (float(edges['timestep']) / old['step'])**2 * before / edges['compliance']
+        # Half the force-preserving seed, over the most claimed rows at a movable node of the row (the seed moves
+        # every row at once; see pbd_frame_history).
+        count = np.zeros(edges['inv_mass'].shape)
+        for slot, pair in enumerate(edges['endpoints']):
+            count[:, pair] += (claimed[:, slot] >= 0)[:, None]
+        count *= edges['valid'] & (edges['inv_mass'] > 0)
+        seed *= .5 / np.maximum(count[:, edges['endpoints']].max(axis=-1), 1)
     return data, claimed, seed
 
 

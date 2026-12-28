@@ -64,8 +64,9 @@ def _dense(timestep, position, velocity, acceleration, mass, membership, target,
             rows.append(region)
             inactive[env, region] = not moving[env, nodes].any()
         system = jacobian @ metric @ jacobian.T
-        # Each node moves by the mean of its solved regions' corrections: the plain sum over-shoots a node with
-        # several regions, which diverges on a mesh.
+        # A region's change is scaled by the reciprocal of the largest solved-region count among its mobile members,
+        # for the multiplier, the reaction and the motion alike: the plain sum over-shoots a node with several
+        # regions, which diverges on a mesh, and scaling only the motion would soften a compliant region.
         counts = np.zeros(len(points))
         for region in np.flatnonzero(~inactive[env]):
             counts[membership[region] & moving[env]] += 1
@@ -75,8 +76,9 @@ def _dense(timestep, position, velocity, acceleration, mass, membership, target,
                 axes = slice(3 * region, 3 * region + 3)
                 softness = np.diag(compliance[env, region].astype(float)) / dt**2
                 rhs = target[env, region] - jacobian[axes] @ points.ravel() - softness @ multiplier[env, region]
-                change[region] = np.linalg.solve(system[axes, axes] + softness, rhs)
-            points += (metric @ jacobian.T @ change.ravel()).reshape(points.shape) / np.maximum(counts, 1)[:, None]
+                share = counts[membership[region] & moving[env]].max()
+                change[region] = np.linalg.solve(system[axes, axes] + softness, rhs) / share
+            points += (metric @ jacobian.T @ change.ravel()).reshape(points.shape)
             multiplier[env] += change
         center[env] = (jacobian @ points.ravel()).reshape(-1, 3)
         error[env, rows] = center[env, rows] - target[env, rows]
@@ -176,9 +178,10 @@ def test_shared_rigid_round(dtype):
     inputs['membership'][1, 1:3] = True
     inputs['target'][0, :2] = [[1, 0, 0], [-2, 0, 0]]
     result = _check(inputs)
-    # Node 1 moves by the mean of its two regions' corrections 1 and -2 (the plain sum over-shoots a node with
-    # several regions, which diverges on a mesh).
-    displacement = np.array([1, -0.5, -2, 0, 0], float)
+    # Region 0 (nodes 0, 1) alone would translate by 1, region 1 (nodes 1, 2) by -2. Node 1 carries both, so each
+    # region's change is halved, for its multiplier and its motion alike (the plain sum over-shoots a node with
+    # several regions, which diverges on a mesh): node 0 moves 0.5, node 1 0.5 - 1, node 2 -1.
+    displacement = np.array([0.5, -0.5, -1, 0, 0], float)
     _compare(result.position[0, :, 0], displacement)
     _compare(result.velocity[0, :, 0], 4 * displacement)
 
@@ -344,10 +347,12 @@ def test_region(level, group, case, tmp_path, monkeypatch):
     kernel = device.build((5, 3, inputs['iterations']), G=group)
     first = _run(kernel, inputs, level, tmp_path / 'first')
     if case == 'overlap':
-        # Node 2 moves by the mean of its two regions' corrections 1.5 and 3 (the plain sum 4.5 over-shoots a node
-        # with several regions, which diverges on a mesh); the support reaction keeps both full multipliers.
+        # Node 2 carries both regions (full changes 4.5 and 9, moves 1.5 and 3), so each region's change is halved,
+        # for the multipliers and the motion alike (the plain sum 4.5 over-shoots a node with several regions, which
+        # diverges on a mesh): node 2 moves 0.75 + 1.5, and the fixed node 1, a third of each region, carries
+        # -(2.25 + 4.5) / 3 / 0.25.
         np.testing.assert_allclose(first['position'][0, 2, 0], 2.25, rtol=16 * np.finfo(np.float32).eps)
-        np.testing.assert_allclose(first['support_reaction'][0, 1, 0], -18, rtol=16 * np.finfo(np.float32).eps)
+        np.testing.assert_allclose(first['support_reaction'][0, 1, 0], -9, rtol=16 * np.finfo(np.float32).eps)
     if case == 'switch':
         inputs['position'], inputs['velocity'] = first['position'], first['velocity']
         inputs['timestep'] = np.float32(0.3)

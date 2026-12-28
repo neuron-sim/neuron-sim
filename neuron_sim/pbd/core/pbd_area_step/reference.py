@@ -4,6 +4,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from neuron_sim.pbd.core.pbd_gather_corrections import pbd_row_scale
 from neuron_sim.pbd.core.pbd_predict.reference import pbd_predict
 from neuron_sim.pbd.core.pbd_velocity_recovery.reference import pbd_velocity_recovery
 
@@ -31,10 +32,11 @@ def pbd_area_step(timestep, position, velocity, acceleration, inv_mass, rest_are
 
     Rest areas and face enable bits are (E, F). Disabled faces, faces touching
     padding, zero-area faces and zero weighted responses contribute nothing,
-    even next to a NaN node; fixed and padding nodes never move. Each Jacobi round sums the incident corrections
-    of a node and divides the sum by the number of solved faces at the node (times the reciprocal of the count):
-    a plain sum over-shoots by up to a node's face count, a divergent iteration on a triangle mesh. With zero
-    rounds, velocity is recovered directly from the free prediction.
+    even next to a NaN node; fixed and padding nodes never move. Each Jacobi round scales a face's step by the reciprocal of the
+    largest number of solved faces at any of its corners and moves the nodes by the sum of the scaled
+    corrections: a plain sum over-shoots by up to a node's face count, a divergent iteration on a triangle mesh,
+    and one scale per face keeps the face's correction momentum-balanced. With zero rounds, velocity is recovered
+    directly from the free prediction.
     """
     if not isinstance(iterations, (int, np.integer)) or isinstance(iterations, bool) or iterations < 0:
         raise ValueError('expected a nonnegative integer iteration count')
@@ -65,14 +67,15 @@ def pbd_area_step(timestep, position, velocity, acceleration, inv_mass, rest_are
         scale = np.zeros_like(area)
         solved = active & (response > 0)
         np.divide(rest_area - area, response, out=scale, where=solved)
+        count = np.zeros(projected.shape[:-1], projected.dtype)
+        np.add.at(count, (slice(None), triangles), np.broadcast_to(solved[..., None], solved.shape + (3,)))
+        scale *= pbd_row_scale(count[:, triangles], scale.dtype)
         corrections = (scale[..., None] * weights)[..., None] * gradients
         # Unsolved faces and fixed or padding nodes add 0 * gradient: leave them out, so a NaN node
         # cannot reach them.
         corrections = np.where(solved[..., None, None] & movable, corrections, 0)
         total = np.zeros_like(projected)
         np.add.at(total, (slice(None), triangles), corrections)
-        count = np.zeros(projected.shape[:-1], projected.dtype)
-        np.add.at(count, (slice(None), triangles), np.broadcast_to(solved[..., None], corrections.shape[:-1]))
-        projected += total * np.reciprocal(np.maximum(count, 1))[..., None]
+        projected += total
     velocity = pbd_velocity_recovery(dt, prediction.original_position, projected, inv_mass, valid)
     return AreaStep(prediction.predicted_position, projected, velocity)

@@ -1,4 +1,4 @@
-"""Resident tetrahedral material history and synchronous XPBD projections, averaged per node."""
+"""Resident tetrahedral material history and synchronous XPBD projections, each cell scaled by its cell count."""
 
 import nki
 import nki.isa as nisa
@@ -6,7 +6,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
-from neuron_sim.pbd.core.pbd_correction_gather import emit_average, emit_count
+from neuron_sim.pbd.core.pbd_correction_gather import emit_count, emit_row_scale
 from neuron_sim.primitives.vector_math.kernel import emit_dot3
 from neuron_sim.pbd.core.pbd_volume.kernel import _geometry
 from neuron_sim.primitives.prim_recip import emit_div, emit_recip
@@ -157,6 +157,16 @@ def _project(cx, nodes, gradients, weights, response, alpha):
     _release(cx, penalty, residual)
     change = emit_div(cx, numerator, denominator)
     _release(cx, numerator, denominator)
+    # A cell's change is scaled by the reciprocal of the largest projected-cell count among its nodes, for the
+    # multiplier and the motion alike.
+    solved = cx.binary('copy', solvable)
+    count = cx.binary('fill', fields['inv_mass'], 0.)
+    emit_count(cx, count, solved, nodes)
+    cx.release(solved)
+    factor = emit_row_scale(cx, count, nodes)
+    cx.release(count)
+    cx.issue('mul', change, change, factor)
+    cx.release(factor)
     cx.issue('add', multiplier, multiplier, change)
     for gradient, weight in zip(gradients, weights, strict=True):
         scale = cx.binary('mul', weight, change)
@@ -170,12 +180,6 @@ def _project(cx, nodes, gradients, weights, response, alpha):
         for node, move in zip(cell, gradients, strict=True):
             target = total.rows(int(node), 1)
             cx.issue('add', target, target, move.rows(index, 1))
-    solved = cx.binary('copy', solvable)
-    count = cx.binary('fill', fields['inv_mass'], 0.)
-    emit_count(cx, count, solved, nodes)
-    cx.release(solved)
-    emit_average(cx, total, count)
-    cx.release(count)
     updated = cx.binary('add', position, total)
     cx.issue('copy_if', position, updated, total)
     _release(cx, total, updated)

@@ -4,6 +4,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from neuron_sim.pbd.core.pbd_gather_corrections import pbd_row_scale
 from neuron_sim.pbd.core.pbd_predict.reference import pbd_predict
 from neuron_sim.pbd.material.pbd_surface_fiber.reference import _fiber_coefficients, _fiber_gradients
 from neuron_sim.pbd.core.pbd_velocity_recovery.reference import pbd_velocity_recovery
@@ -49,11 +50,13 @@ def pbd_woven_response(timestep, position, velocity, acceleration, inv_mass, mat
     compression data and optional enable bits. One (E,F) cross term serves
     both off-diagonals. Branch records the last solve (+1 tension including
     equality, -1 compression, 0 unused); stretch samples the final positions.
-    The two axes of a face are one joint solve; each Jacobi round sums the
-    incident corrections of a node and divides the sum by the number of faces
-    at the node with a solved axis (times the reciprocal of the count): a plain
-    sum over-shoots by up to a node's face count, a divergent iteration on a
-    triangle mesh. Multipliers stay unaveraged.
+    The two axes of a face are one joint solve; each Jacobi round scales both
+    axes' multiplier changes by the reciprocal of the largest number of faces
+    with a solved axis at any of the face's nodes, then updates the
+    multipliers and moves the nodes by that same change: a plain sum
+    over-shoots by up to a node's face count, a divergent iteration on a
+    triangle mesh, while the scaled change keeps multipliers and motion
+    consistent, so a compliant face settles at its compliance.
     """
     if not isinstance(iterations, (int, np.integer)) or isinstance(iterations, bool) or iterations < 0:
         raise ValueError('expected nonnegative integer iterations')
@@ -111,14 +114,14 @@ def pbd_woven_response(timestep, position, velocity, acceleration, inv_mass, mat
         if iteration == iterations:
             break
         delta, branch = _woven_increment(stretch, gradients, weights, multiplier, *scaled)
+        count = np.zeros(projected.shape[:-1], projected.dtype)
+        solved = (branch != 0).any(axis=-1).astype(projected.dtype)
+        np.add.at(count, (slice(None), triangles), np.broadcast_to(solved[..., None], solved.shape + (3,)))
+        delta *= pbd_row_scale(count[:, triangles], projected.dtype)[..., None]
         multiplier += delta
         corrections = weights[..., None] * np.sum(gradients * delta[..., None, None], axis=-3)
         total = np.zeros_like(projected)
         np.add.at(total, (slice(None), triangles), corrections)
-        count = np.zeros(projected.shape[:-1], projected.dtype)
-        solved = (branch != 0).any(axis=-1).astype(projected.dtype)
-        np.add.at(count, (slice(None), triangles), np.broadcast_to(solved[..., None], solved.shape + (3,)))
-        total *= np.reciprocal(np.maximum(count, 1))[..., None]
         np.add(projected, total, out=projected, where=total != 0)
     recovered = pbd_velocity_recovery(dt, position, projected, inv_mass, valid)
     return WovenResponseStep(prediction.predicted_position, projected, recovered, multiplier, branch, stretch)

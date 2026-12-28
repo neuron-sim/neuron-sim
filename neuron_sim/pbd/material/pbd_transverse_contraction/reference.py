@@ -4,6 +4,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from neuron_sim.pbd.core.pbd_gather_corrections import pbd_row_scale
 from neuron_sim.pbd.core.pbd_predict.reference import pbd_predict
 from neuron_sim.pbd.material.pbd_tet_shear.reference import _reference_inverse
 from neuron_sim.pbd.core.pbd_velocity_recovery.reference import pbd_velocity_recovery
@@ -60,11 +61,13 @@ def pbd_transverse_contraction(timestep, position, velocity, acceleration, inv_m
     zero weighted gradient or singular joint solve. Disabled rows are unmarked.
     Reaction is the balancing fixed-node force. Bad live numeric data zero
     the environment; malformed shared inputs raise before projection. The
-    two rows of a tet are one joint solve; each Jacobi round sums the incident
-    moves of a node and divides the sum by the number of tets at the node with
-    a solved row (times the reciprocal of the count): a plain sum over-shoots
-    by up to a node's tet count, a divergent iteration on a tet mesh.
-    Multipliers and reactions stay unaveraged.
+    two rows of a tet are one joint solve; each Jacobi round scales both rows'
+    multiplier changes by the reciprocal of the largest number of tets with a
+    solved row at any node of the tet, then updates the multipliers, moves the
+    nodes and books the reaction with that same change: a plain sum
+    over-shoots by up to a node's tet count, a divergent iteration on a tet
+    mesh, while the scaled change keeps multipliers and motion consistent, so
+    a compliant row settles at its compliance.
     """
     dtype = position.dtype
     dt = np.asarray(timestep, dtype=dtype)
@@ -118,14 +121,14 @@ def pbd_transverse_contraction(timestep, position, velocity, acceleration, inv_m
         response = weighted.reshape(*shape, 2, 12) @ gradient.reshape(*shape, 2, 12).swapaxes(-1, -2)
         delta, skipped = _increment(response, residual, alpha, multiplier, defined & enabled[..., None])
         no_response |= enabled[..., None] & skipped
+        count = np.zeros(projected.shape[:-1], dtype)
+        solved = (~skipped).any(axis=-1).astype(dtype)
+        np.add.at(count, (slice(None), tets), np.broadcast_to(solved[..., None], solved.shape + (4,)))
+        delta *= pbd_row_scale(count[:, tets], dtype)[..., None]
         multiplier += delta
         load = np.zeros_like(projected)
         np.add.at(load, (slice(None), tets), (delta[..., None, None] * gradient).sum(axis=2))
         change = weights[..., None] * load
-        count = np.zeros(projected.shape[:-1], dtype)
-        solved = (~skipped).any(axis=-1).astype(dtype)
-        np.add.at(count, (slice(None), tets), np.broadcast_to(solved[..., None], solved.shape + (4,)))
-        change *= np.reciprocal(np.maximum(count, 1))[..., None]
         np.add(projected, change, out=projected, where=change != 0)
         reaction[prediction.fixed] -= load[prediction.fixed]
     recovered = pbd_velocity_recovery(dt, position, projected, weights, usable)

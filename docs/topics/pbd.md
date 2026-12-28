@@ -9,12 +9,33 @@ PBD step simulates, how to switch it on, its state, its terms, queries and tools
 - Cloth: edge, triangle-area and bending distance rows (`PbdCloth`).
 - Free particles with gravity only (`PbdParticles`).
 - Rigid or compliant rows, in several schedules (`Plan` modes `mixed`, `distance`, `compliant`, `frame`,
-  `batch`). Modes `mixed` and `distance` project a group of rows together and move each node by the mean of
-  the corrections of its rows; `compliant`, `frame` and `batch` project row after row.
+  `batch`). Modes `mixed` and `distance` project a group of rows together; `compliant`, `frame` and `batch`
+  project row after row.
 - Many more constraints as terms after the step: bending, shape matching, volumes, chambers, strain limits,
-  sliders and more. A term that projects its rows together in Jacobi rounds moves each node by the sum of its
-  rows' corrections divided by the number of its rows with a response, binding or not; multipliers and
-  reactions keep the full corrections.
+  sliders and more.
+- Rows projected together (modes `mixed` and `distance`, and every term that projects its rows in Jacobi
+  rounds) each take a fraction of their correction: one over the largest number of rows with a response at any
+  of the row's nodes (binding or not; in modes `mixed` and `distance`, at its movable nodes). The fraction
+  scales the row's multiplier change, so the multiplier, the reaction and the motion stay consistent: a row
+  keeps its momentum balance and, once the rounds converge, a compliant row settles at the stretch its
+  compliance gives. The fractions at a node add up to at most one, so a round never over-shoots (the plain sum
+  of the corrections did, by up to a node's row count, which diverges on a mesh). A fraction slows convergence:
+  with too few rounds a stiff compliant row (compliance / dt² below its rows' inverse mass) settles softer than
+  its compliance, more so than row after row (a 10-node chain at compliance 1e-6, dt 2e-3 and 10 rounds
+  stretches 2.3 times as far, and 1.1 times at 40 rounds; row after row, 1.08 and 1.00).
+- Modes `batch`, and `frame` with `warm_start=True`, seed each row with half the multiplier it ended the last
+  step with (times the squared ratio of the step lengths), times one over the largest number of seeded rows at
+  its movable nodes. The whole multiplier would hold a static load from the first round, but it makes the step
+  grow every mode the rounds leave more than half unconverged: a 10 x 10 cloth or a 5 x 5 x 5 lattice box with
+  rigid rows diverged after about 100 steps, in float64 too. Half is the largest seed for which no mode grows,
+  whatever the compliance; and the seed moves every row at once, so like a synchronous round it takes each
+  row's fraction (unscaled, half the multiplier stretched edges of that box solved in one round by up to
+  280 %, a cold start by 4 %). `pbd_cloth_anchor` and
+  `pbd_fem_interface` seed their ties the same way, with their rounds' fractions.
+- A term that holds only angles or frames (bending, hinges, frame alignment) does not hold lengths: a sheet with
+  no stretch rows falls and stretches freely under gravity, and its triangles can collapse, where an angle or a
+  direction is undefined and the projection blows up. Run such terms with stretch rows (the PBD step's own, or a
+  distance term).
 - Ties to rigid bodies through the PBD-rigid link (`attach=`).
 
 ## How to switch it on

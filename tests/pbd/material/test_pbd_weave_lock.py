@@ -102,11 +102,14 @@ def _replay(timestep, position, velocity, acceleration, inv_mass, material, dire
     angles = np.zeros(lower.shape)
     for env in range(len(position)):
         for iteration in range(iterations + 1):
-            # Each node moves by the mean of the corrections of its faces with a response (bound or not): the plain
-            # sum over-shoots a node with several faces, which diverges on a mesh.
+            # A face's net load (lower minus upper) moves toward its one-sided solve by the reciprocal of the
+            # largest count of faces with a response (bound or not) among its nodes, then splits back into its sides,
+            # and the nodes move by that same change: the plain sum over-shoots a node with several faces, which
+            # diverges on a mesh, and scaling the move alone would soften a compliant face.
             snapshot = projected[env].copy()
             total = np.zeros_like(snapshot)
             counts = np.zeros(len(snapshot))
+            rows = []
             for face, nodes in enumerate(triangles):
                 key = env, face
                 if not constraint_valid[key] or not valid[env, nodes].all():
@@ -120,16 +123,21 @@ def _replay(timestep, position, velocity, acceleration, inv_mass, material, dire
                 if not response:
                     continue
                 counts[nodes] += 1
+                rows.append((key, nodes, angle, weighted, response))
+            for key, nodes, angle, weighted, response in rows:
                 previous = loads[key][0] - loads[key][1]
-                loads[key] = 0
+                target = np.zeros(2)
                 for side, sign, limit in ((0, 1, lower[key]), (1, -1, upper[key])):
                     alpha = float(compliance[key][side]) / timestep**2
                     increment = (limit - angle - alpha * previous) / (response + alpha)
                     if sign * (previous + increment) > 0:
-                        loads[key][side] = sign * (previous + increment)
+                        target[side] = sign * (previous + increment)
                         break
-                np.add.at(total, nodes, weighted * (loads[key][0] - loads[key][1] - previous))
-            projected[env] += total / np.maximum(counts, 1)[:, None]
+                change = (target[0] - target[1] - previous) / counts[nodes].max()
+                net = previous + change
+                loads[key] = max(net, 0), max(-net, 0)
+                np.add.at(total, nodes, weighted * change)
+            projected[env] += total
     recovered = np.zeros_like(projected)
     recovered[dynamic] = (projected[dynamic] - original[dynamic]) / timestep
     return predicted, projected, recovered, loads, angles
@@ -200,8 +208,15 @@ def test_same_side_release(dtype, side, switch):
     assert (first.multiplier[0, :, side] > 0).all()
     data['iterations'] = 2
     second = _compare(data)
-    assert second.multiplier[0, 0, side] == 0
-    assert (second.multiplier[0, 0, 1 - side] > 0) == switch
+    # Both faces share node 2, so each face's change is halved. In round two face 1 has pushed the angle past face
+    # 0's lower bound: without the switch face 0's solve is zero and its load halves (exactly) toward release; with it
+    # the angle is beyond face 0's upper bound, whose solve outweighs the half-released load, so the net load changes
+    # sign and only the other side stays positive.
+    if switch:
+        assert second.multiplier[0, 0, side] == 0 and second.multiplier[0, 0, 1 - side] > 0
+    else:
+        assert second.multiplier[0, 0, side] == first.multiplier[0, 0, side] / 2
+        assert second.multiplier[0, 0, 1 - side] == 0
 
 
 @pytest.mark.parametrize('mode', ['inside', 'empty', 'disabled', 'padding', 'fixed', 'singular_uv',
@@ -355,9 +370,13 @@ def test_release_and_switch(run, side):
     first = pbd_weave_lock(**data, iterations=1)
     assert (first.multiplier[..., side] > 0).all()
     result = run(data)
-    assert not result.multiplier[:, 0, side].any()
+    # Each face's change is halved (both share node 2): in round two the switching environments (even) flip face 0's
+    # net load to the other side, the others halve it toward release (see test_same_side_release).
+    assert not result.multiplier[::2, 0, side].any()
     assert (result.multiplier[::2, 0, 1 - side] > 0).all()
-    assert not result.multiplier[1::2, 0].any()
+    assert (0 < result.multiplier[1::2, 0, side]).all()
+    assert (result.multiplier[1::2, 0, side] < first.multiplier[1::2, 0, side]).all()
+    assert not result.multiplier[1::2, 0, 1 - side].any()
 
 
 def test_bias_cut_shared_nodes(run):

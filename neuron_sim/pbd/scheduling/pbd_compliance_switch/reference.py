@@ -36,7 +36,8 @@ def pbd_compliance_switch(timestep, position, velocity, acceleration, inv_mass, 
 
     KEEP_FORCE expresses the old binding in the new material before the
     frame solver claims it. Equal material on both sides leaves only the
-    timestep scaling of lambda, including transitions to/from rigidity.
+    timestep scaling of lambda, including transitions to/from rigidity; the
+    frame solver seeds half of it (see pbd_frame_history).
     ID, unordered endpoints and rest length must still match. RESET solves
     cold and records fresh history; DISABLE neither solves nor records.
     Zero sweeps predict and recover velocity without exporting bindings.

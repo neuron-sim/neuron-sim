@@ -1,4 +1,5 @@
-"""Resident Jacobi projection of signed thickness between bound triangle pairs, averaged per node."""
+"""Resident Jacobi projection of signed thickness between bound triangle pairs, each pair scaled by its nodes'
+pair count."""
 
 from types import SimpleNamespace
 from typing import NamedTuple
@@ -9,7 +10,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
-from neuron_sim.pbd.core.pbd_correction_gather import emit_average, emit_count
+from neuron_sim.pbd.core.pbd_correction_gather import emit_count, emit_row_scale
 from neuron_sim.pbd.core.pbd_velocity_recovery import kernel as pbd_velocity_recovery
 from neuron_sim.primitives.vector_math.kernel import emit_cross, emit_dot3
 from neuron_sim.primitives.prim_recip import emit_div
@@ -145,6 +146,14 @@ def _project(cx, endpoints, projected, gradients, masses, response, movable, alp
     delta = emit_div(cx, numerator, divisor, exact=True)
     cx.release(divisor)
     cx.release(numerator)
+    # Every enabled pair with a response counts, whatever its gap; a pair's change is scaled by the reciprocal of the
+    # largest count among its nodes, for the multiplier and the motion alike.
+    count = cx.binary('fill', fields['inv_mass'], 0.)
+    emit_count(cx, count, movable, endpoints)
+    scale = emit_row_scale(cx, count, endpoints)
+    cx.release(count)
+    cx.issue('mul', delta, delta, scale)
+    cx.release(scale)
     cx.issue('add', fields['multiplier'], fields['multiplier'], delta)
     for gradient, mass in zip(gradients, masses, strict=True):
         factor = cx.binary('mul', delta, mass)
@@ -156,10 +165,6 @@ def _project(cx, endpoints, projected, gradients, masses, response, movable, alp
         for node, gradient in zip(nodes, gradients, strict=True):
             dest = total.rows(int(node), 1)
             cx.issue('add', dest, dest, gradient.rows(row, 1))
-    count = cx.binary('fill', fields['inv_mass'], 0.)
-    emit_count(cx, count, movable, endpoints)
-    emit_average(cx, total, count)
-    cx.release(count)
     updated = cx.binary('add', projected, total)
     magnitude = cx.binary('abs', total)
     cx.issue('fill', total, total, 0.)

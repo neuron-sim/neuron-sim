@@ -9,6 +9,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
+from neuron_sim.pbd.core.pbd_correction_gather import emit_count, emit_row_scale
 from neuron_sim.pbd.core.pbd_distance.kernel import _normalize
 from neuron_sim.primitives.prim_recip import emit_recip
 from neuron_sim.types import Binding
@@ -103,9 +104,17 @@ def _project(cx, edge, pair, dynamic, alpha, warm):
     for mask in (fields['constraint_valid'].rows(edge, 1), *(fields['valid'].rows(node, 1) for node in pair)):
         cx.issue('mul', usable, usable, mask)
     multiplier = fields['multiplier'].rows(edge, 1)
+    if warm is not None and warm[0] == 'claim':
+        _, candidates, scale, keep = warm
+        _claim(cx, edge, candidates, usable, scale, keep)
+        for tile in (weight, length, delta, usable):
+            cx.release(tile)
+        return
     if warm is not None:
-        candidates, scale, keep = warm
-        change = _claim(cx, edge, candidates, usable, scale, keep)
+        claimed = cx.binary('ge', fields['claimed_slot'].rows(edge, 1), 0.)
+        cx.issue('mul', usable, usable, claimed)
+        cx.release(claimed)
+        change = cx.select(usable, fields['initial_multiplier'].rows(edge, 1), 0.)
     else:
         cx.issue('copy', fields['history_valid'].rows(edge, 1), usable)
         soft = alpha.rows(edge, 1)
@@ -134,8 +143,7 @@ def _project(cx, edge, pair, dynamic, alpha, warm):
             cx.issue('copy_if', point.cols(axis), update, moving)
             cx.release(update)
         cx.release(moving)
-    if warm is None:
-        cx.release(change)
+    cx.release(change)
     cx.release(delta)
     cx.release(usable)
 
@@ -185,14 +193,32 @@ def emit(cx, model, constants):
         cx.release(old_step)
         cx.issue('mul', scale, scale, step)
         cx.issue('mul', scale, scale, scale)
+        cx.issue('scale', scale, scale, 0.5)          # half the force-preserving seed, as the reference
         keep = cx.binary('lt', fields['reset'], 1)
         cx.issue('mul', keep, keep, good)
+        # Claims at the prediction, then each seed times one over the largest number of claimed rows at its
+        # movable nodes (the seed moves them all at once), then the seeds row after row, as the reference.
+        claiming = []
         for edge, pair in enumerate(pairs):
             candidates = [old for old, other in enumerate(previous) if pair == other or pair == other[::-1]]
             if candidates:
-                _project(cx, edge, pair, dynamic, None, (candidates, scale, keep))
+                claiming.append((edge, pair))
+                _project(cx, edge, pair, dynamic, None, ('claim', candidates, scale, keep))
         cx.release(keep)
         cx.release(scale)
+        if claiming:
+            claimed = cx.binary('ge', fields['claimed_slot'], 0.)
+            count = cx.binary('fill', mass, 0.)
+            emit_count(cx, count, claimed, pairs)
+            cx.release(claimed)
+            cx.issue('mul', count, count, dynamic)
+            share = emit_row_scale(cx, count, np.array(pairs))
+            cx.release(count)
+            seed = fields['initial_multiplier']
+            cx.issue('mul', seed, seed, share)
+            cx.release(share)
+        for edge, pair in claiming:
+            _project(cx, edge, pair, dynamic, None, ('seed',))
         squared = cx.binary('mul', step, step)
         factor = emit_recip(cx, squared)
         cx.release(squared)

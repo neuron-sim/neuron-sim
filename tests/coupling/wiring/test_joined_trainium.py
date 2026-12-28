@@ -65,7 +65,8 @@ class Scene(NamedTuple):
     compared, ``xml`` the model, ``steps`` the coupled steps after the call, ``against`` the device compared with,
     ``nenv`` the environments and ``first`` the coupled steps taken before the call (a term that acts on the state
     of a step: the SPH pressure, the SPH density). With ``synced`` each coupled step starts on both devices from
-    the state of ``against`` (see ``compare``)."""
+    the state of ``against`` (see ``compare``). ``recovered`` names the topics whose velocity the row recovers from
+    its positions, ``(position - start) / dt`` from the step's synced start (see ``compare``)."""
 
     options: object
     use: ops.Use
@@ -76,6 +77,7 @@ class Scene(NamedTuple):
     nenv: int = NENV
     first: int = 0
     synced: bool = False
+    recovered: tuple = ()
 
 
 def sph_options(nenv=NENV):
@@ -170,7 +172,7 @@ SCENES = {
                                ops.Use('pbd_fem_interface', **test_pbd_fem_interface.CONSTANTS),
                                {'fem': ('position', 'velocity'), 'pbd': ('position', 'velocity'),
                                 'coupling': ('fem_start_position', 'interface_multiplier')}, FEM_XML, steps=1,
-                               first=1, synced=True),
+                               first=1, synced=True, recovered=('fem', 'pbd')),
     'sph_cloth_heat': Scene(lambda: (sph_options(THREE), cloth_options()),
                             ops.Use('sph_cloth_heat', **test_sph_cloth_heat.CONSTANTS),
                             {'sph': ('temperature',), 'cloth': ('cloth_temperature',)}, cloth_case.XML, nenv=THREE),
@@ -302,7 +304,11 @@ def compare(scene, device):
     least one field, so the row did act, and a device that is not cpu builds the operator's kernel (the device entry
     ran, not the reference). With ``scene.synced`` every coupled step starts on ``device`` from the state of
     ``scene.against`` (every declared topic field and ``qpos``, ``qvel``, ``time``, written into the batch, the
-    resident one on trainium), so each step is compared from the same inputs."""
+    resident one on trainium), so each step is compared from the same inputs. The velocity of a topic in
+    ``scene.recovered`` is ``(position - start) / dt`` with the same (synced) start on both devices, so it differs
+    by the two devices' position difference over dt, beside its own rounding: its bound is the single-value bound
+    plus ``|position difference| / dt`` (at dt = 1/64 one ulp of a position near 1 is 128 ulps of a velocity near
+    1; the position itself is held to the single-value bound)."""
     from unittest import mock
 
     kernel = ops.locate(scene.use.name, 'kernel')
@@ -329,7 +335,11 @@ def compare(scene, device):
                 np.testing.assert_array_equal(actual[key], value, err_msg=str((stage, key)))
                 continue
             value = value.astype(np.float64)
-            error = np.abs(actual[key] - value) / (16 * np.finfo(np.float32).eps * (1 + np.abs(value)))
+            bound = 16 * np.finfo(np.float32).eps * (1 + np.abs(value))
+            if key[1] == 'velocity' and key[0] in scene.recovered:
+                moved = np.abs(actual[key[0], 'position'] - expected[key[0], 'position'].astype(np.float64))
+                bound = bound + moved / sims[1].timestep
+            error = np.abs(actual[key] - value) / bound
             assert np.isfinite(actual[key]).all(), (stage, key)
             assert error.max() <= 1, (stage, key, float(error.max()))
 
@@ -360,7 +370,11 @@ def follow(name, device, steps=3):
         assert np.any(expected[('rigid', 'xfrc_applied')]), stage
         for key, value in expected.items():
             value = value.astype(np.float64)
-            error = np.abs(actual[key] - value) / (16 * np.finfo(np.float32).eps * (1 + np.abs(value)))
+            bound = 16 * np.finfo(np.float32).eps * (1 + np.abs(value))
+            if key[1] == 'velocity' and key[0] in scene.recovered:
+                moved = np.abs(actual[key[0], 'position'] - expected[key[0], 'position'].astype(np.float64))
+                bound = bound + moved / sims[1].timestep
+            error = np.abs(actual[key] - value) / bound
             assert error.max() <= 1, (stage, key, float(error.max()))
         for sim in sims:
             sim.step()

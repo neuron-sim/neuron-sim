@@ -53,8 +53,9 @@ class Plan:
         Node slots of each angle and area row (mixed mode only).
     schedule : sequence, optional
         Sweeps of the mixed mode, in order; each sweep is a sequence of synchronous groups of family names
-        (``'distance'``, ``'angle'``, ``'area'``) projected together: each node moves by the mean of the
-        corrections of its solved rows in the group (mode ``'distance'`` does the same in every round).
+        (``'distance'``, ``'angle'``, ``'area'``) projected together: each row takes its correction times one
+        over the largest number of solved rows of the group at any of its movable nodes (mode ``'distance'``
+        does the same in every round).
     mode : str, optional
         ``'mixed'`` (default), ``'distance'``, ``'compliant'``, ``'frame'`` or ``'batch'``.
     iterations : int, optional
@@ -62,7 +63,10 @@ class Plan:
     substeps : int, optional
         Substeps of the compliant mode (default 1); the other modes take one.
     warm_start : bool, optional
-        Start from the stored distance history (frame mode only; default False).
+        Start from the stored distance history (frame mode only; default False): each row is seeded with
+        half the multiplier of the last step (rescaled by the step ratio squared) over the largest number of
+        seeded rows at its movable nodes; mode ``'batch'`` always does. A full seed diverges on stiff meshes
+        the rounds leave under-converged.
 
     Raises
     ------
@@ -395,9 +399,17 @@ def _outputs(state, result):
         rows = np.nonzero(used)[0]
         ratio = data['timestep'][rows] / data['history_timestep'][rows]
         seed = np.zeros_like(data['initial_multiplier'])
-        seed[used] = data['history_multiplier'][used] * (ratio * ratio)
+        seed[used] = data['history_multiplier'][used] * (ratio * ratio * 0.5)
         soft = used & (data['distance_compliance'] > 0)
         seed[soft] *= data['history_compliance'][soft] / data['distance_compliance'][soft]
+        # Half the force-preserving seed over the most claimed rows at a movable node of the row (pbd_frame_history).
+        pairs = plan.endpoints('distance')
+        count = np.zeros(data['inv_mass'].shape, seed.dtype)
+        env, edge = np.nonzero(used)
+        for side in range(2):
+            np.add.at(count, (env, pairs[edge, side]), 1)
+        count *= data['valid'] & (data['inv_mass'] > 0)
+        seed *= np.reciprocal(np.maximum(np.max(count[:, pairs], axis=-1, initial=0), 1).astype(seed.dtype))
         if not np.array_equal(seed, result.initial_multiplier):
             raise ValueError('incorrect multiplier seed')
         yield 'claimed_slot', claimed

@@ -4,6 +4,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from neuron_sim.pbd.core.pbd_gather_corrections import pbd_row_scale
 from neuron_sim.pbd.core.pbd_predict.reference import pbd_predict
 from neuron_sim.pbd.core.pbd_velocity_recovery.reference import pbd_velocity_recovery
 
@@ -37,11 +38,13 @@ def pbd_vector_angle_limits(timestep, position, velocity, acceleration, inv_mass
     """Project shared (C,4) pairs AB, CD in simultaneous rounds after prediction.
 
     Bounds in radians, compliance and constraint masks are (E,C). Acceleration
-    is mass-scaled. Each round moves a particle by the sum of its rows'
-    corrections divided by the number of its rows with a response, binding or
-    not (a row counts once per distinct particle; times the reciprocal of the
-    count): a plain sum over-shoots by up to a particle's row count, a
-    divergent iteration on a mesh. Multipliers keep the full updates. The
+    is mass-scaled. Each round scales a row's multiplier change toward either
+    bound by the reciprocal of the largest number of rows with a response,
+    binding or not, at any of its particles (a row counts once per distinct
+    particle), clamps the multiplier's sign, then moves the particles by the
+    change made: a plain sum over-shoots by up to a particle's row count, a
+    divergent iteration on a mesh, while the scaled change keeps multiplier and
+    motion consistent, so a compliant row settles at its compliance. The
     signed multiplier starts at zero per step (positive lower, negative upper).
     Final violation is angle minus its clipped value.
     Disabled rows report zeros. Zero-length pairs report angle zero; collinear
@@ -90,15 +93,20 @@ def pbd_vector_angle_limits(timestep, position, velocity, acceleration, inv_mass
             break
         old = multiplier[active]
         free = angle - response * old
-        updated = np.zeros_like(old)
-        np.divide(np.clip(free, low, high) - free, response + alpha, out=updated, where=response > 0)
-        multiplier[active] = updated
-        correction = (weights * (updated - old)[:, None])[..., None] * gradient
-        total = np.zeros_like(projected)
-        np.add.at(total, index, correction)
         count = np.zeros(projected.shape[:-1], projected.dtype)
         np.add.at(count, index, (response > 0)[:, None] & distinct)
-        total *= np.reciprocal(np.maximum(count, 1))[..., None]
+        scale = pbd_row_scale(count[index], old.dtype)
+        trials = []
+        for bound in (low, high):
+            trial = np.zeros_like(old)
+            np.divide(bound - free, response + alpha, out=trial, where=response > 0)
+            trials.append(old + scale * (trial - old))
+        updated = np.where(response > 0, np.maximum(trials[0], 0) + np.minimum(trials[1], 0), 0)
+        change = updated - old
+        multiplier[active] = updated
+        correction = (weights * change[:, None])[..., None] * gradient
+        total = np.zeros_like(projected)
+        np.add.at(total, index, correction)
         np.add(projected, total, out=projected, where=total != 0)
 
     angles = np.zeros_like(multiplier)

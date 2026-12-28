@@ -1,4 +1,4 @@
-"""Resident Jacobi projection of unsigned triangle areas, averaged per node."""
+"""Resident Jacobi projection of unsigned triangle areas, each face scaled by its corners' face count."""
 
 from types import SimpleNamespace
 from typing import NamedTuple
@@ -9,7 +9,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
-from neuron_sim.pbd.core.pbd_correction_gather import emit_average, emit_count
+from neuron_sim.pbd.core.pbd_correction_gather import emit_count, emit_row_scale
 from neuron_sim.primitives.vector_math.kernel import emit_cross, emit_dot3
 from neuron_sim.primitives.prim_recip import emit_div
 from neuron_sim.primitives.prim_rsqrt import emit_rsqrt
@@ -113,6 +113,10 @@ def _project(cx, triangles, weights, enabled, dynamic):
     count = cx.binary('fill', cx.fields['inv_mass'], 0.)
     emit_count(cx, count, active, triangles)
     cx.release(active)
+    share = emit_row_scale(cx, count, triangles)
+    cx.release(count)
+    cx.issue('mul', scale, scale, share)
+    cx.release(share)
     for gradient, weight in zip(gradients, weights, strict=True):
         share = cx.binary('mul', scale, weight)
         for axis in range(3):
@@ -126,8 +130,6 @@ def _project(cx, triangles, weights, enabled, dynamic):
             cx.issue('add', target, target, gradient.rows(face, 1))
     for gradient in gradients:
         cx.release(gradient)
-    emit_average(cx, total, count)
-    cx.release(count)
     # Only dynamic nodes are written: a fixed corner's move is gradient * 0.
     cx.issue('add', total, position, total)
     for axis in range(3):

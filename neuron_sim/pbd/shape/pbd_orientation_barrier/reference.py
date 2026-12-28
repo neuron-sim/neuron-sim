@@ -4,6 +4,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from neuron_sim.pbd.core.pbd_gather_corrections import pbd_row_scale
 from neuron_sim.pbd.core.pbd_predict.reference import pbd_predict
 from neuron_sim.pbd.core.pbd_velocity_recovery.reference import pbd_velocity_recovery
 
@@ -28,18 +29,20 @@ def _geometry(vertices, inverse_det):
 
 def pbd_orientation_barrier(timestep, position, velocity, acceleration, inv_mass, reference, endpoints,
                             min_ratio, compliance, valid, constraint_valid, iterations) -> OrientationBarrierStep:
-    """Predict once, then project V / Vref >= min_ratio with per-node averaged simultaneous corrections.
+    """Predict once, then project V / Vref >= min_ratio with simultaneous, row-scaled corrections.
 
     Reference (P, 3) and indices (C, 4) are shared. Node state (E, P, 3)
     includes mass-scaled acceleration; inverse masses and validity are (E, P).
     Bounds, compliance and participation are (E, C). Multipliers start at zero
     each step. Report final ratios even for disabled cells (zero for singular
     references), and final solvability independent of whether the bound binds.
-    Each round moves a node by its summed corrections divided by the number of
-    enabled rows with a response at the node, binding or not (times the
-    reciprocal of the count): a plain sum over-shoots by up to a node's cell
-    count, a divergent iteration on a tetrahedral mesh. Multipliers stay
-    per cell and unaveraged.
+    Each round scales a cell's multiplier change by the reciprocal of the
+    largest number of enabled cells with a response at any of its nodes,
+    binding or not, before the clamp at zero, then updates the multiplier and
+    moves the nodes by that same change: a plain sum over-shoots by up to a
+    node's cell count, a divergent iteration on a tetrahedral mesh, while the
+    scaled change keeps multiplier and motion consistent, so a compliant cell
+    settles at its compliance.
     """
     if not isinstance(iterations, (int, np.integer)) or isinstance(iterations, bool) or iterations < 0:
         raise ValueError('expected nonnegative integer iterations')
@@ -81,14 +84,14 @@ def pbd_orientation_barrier(timestep, position, velocity, acceleration, inv_mass
         residual = ratio[solvable] - min_ratio[solvable] + alpha[solvable] * multiplier[solvable]
         change = np.zeros_like(multiplier)
         change[solvable] = -residual / (response[solvable] + alpha[solvable])
+        count = np.zeros(projected.shape[:-1], projected.dtype)
+        np.add.at(count, (slice(None), endpoints), np.broadcast_to(solvable[..., None], solvable.shape + (4,)))
+        change *= pbd_row_scale(count[:, endpoints], change.dtype)
         updated = np.maximum(0, multiplier + change)
         correction = ((updated - multiplier)[..., None] * weights)[..., None] * gradient
         multiplier = updated
         total = np.zeros_like(projected)
         np.add.at(total, (slice(None), endpoints), correction)
-        count = np.zeros(projected.shape[:-1], projected.dtype)
-        np.add.at(count, (slice(None), endpoints), np.broadcast_to(solvable[..., None], solvable.shape + (4,)))
-        total *= np.reciprocal(np.maximum(count, 1))[..., None]
         moving = total != 0
         projected[moving] += total[moving]
 

@@ -1,4 +1,4 @@
-"""Tension-only surface fibers on a static triangle mesh, Jacobi moves averaged per node."""
+"""Tension-only surface fibers on a static triangle mesh, each face's Jacobi change scaled by its nodes' face count."""
 
 from typing import NamedTuple
 
@@ -8,7 +8,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
-from neuron_sim.pbd.core.pbd_correction_gather import emit_average, emit_count
+from neuron_sim.pbd.core.pbd_correction_gather import emit_count, emit_row_scale
 from neuron_sim.primitives.vector_math.kernel import emit_dot3
 from neuron_sim.pbd.core.pbd_distance.kernel import _normalize
 from neuron_sim.primitives.prim_recip import emit_recip, emit_recip_or
@@ -165,8 +165,14 @@ def _project(cx, nodes, tangent, coefficients, weights, alpha, factor, responsiv
     cx.release(positive)
     cx.release(residual)
     change = cx.binary('sub', tension, updated)
-    cx.issue('copy', tension, updated)
     cx.release(updated)
+    # A face's change is scaled by the reciprocal of the largest count among its nodes, for the multiplier and the
+    # motion alike.
+    scale = emit_row_scale(cx, count, nodes)
+    cx.release(count)
+    cx.issue('mul', change, change, scale)
+    cx.release(scale)
+    cx.issue('sub', tension, tension, change)
     position = cx.fields['position']
     total = cx.binary('fill', position, 0.)
     moves = []
@@ -185,8 +191,6 @@ def _project(cx, nodes, tangent, coefficients, weights, alpha, factor, responsiv
             cx.issue('add', target, target, moves[local].rows(face, 1))
     for move in moves:
         cx.release(move)
-    emit_average(cx, total, count)
-    cx.release(count)
     magnitude = cx.binary('abs', total)
     changed = _positive(cx, magnitude)
     cx.release(magnitude)

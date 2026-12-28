@@ -1,4 +1,4 @@
-"""Static rest-frame fibers, batched Jacobi projection on resident particle tiles, averaged per node."""
+"""Static rest-frame fibers, batched Jacobi projection on resident tiles, each row scaled by its nodes' row count."""
 
 import nki
 import nki.isa as nisa
@@ -6,7 +6,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
-from neuron_sim.pbd.core.pbd_correction_gather import emit_average, emit_count
+from neuron_sim.pbd.core.pbd_correction_gather import emit_count, emit_row_scale
 from neuron_sim.primitives.vector_math.kernel import emit_cross, emit_dot3
 from neuron_sim.primitives.prim_recip import emit_div, emit_recip_or
 from neuron_sim.primitives.prim_rsqrt import emit_rsqrt
@@ -117,10 +117,15 @@ def _project(cx, endpoints, count, weights, enabled, lower, upper, alpha):
     numerator = cx.select(solve, clipped, 0.)
     updated = emit_div(cx, numerator, safe)
     delta = cx.binary('sub', updated, multiplier)
-    cx.issue('copy', multiplier, updated)
-    # Every direction of a tet is its own scalar row: a node's count is its number of solved directions.
+    # Every direction of a tet is its own scalar row: a node's count is its number of solved directions. A row's
+    # change is scaled by the reciprocal of the largest count among its nodes, for the multiplier and the motion.
     rows = cx.binary('fill', fields['inv_mass'], 0.)
     emit_count(cx, rows, solve, endpoints)
+    scale = emit_row_scale(cx, rows, endpoints)
+    cx.release(rows)
+    cx.issue('mul', delta, delta, scale)
+    cx.release(scale)
+    cx.issue('add', multiplier, multiplier, delta)
     for tile in (zero, positive, solve, product, free, below, above, clipped, response, safe, numerator, updated):
         cx.release(tile)
     total = cx.temp(*fields['position'].shape)
@@ -138,8 +143,6 @@ def _project(cx, endpoints, count, weights, enabled, lower, upper, alpha):
             cx.issue('add', target, target, summed)
     for tile in (*weighted, summed):
         cx.release(tile)
-    emit_average(cx, total, rows)
-    cx.release(rows)
     moved = cx.binary('add', fields['position'], total)
     cx.issue('copy_if', fields['position'], moved, total)
     cx.release(moved)

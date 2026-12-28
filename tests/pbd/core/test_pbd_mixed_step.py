@@ -88,10 +88,13 @@ def _reference(data):
         for _ in range(data['iterations']):
             for family, target in families:
                 before = current[env].copy()
-                # Each node moves by the mean of its solved rows' corrections within the family: the plain sum
-                # over-shoots a node with several rows, which diverges on a mesh.
+                # Each row's step is scaled by the reciprocal of the largest solved-row count of the family among its
+                # nodes (a distance pair counts at its movable ends only, as pbd_gather_corrections): the plain sum
+                # over-shoots a node with several rows, which diverges on a mesh; one scale per row keeps its
+                # correction momentum-balanced.
                 moves = np.zeros_like(before)
                 counts = np.zeros(len(before))
+                rows = []
                 for slot, nodes in enumerate(data[family + '_endpoints']):
                     if not data[family + '_valid'][env, slot] or not all(valid[env, nodes]):
                         continue
@@ -106,10 +109,14 @@ def _reference(data):
                     delta = float(data[target][env, slot]) - value
                     if family == 'volume':
                         delta *= float(data['strength'][env, slot])
+                    counted = nodes[weights[env, nodes] > 0] if family == 'distance' else nodes
+                    counts[counted] += 1
+                    rows.append((nodes, gradients, delta / norm))
+                for nodes, gradients, step in rows:
+                    step /= counts[nodes].max()
                     for node, grad in zip(nodes, gradients, strict=True):
-                        moves[node] += weights[env, node] * grad * delta / norm
-                        counts[node] += 1
-                current[env] += moves / np.maximum(counts, 1)[:, None]
+                        moves[node] += weights[env, node] * grad * step
+                current[env] += moves
         for node in np.flatnonzero(valid[env] & (weights[env] > 0)):
             velocity[env, node] = (current[env, node] - original[env, node]) / dt
     return predicted, current, velocity

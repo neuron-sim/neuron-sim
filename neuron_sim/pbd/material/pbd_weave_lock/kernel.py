@@ -1,4 +1,4 @@
-"""Resident XPBD weave locking with runtime triangle indices and UV charts, averaged per node."""
+"""Resident XPBD weave locking with runtime triangle indices and UV charts, each face scaled by its face count."""
 
 from types import SimpleNamespace
 from typing import NamedTuple
@@ -9,7 +9,6 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
-from neuron_sim.pbd.core.pbd_correction_gather import emit_average
 from neuron_sim.pbd.core.pbd_velocity_recovery import kernel as pbd_velocity_recovery
 from neuron_sim.primitives.vector_math.kernel import emit_cross, emit_dot3
 from neuron_sim.pbd.scheduling.pbd_dynamic_topology.kernel import _equal, _scratch
@@ -128,7 +127,41 @@ def _geometry(cx, corners, coefficients, final):
     return [_combine(cx, derivatives, pair) for pair in zip(*coefficients, strict=True)]
 
 
-def _update(cx, gradients, weights, alpha, bounds):
+def _row_scale(cx, corners, solvable):
+    """Return each face's (F,1) ``1 / max(1, largest count among its corners)``; a node counts faces with a response.
+
+    The runtime triangle table rules out the static row table of ``emit_row_scale``: the counts sum the masked
+    response flags per node, and the masks gather them back to the faces.
+    """
+    position = cx.fields['position']
+    count = cx.temp(position.shape[0], 1)
+    cx.issue('fill', count, count, 0.)
+    for node in range(position.shape[0]):
+        with _scratch(cx):
+            flags = cx.binary('mul', solvable, corners[0][node].cols(0))
+            for masks in corners[1:]:
+                cx.issue('add', flags, flags, cx.binary('mul', solvable, masks[node].cols(0)))
+            target = count.rows(node, 1)
+            for face in range(solvable.shape[0]):
+                cx.issue('add', target, target, flags.rows(face, 1))
+    largest = cx.temp(solvable.shape[0], 3)
+    for corner, masks in enumerate(corners):
+        with _scratch(cx):
+            cx.issue('copy', largest.cols(corner), _gather(cx, count, masks))
+    cx.release(count)
+    cx.issue('neg', largest, largest)
+    hits = cx.temp(solvable.shape[0], 1)
+    cx.issue('min_cols', hits, largest)
+    cx.release(largest)
+    cx.issue('neg', hits, hits)
+    with _scratch(cx):
+        cx.issue('add', hits, hits, cx.binary('le', hits, 0.))
+    scale = emit_recip(cx, hits, exact=True)
+    cx.release(hits)
+    return scale
+
+
+def _update(cx, corners, gradients, weights, alpha, bounds):
     angle, history = cx.fields['angle'], cx.fields['multiplier']
     response = cx.binary('fill', angle, 0.)
     for weight, gradient in zip(weights, gradients, strict=True):
@@ -137,6 +170,9 @@ def _update(cx, gradients, weights, alpha, bounds):
         cx.issue('add', response, response, term)
         cx.release(term)
     solvable = _positive(cx, response)
+    # A face counts whenever it has a response, bound or not; the change of its net multiplier toward the one-sided
+    # solve is scaled by the reciprocal of the largest count among its nodes, for the multipliers and the motion.
+    scale = _row_scale(cx, corners, solvable)
     old = cx.binary('sub', history.cols(0), history.cols(1))
     free = cx.binary('sub', angle, cx.binary('mul', response, old))
     for side, (left, right) in enumerate(((bounds[0], free), (free, bounds[1]))):
@@ -146,40 +182,29 @@ def _update(cx, gradients, weights, alpha, bounds):
             cx.issue('mul', history.cols(side), cx.select(_positive(cx, excess), excess, 0.), inverse)
     delta = cx.binary('sub', history.cols(0), history.cols(1))
     cx.issue('sub', delta, delta, old)
+    cx.issue('mul', delta, delta, scale)
+    # The net multiplier splits back into its lower and upper sides, so at most one side stays positive.
+    with _scratch(cx):
+        net = cx.binary('add', old, delta)
+        cx.issue('fill', history, history, 0.)
+        cx.issue('copy_if', history.cols(0), net, _positive(cx, net))
+        cx.issue('neg', net, net)
+        cx.issue('copy_if', history.cols(1), net, _positive(cx, net))
     for weight, gradient in zip(weights, gradients, strict=True):
         _scale(cx, gradient, cx.binary('mul', weight, delta))
-    return solvable
 
 
-def _commit(cx, corners, moves, solvable):
-    """Move each node by the mean of the corrections of its faces with a response, bound or not.
-
-    The runtime triangle table rules out the static row count, so a fourth column carries each face's 0/1
-    response flag through the same masked gather as the moves and sums into the node's count.
-    """
+def _commit(cx, corners, moves):
     position = cx.fields['position']
-    rows = []
-    for move in moves:
-        row = cx.temp(move.shape[0], 4)
-        cx.issue('copy', row.cols(0, 3), move)
-        cx.issue('copy', row.cols(3), solvable)
-        rows.append(row)
-    summed = cx.temp(position.shape[0], 4)
-    cx.issue('fill', summed, summed, 0.)
+    total = cx.binary('fill', position, 0.)
     for node in range(position.shape[0]):
         with _scratch(cx):
-            contributions = []
-            for row, masks in zip(rows, corners, strict=True):
-                contribution = cx.temp(*row.shape)
-                cx.issue('mul', contribution.cols(0, 3), row.cols(0, 3), masks[node])
-                cx.issue('mul', contribution.cols(3), row.cols(3), masks[node].cols(0))
-                contributions.append(contribution)
-            target = summed.rows(node, 1)
+            contributions = [cx.binary('mul', move, masks[node])
+                             for move, masks in zip(moves, corners, strict=True)]
+            target = total.rows(node, 1)
             for face in range(moves[0].shape[0]):
                 for contribution in contributions:
                     cx.issue('add', target, target, contribution.rows(face, 1))
-    total = summed.cols(0, 3)
-    emit_average(cx, total, summed.cols(3))
     changed = _positive(cx, cx.binary('abs', total))
     cx.issue('add', total, total, position)
     cx.issue('copy_if', position, total, changed)
@@ -199,8 +224,8 @@ def _step(cx, model):
                 final = iteration == model.iterations
                 gradients = _geometry(cx, corners, coefficients, final)
                 if not final:
-                    solvable = _update(cx, gradients, weights, alpha, bounds)
-                    _commit(cx, corners, gradients, solvable)
+                    _update(cx, corners, gradients, weights, alpha, bounds)
+                    _commit(cx, corners, gradients)
         fields['original_position'] = original
         fields['projected_position'] = fields['position']
         pbd_velocity_recovery.emit(cx, model, ())

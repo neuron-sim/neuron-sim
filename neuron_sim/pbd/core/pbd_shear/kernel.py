@@ -1,4 +1,4 @@
-"""Resident float32 Jacobi projections for triangular material shear, averaged per node."""
+"""Resident float32 Jacobi projections for triangular material shear, each face scaled by its nodes' face count."""
 
 from types import SimpleNamespace
 from typing import NamedTuple
@@ -9,7 +9,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
-from neuron_sim.pbd.core.pbd_correction_gather import emit_average, emit_count
+from neuron_sim.pbd.core.pbd_correction_gather import emit_count, emit_row_scale
 from neuron_sim.primitives.vector_math.kernel import emit_cross, emit_dot3
 from neuron_sim.primitives.prim_recip import emit_div
 from neuron_sim.primitives.prim_rsqrt import emit_rsqrt
@@ -155,6 +155,15 @@ def _project(cx, triangles, transform, weights, alpha):
     delta = emit_div(cx, numerator, denominator)
     cx.release(numerator)
     cx.release(denominator)
+    # Every face with a response counts, whatever its error; a face's change is scaled by the reciprocal of the
+    # largest count among its nodes, for the multiplier and the motion alike.
+    count = cx.binary('fill', position.cols(0), 0.)
+    emit_count(cx, count, positive, triangles)
+    cx.release(positive)
+    scale = emit_row_scale(cx, count, triangles)
+    cx.release(count)
+    cx.issue('mul', delta, delta, scale)
+    cx.release(scale)
     cx.issue('add', multiplier, multiplier, delta)
     for gradient, weight in zip(gradients, weights, strict=True):
         factor = cx.binary('mul', delta, weight)
@@ -168,12 +177,6 @@ def _project(cx, triangles, transform, weights, alpha):
             cx.issue('add', target, target, correction.rows(face, 1))
     for gradient in gradients:
         cx.release(gradient)
-    # Every face with a response counts, whatever its error; a node moves by the mean of its faces' corrections.
-    count = cx.binary('fill', position.cols(0), 0.)
-    emit_count(cx, count, positive, triangles)
-    emit_average(cx, total, count)
-    cx.release(count)
-    cx.release(positive)
     moved = cx.binary('add', position, total)
     magnitude = cx.binary('abs', total)
     changed = _positive(cx, magnitude)

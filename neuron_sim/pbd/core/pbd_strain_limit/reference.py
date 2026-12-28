@@ -5,7 +5,7 @@ from typing import NamedTuple
 import numpy as np
 
 from neuron_sim.pbd.core.pbd_distance.reference import pbd_distance
-from neuron_sim.pbd.core.pbd_gather_corrections import pbd_gather_corrections
+from neuron_sim.pbd.core.pbd_gather_corrections import pbd_gather_corrections, pbd_row_scale
 from neuron_sim.pbd.core.pbd_predict.reference import pbd_predict
 from neuron_sim.pbd.core.pbd_velocity_recovery.reference import pbd_velocity_recovery
 
@@ -22,11 +22,13 @@ def pbd_strain_limit(timestep, position, velocity, acceleration, inv_mass, rest_
 
     Shared endpoints (C, 2) index particles (E, P, 3). Lengths, fractional
     allowances and edge validity are (E, C). Each round projects all violated
-    edges from one snapshot and moves each particle by the sum of their
-    corrections divided by the number of its enabled edges with a response,
-    binding or not (times the reciprocal of the count): a plain sum over-shoots
-    by up to a particle's edge count, a divergent iteration on a mesh, and a
-    count of binding edges only would jump when an edge reaches its bound.
+    edges from one snapshot, scales an edge's correction by the reciprocal of
+    the largest number of enabled edges with a response, binding or not, at
+    either of its particles, and moves each particle by the sum of its scaled
+    corrections: a plain sum over-shoots by up to a particle's edge count, a
+    divergent iteration on a mesh, one scale per edge keeps its momentum
+    balance, and a count of binding edges only would jump when an edge reaches
+    its bound.
     Coincident ends have no projection direction.
     """
     if not isinstance(iterations, (int, np.integer)) or isinstance(iterations, bool) or iterations < 0:
@@ -67,12 +69,12 @@ def pbd_strain_limit(timestep, position, velocity, acceleration, inv_mass, rest_
         length = np.hypot.reduce(projected[:, second] - projected[:, first], axis=-1)
         violated = enabled & ((length < lower) | (length > upper))
         target = np.where(length < lower, lower, upper)
-        corrections = pbd_distance(endpoints, projected, weights, target, violated)
-        total, _ = pbd_gather_corrections(endpoints, weights, *corrections)
+        first_move, second_move, solvable = pbd_distance(endpoints, projected, weights, target, violated)
         count = np.zeros(projected.shape[:-1], projected.dtype)
         live = movable & (length > 0)
         np.add.at(count, (slice(None), endpoints), np.broadcast_to(live[..., None], live.shape + (2,)))
-        total *= np.reciprocal(np.maximum(count, 1))[..., None]
+        scale = pbd_row_scale(count[:, endpoints], projected.dtype)[..., None]
+        total, _ = pbd_gather_corrections(endpoints, weights, first_move * scale, second_move * scale, solvable)
         np.add(projected, total, out=projected, where=total != 0)
     recovered = pbd_velocity_recovery(dt, prediction.original_position, projected, inv_mass, valid)
     return StrainLimitStep(prediction.predicted_position, projected, recovered)

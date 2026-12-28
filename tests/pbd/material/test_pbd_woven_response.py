@@ -72,11 +72,13 @@ def _dense(data):
     threshold_count = 0
     for env, nodes in enumerate(current):
         for iteration in range(data['iterations'] + 1):
-            # Each node moves by the mean of its solved faces' corrections (both axes of a face are one joint
-            # solve): the plain sum over-shoots a node with several faces, which diverges on a mesh. Every face of
-            # these cases has a regular block.
+            # Both axes of a face are one joint solve; their changes are scaled by the reciprocal of the largest
+            # face count among the face's nodes, for the multipliers and the motion alike: the plain sum over-shoots
+            # a node with several faces, which diverges on a mesh, and scaling the motion alone would soften a
+            # compliant face. Every face of these cases has a regular block, so every face counts.
             motion = np.zeros_like(nodes)
             counts = np.zeros(len(nodes))
+            np.add.at(counts, data['triangles'], 1)
             for face, indices in enumerate(data['triangles']):
                 key = env, face
                 chart = np.column_stack((data['material'][key], np.ones(3)))
@@ -99,11 +101,10 @@ def _dense(data):
                     alpha[axis, axis] = data[field][key][axis]
                 alpha /= dt**2
                 block = jacobian @ mass @ jacobian.T + alpha
-                change = np.linalg.solve(block, -(lengths - 1 + alpha @ multiplier[key]))
+                change = np.linalg.solve(block, -(lengths - 1 + alpha @ multiplier[key])) / counts[indices].max()
                 multiplier[key] += change
                 motion[indices] += (mass @ jacobian.T @ change).reshape(3, 3)
-                counts[indices] += 1
-            nodes += motion / np.maximum(counts, 1)[:, None]
+            nodes += motion
     assert threshold_count == 0
     return predicted, current, (current - original) / dt, multiplier, branch, stretch
 

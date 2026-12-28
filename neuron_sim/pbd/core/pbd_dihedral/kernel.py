@@ -1,4 +1,5 @@
-"""Resident Jacobi projection of oriented triangle pairs, averaged per node, with last-round diagnostics."""
+"""Resident Jacobi projection of oriented triangle pairs, each hinge scaled by its nodes' hinge count, with last-round
+diagnostics."""
 
 from math import pi, tau
 from types import SimpleNamespace
@@ -10,7 +11,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
-from neuron_sim.pbd.core.pbd_correction_gather import emit_average, emit_count
+from neuron_sim.pbd.core.pbd_correction_gather import emit_count, emit_row_scale
 from neuron_sim.primitives.vector_math.kernel import _release, _scale, emit_cross, emit_dot3
 from neuron_sim.primitives.prim_recip import emit_div
 from neuron_sim.primitives.prim_rsqrt import emit_rsqrt
@@ -165,6 +166,12 @@ def _project(cx, hinges, weights, enabled):
     cx.issue('neg', numerator, numerator)
     scale = emit_div(cx, numerator, divisor)
     _release(cx, active, response, positive, zero, divisor, numerator)
+    # Each hinge's step is scaled by the reciprocal of the largest solved-hinge count among its nodes: a plain sum
+    # over-shoots by up to a node's hinge count, a divergent iteration on a mesh.
+    share = emit_row_scale(cx, count, hinges)
+    cx.release(count)
+    cx.issue('mul', scale, scale, share)
+    cx.release(share)
     delta = fields['correction']
     for side, (weight, gradient) in enumerate(zip(weights, gradients, strict=True)):
         share = cx.binary('mul', scale, weight)
@@ -177,10 +184,6 @@ def _project(cx, hinges, weights, enabled):
         for side, node in enumerate(nodes):
             row = total.rows(int(node), 1)
             cx.issue('add', row, row, delta.rows(slot, 1).cols(3 * side, 3))
-    # Each node moves by the mean of its solved hinges' corrections: a plain sum over-shoots by up to the node's
-    # hinge count, a divergent iteration on a mesh.
-    emit_average(cx, total, count)
-    cx.release(count)
     updated = cx.binary('add', position, total)
     magnitude = cx.binary('abs', total)
     zero = cx.binary('fill', total, 0.)

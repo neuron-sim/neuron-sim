@@ -4,6 +4,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from neuron_sim.pbd.core.pbd_gather_corrections import pbd_row_scale
 from neuron_sim.pbd.core.pbd_predict.reference import pbd_predict
 from neuron_sim.pbd.core.pbd_velocity_recovery.reference import pbd_velocity_recovery
 
@@ -77,15 +78,24 @@ def pbd_frame_alignment(timestep, position, velocity, acceleration, inv_mass, no
     Nodes (C,N) index distinct particles per group. Weights (E,C,3,N)
     define origin and two endpoints. Locked (E,C,2) selects directions.
     Each round solves the mobile angular Jacobian in the mass metric per
-    group, then moves every node by the sum of its groups' displacements
-    divided by the number of solved groups at the node (times the reciprocal
-    of the count): a plain sum over-shoots by up to a node's group count, a
-    divergent iteration on a mesh. A group is solved when it is enabled and
-    regular with a nonzero mobile Jacobian, aligned or not; each of its nodes
-    counts it once. Collinear frames are inactive.
+    group, scales the group's displacement by the reciprocal of the largest
+    number of solved groups at any of its nodes, then moves every node by the
+    sum of its groups' scaled displacements: a plain sum over-shoots by up to a
+    node's group count, a divergent iteration on a mesh, while one scale per
+    group keeps each group's displacement a rotation step (its momentum
+    balance). A group is solved when it is enabled and regular with a nonzero
+    mobile Jacobian, aligned or not; each of its nodes counts it once.
+    Collinear frames are inactive.
+    Directions hold no lengths. On their own (no stretch rows) the
+    projection's own drift and the initial error's recovered velocity move
+    nodes freely, and an edge can shrink through zero, where its direction
+    is undefined: a free 10 x 10 sheet with every other triangle aligned
+    collapsed an edge to 0.4 % of its rest length in 26 steps and then blew
+    up. That is the missing length stiffness, not the projection; add
+    distance rows.
     Final frame rows are primary, secondary and normal. Error is locked
     axis minus target, gradient (E,C,2,3,N,3) its nodal derivative.
-    Correction (E,C,N,3) accumulates the group's own (unaveraged) displacement.
+    Correction (E,C,N,3) accumulates the group's applied (scaled) displacement.
     A group whose positions are not finite gets no displacement.
     """
     dtype = position.dtype
@@ -142,13 +152,13 @@ def pbd_frame_alignment(timestep, position, velocity, acceleration, inv_mass, no
         rotation = np.where(bad[:, None], 0, rotation)
         inverse = np.linalg.pinv(jacobian.reshape(len(indices), 3, width * 3), rtol=None)
         delta = root * (inverse @ rotation[..., None]).reshape(len(indices), width, 3)
-        correction[rows] += delta
-        total = np.zeros_like(projected)
-        np.add.at(total, slots, delta)
         solved = regular & reach & ~bad
         count = np.zeros(projected.shape[:-1], dtype)
         np.add.at(count, slots, np.broadcast_to(solved[:, None], indices.shape).astype(dtype))
-        total *= np.reciprocal(np.maximum(count, 1))[..., None]
+        delta *= pbd_row_scale(count[slots], dtype)[:, None, None]
+        correction[rows] += delta
+        total = np.zeros_like(projected)
+        np.add.at(total, slots, delta)
         np.add(projected, total, out=projected, where=prediction.dynamic[..., None] & (total != 0))
 
     axes, spin, regular = _material_frame(projected[slots], bary)

@@ -5,6 +5,7 @@ from typing import NamedTuple
 import numpy as np
 
 from neuron_sim.pbd.core.pbd_area_step.reference import _area_gradients
+from neuron_sim.pbd.core.pbd_gather_corrections import pbd_row_scale
 from neuron_sim.pbd.core.pbd_predict.reference import pbd_predict
 from neuron_sim.pbd.material.pbd_surface_fiber.reference import _fiber_coefficients, _fiber_gradients
 from neuron_sim.pbd.material.pbd_triangle_conformal.reference import _joint_delta
@@ -77,11 +78,12 @@ def pbd_surface_growth(timestep, position, velocity, acceleration, inv_mass, mat
     Positive absolute area limits (E,F) stop outward growth. Pass the returned
     (E,F,3,2) UV chart into the next step. rest_metric is the edge Gram matrix.
     reaction_force is the constraint load on fixed nodes, accumulated over rounds.
-    Each round moves a node by its summed correction times the reciprocal of
-    the number of its solved faces (the area and stretch rows of a face are one
-    joint solve, so one row per face): a plain sum over-shoots by up to a
-    node's face count, a divergent iteration on a mesh. The reaction stays the
-    plain sum of the loads.
+    The area and stretch rows of a face are one joint solve, so one row per
+    face. Each round scales a face's load by the reciprocal of the largest
+    number of solved faces at any of its nodes, then moves the nodes and books
+    the reaction with that same load: a plain sum over-shoots by up to a
+    node's face count, a divergent iteration on a mesh, while a scaled load
+    keeps motion and reaction consistent.
     """
     if not isinstance(iterations, (int, np.integer)) or isinstance(iterations, bool) or iterations < 0:
         raise ValueError('expected nonnegative integer iterations')
@@ -126,13 +128,13 @@ def pbd_surface_growth(timestep, position, velocity, acceleration, inv_mass, mat
     reaction = np.zeros_like(position)
     for _ in range(iterations):
         load, solved = _growth_load(projected[:, triangles], weights, rest_area, coefficients)
+        count = np.zeros(position.shape[:-1], position.dtype)
+        np.add.at(count, (slice(None), triangles), np.broadcast_to(solved[..., None], solved.shape + (3,)))
+        load *= pbd_row_scale(count[:, triangles], position.dtype)[..., None, None]
         total = np.zeros_like(position)
         np.add.at(total, (slice(None), triangles), load)
         reaction[prediction.fixed] += total[prediction.fixed]
-        count = np.zeros(position.shape[:-1], position.dtype)
-        np.add.at(count, (slice(None), triangles), np.broadcast_to(solved[..., None], solved.shape + (3,)))
         correction = np.where(prediction.dynamic, inv_mass, 0)[..., None] * total
-        correction *= np.reciprocal(np.maximum(count, 1))[..., None]
         np.add(projected, correction, out=projected, where=correction != 0)
     recovered = pbd_velocity_recovery(dt, position, projected, inv_mass, valid)
     chart[~active] = material[~active]

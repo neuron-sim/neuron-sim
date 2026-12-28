@@ -4,6 +4,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from neuron_sim.pbd.core.pbd_gather_corrections import pbd_row_scale
 from neuron_sim.pbd.core.pbd_predict.reference import pbd_predict
 from neuron_sim.pbd.material.pbd_surface_fiber.reference import _fiber_coefficients
 from neuron_sim.pbd.core.pbd_velocity_recovery.reference import pbd_velocity_recovery
@@ -42,11 +43,14 @@ def pbd_weave_lock(timestep, position, velocity, acceleration, inv_mass, materia
     has two directed UV rows (E,F,2,2) and bounds (E,F). Compliance and
     nonnegative multipliers (E,F,2) are ordered lower, upper. Multipliers
     start at zero each step. Disabled and singular faces report zero angles.
-    Each Jacobi round sums the incident corrections of a node and divides the
-    sum by the number of faces at the node with a response, inside the band or
-    not (times the reciprocal of the count): a plain sum over-shoots by up to
-    a node's face count, a divergent iteration on a triangle mesh. Multipliers
-    stay unaveraged.
+    Each Jacobi round scales the change of a face's net multiplier (lower
+    minus upper) toward its one-sided solve by the reciprocal of the largest
+    number of faces with a response, inside the band or not, at any of its
+    nodes, splits the net multiplier back into its sides and moves the nodes
+    by that same change: a plain sum over-shoots by up to a node's face count, a
+    divergent iteration on a triangle mesh, while the scaled change keeps
+    multipliers and motion consistent, so a compliant face settles at its
+    compliance.
     """
     if not isinstance(iterations, (int, np.integer)) or isinstance(iterations, bool) or iterations < 0:
         raise ValueError('expected nonnegative integer iterations')
@@ -92,17 +96,20 @@ def pbd_weave_lock(timestep, position, velocity, acceleration, inv_mass, materia
         old = multiplier[..., 0] - multiplier[..., 1]
         free = angle - response * old
         excess = np.stack((low - free, free - high), axis=-1)
-        multiplier = np.divide(np.maximum(excess, 0), response[..., None] + alpha,
-                               out=np.zeros_like(multiplier), where=response[..., None] > 0)
-        delta = multiplier[..., 0] - multiplier[..., 1] - old
-        total = np.zeros_like(projected)
-        np.add.at(total, (slice(None), triangles), (weights * delta[..., None])[..., None] * gradient)
+        target = np.divide(np.maximum(excess, 0), response[..., None] + alpha,
+                           out=np.zeros_like(multiplier), where=response[..., None] > 0)
         # A face counts whenever it has a response (disabled faces have none), bound or not: a count that
         # depended on the band would jump when an angle sits at a bound.
         count = np.zeros(projected.shape[:-1], projected.dtype)
         solved = (response > 0).astype(projected.dtype)
         np.add.at(count, (slice(None), triangles), np.broadcast_to(solved[..., None], solved.shape + (3,)))
-        total *= np.reciprocal(np.maximum(count, 1))[..., None]
+        # The net multiplier moves by the scaled change and splits back into its lower and upper sides, so at
+        # most one side stays positive.
+        delta = (target[..., 0] - target[..., 1] - old) * pbd_row_scale(count[:, triangles], projected.dtype)
+        net = old + delta
+        multiplier = np.stack((np.where(net > 0, net, 0), np.where(net < 0, -net, 0)), axis=-1)
+        total = np.zeros_like(projected)
+        np.add.at(total, (slice(None), triangles), (weights * delta[..., None])[..., None] * gradient)
         np.add(projected, total, out=projected, where=total != 0)
     recovered = pbd_velocity_recovery(dt, position, projected, inv_mass, valid)
     return WeaveLockStep(prediction.predicted_position, projected, recovered, multiplier, angle)

@@ -1,4 +1,4 @@
-"""Resident Jacobi projections for runtime particle regions, averaged per particle."""
+"""Resident Jacobi projections for runtime particle regions, each region scaled by its members' region count."""
 
 from types import SimpleNamespace
 
@@ -8,7 +8,6 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
-from neuron_sim.pbd.core.pbd_correction_gather import emit_average
 from neuron_sim.primitives.prim_recip import emit_recip, emit_recip_or
 from neuron_sim.types import Binding
 
@@ -107,6 +106,25 @@ def _counts(cx, dynamic):
     return count
 
 
+def _scales(cx, count):
+    """(R,1) reciprocal of the largest count among each region's members, one where all are zero."""
+    packed = _pack(cx, count)
+    wide = cx.binary('copy', cx.fields['membership'])
+    cx.issue('mul_rows', wide, wide, packed)
+    cx.release(packed)
+    cx.issue('neg', wide, wide)
+    largest = cx.temp(wide.shape[0], 1)
+    cx.issue('min_cols', largest, wide)
+    cx.release(wide)
+    cx.issue('neg', largest, largest)
+    none = cx.binary('le', largest, 0.)
+    cx.issue('add', largest, largest, none)
+    cx.release(none)
+    scale = cx.binary('recip_exact', largest)
+    cx.release(largest)
+    return scale
+
+
 def _gather(cx, columns, values):
     result = cx.binary('mul_rows', columns[0], values.rows(0, 1))
     for region, column in enumerate(columns[1:], 1):
@@ -161,7 +179,14 @@ def emit(cx, model, constants):
     cx.release(mobility)
     centroid, multiplier = fields['centroid'], fields['multiplier']
     cx.issue('fill', multiplier, multiplier, 0.)
+    # A region's change is scaled by the reciprocal of the largest solved-region count among its mobile members, for
+    # the multiplier, the reaction and the motion alike: a plain sum over-shoots by up to a particle's region count.
     count = _counts(cx, dynamic)
+    scale = _scales(cx, count)
+    cx.release(count)
+    for axis in range(3):
+        cx.issue('mul', inverse.cols(axis), inverse.cols(axis), scale)
+    cx.release(scale)
     for _ in range(iterations):
         _centroid(cx, weights, projected, centroid)
         residual = cx.binary('sub', centroid, goal)
@@ -173,10 +198,9 @@ def emit(cx, model, constants):
         cx.issue('add', multiplier, multiplier, change)
         correction = _gather(cx, columns, change)
         cx.release(change)
-        emit_average(cx, correction, count)
         cx.issue('add', projected, projected, correction)
         cx.release(correction)
-    for tile in (*columns, inverse, alpha, count):
+    for tile in (*columns, inverse, alpha):
         cx.release(tile)
     _centroid(cx, weights, projected, centroid)
     cx.issue('sub', fields['error'], centroid, goal)

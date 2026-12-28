@@ -1,4 +1,5 @@
-"""Resident Jacobi XPBD projection, averaged per node, with per-environment reference hinge operators."""
+"""Resident Jacobi XPBD projection, each hinge scaled by its nodes' hinge count, with per-environment reference hinge
+operators."""
 
 from types import SimpleNamespace
 from typing import NamedTuple
@@ -9,7 +10,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
-from neuron_sim.pbd.core.pbd_correction_gather import emit_average, emit_count
+from neuron_sim.pbd.core.pbd_correction_gather import emit_count, emit_row_scale
 from neuron_sim.primitives.vector_math.kernel import _release, emit_cross, emit_dot3
 from neuron_sim.primitives.prim_recip import emit_div
 from neuron_sim.primitives.prim_rsqrt import emit_rsqrt
@@ -147,6 +148,12 @@ def _iteration(cx, hinges, stencil, scale, weights, alpha):
     _release(cx, zero, response, residual, solve)
     delta = emit_div(cx, numerator, safe)
     _release(cx, numerator, safe)
+    # A hinge's change is scaled by the reciprocal of the largest solved-hinge count among its nodes, for the
+    # multiplier and the motion alike: a plain sum over-shoots by up to a node's hinge count, a divergent iteration.
+    factor = emit_row_scale(cx, count, hinges)
+    cx.release(count)
+    cx.issue('mul', delta, delta, factor)
+    cx.release(factor)
     cx.issue('add', multiplier, multiplier, delta)
     for gradient, weight in zip(gradients, weights, strict=True):
         factor = cx.binary('mul', delta, weight)
@@ -159,10 +166,6 @@ def _iteration(cx, hinges, stencil, scale, weights, alpha):
             target = change.rows(int(node), 1)
             cx.issue('add', target, target, gradient.rows(row, 1))
     _release(cx, *gradients)
-    # Each node moves by the mean of its solved hinges' corrections (the multipliers above keep the full delta):
-    # a plain sum over-shoots by up to the node's hinge count, a divergent iteration on a mesh.
-    emit_average(cx, change, count)
-    cx.release(count)
     updated = cx.binary('add', position, change)
     cx.issue('mask_bits', change, change, 0x7fffffff)
     cx.issue('copy_if', position, updated, change)

@@ -45,7 +45,7 @@ def test_closed_form(dtype, before, after, policy, left_weight):
                            np.array([[before]], dtype), np.array([[True]]), np.array([[-.25]], dtype))
     result = pbd_compliance_switch(.25, **data, iterations=3, history=history)
     assert result.claimed_slot.item() == (0 if policy == KEEP_FORCE else -1)
-    assert result.initial_multiplier.item() == (-.0625 if policy == KEEP_FORCE else 0)
+    assert result.initial_multiplier.item() == (-.03125 if policy == KEEP_FORCE else 0)  # half of -.25 / 4
     assert result.history.valid.item() == (policy != DISABLE)
     assert history.compliance.item() == before and history.valid.item()
     assert result.history.compliance.item() == after
@@ -78,7 +78,19 @@ def _scalar(data, duration, rounds, history):
             for old in np.flatnonzero(history.valid[env]):
                 key = (history.constraint_id[env, old], frozenset(history.endpoints[old]),
                        history.rest_length[env, old])
-                previous[key] = old, float(history.multiplier[env, old]) / float(history.timestep)**2
+                # Half the force-preserving seed (see pbd_frame_history).
+                previous[key] = old, float(history.multiplier[env, old]) / float(history.timestep)**2 / 2
+        # Claims at the prediction; each seed then takes one over the largest number of claimed rows at its
+        # movable nodes (the seed moves them all at once).
+        hits = np.zeros(len(nodes))
+        for slot, (left, right) in enumerate(data['endpoints']):
+            key = (data['constraint_id'][env, slot], frozenset((left, right)), float(data['rest_length'][env, slot]))
+            if (rounds and data['policy'][env, slot] == KEEP_FORCE and key in previous
+                    and data['constraint_valid'][env, slot] and data['valid'][env, [left, right]].all()
+                    and math.dist(nodes[left], nodes[right]) and weights[env, left] + weights[env, right]):
+                claimed[env, slot] = previous[key][0]
+                hits[[left, right]] += 1
+        hits[~moving[env]] = 0
         for sweep in range(rounds + 1):
             for slot, (left, right) in enumerate(data['endpoints']):
                 mode = data['policy'][env, slot]
@@ -92,10 +104,10 @@ def _scalar(data, duration, rounds, history):
                     continue
                 rest = float(data['rest_length'][env, slot])
                 if sweep == 0:
-                    key = (data['constraint_id'][env, slot], frozenset((left, right)), rest)
-                    if not rounds or mode != KEEP_FORCE or key not in previous:
+                    if claimed[env, slot] < 0:
                         continue
-                    claimed[env, slot], change = previous[key]
+                    change = previous[(data['constraint_id'][env, slot], frozenset((left, right)), rest)][1]
+                    change /= max(hits[left], hits[right], 1)
                     initial[env, slot] = duration**2 * change
                 else:
                     solved[env, slot] = True

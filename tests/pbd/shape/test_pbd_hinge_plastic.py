@@ -165,17 +165,20 @@ def _replay(case, result, dtype, rows=slice(None)):
                 break
             gradient = _gradient(points)
             response = np.einsum('ehi,ehij,ehij->eh', weights, gradient, gradient)
-            delta = (target - angle - alpha * multiplier) / (response + alpha)
-            multiplier += delta
-            # Each node moves by the mean of its solved hinges' corrections (the multiplier keeps the full change);
-            # the plain sum over-shoots a node with several hinges, which diverges on a mesh.
-            moves = np.zeros_like(position)
+            # A hinge's change is scaled by the reciprocal of the largest solved-hinge count among its nodes, for the
+            # multiplier and the motion alike: the plain sum over-shoots a node with several hinges, which diverges
+            # on a mesh, and scaling only the motion would soften a compliant hinge.
             counts = np.zeros(position.shape[:2])
+            for slot, indices in enumerate(hinges):
+                counts[:, indices] += (response[:, slot] > 0)[:, None]
+            delta = (target - angle - alpha * multiplier) / (response + alpha)
+            delta /= np.maximum(counts[:, hinges].max(axis=-1), 1)
+            multiplier += delta
+            moves = np.zeros_like(position)
             for slot, indices in enumerate(hinges):
                 for corner, node in enumerate(indices):
                     moves[:, node] += (mass[:, node] * delta[:, slot])[:, None] * gradient[:, slot, corner]
-                    counts[:, node] += response[:, slot] > 0
-            position += moves / np.maximum(counts, 1)[..., None]
+            position += moves
         velocity = (position - start) / step
     for actual, expected in [(result.predicted_position, predicted), (result.position, position),
                              (result.multiplier, multiplier), (result.history.angle, angle),

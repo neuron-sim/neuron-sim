@@ -88,10 +88,12 @@ def _replay(data):
     for env, nodes in enumerate(result):
         for sweep in range(data['iterations'] + 1):
             snapshot = nodes.copy()
-            # Each node moves by the mean of its solved pairs' corrections: the plain sum over-shoots a node with
-            # several pairs, which diverges on a mesh.
+            # A pair's change is scaled by the reciprocal of the largest solved-pair count among its nodes, for the
+            # multiplier and the motion alike: the plain sum over-shoots a node with several pairs, which diverges on
+            # a mesh, and scaling only the motion would soften a compliant pair.
             moves = np.zeros_like(nodes)
             counts = np.zeros(len(nodes))
+            rows = []
             for row, pair in enumerate(data['bindings']):
                 if not data['constraint_valid'][env, row] or not data['valid'][env, pair].all():
                     continue
@@ -101,14 +103,16 @@ def _replay(data):
                 inactive[env, row] = response == 0
                 if not response or sweep == data['iterations']:
                     continue
+                counts[pair.flat] += 1
+                rows.append((row, pair, height, gradient, response))
+            for row, pair, height, gradient, response in rows:
                 alpha = float(data['compliance'][env, row]) / dt**2
                 error = height - float(data['thickness'][env, row])
-                change = -(error + alpha * multiplier[env, row]) / (response + alpha)
+                change = -(error + alpha * multiplier[env, row]) / (response + alpha) / counts[pair.flat].max()
                 multiplier[env, row] += change
                 for node, grad in zip(pair.flat, gradient, strict=True):
                     moves[node] += mass[env, node] * change * grad
-                    counts[node] += 1
-            nodes += moves / np.maximum(counts, 1)[:, None]
+            nodes += moves
     velocity = np.zeros_like(result)
     velocity[moving] = (result[moving] - original[moving]) / dt
     return predicted, result, velocity, gap, multiplier, inactive

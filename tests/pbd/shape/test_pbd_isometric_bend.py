@@ -111,22 +111,26 @@ def _replay(case):
         for slot, nodes in enumerate(case['hinges']):
             target[env, slot] = _rank_one_energy(matrices[slot], matrices[slot] @ rest[env, nodes])
         for _ in range(case['iterations']):
-            # Each node moves by the mean of its solved hinges' corrections (the multiplier keeps the full delta);
-            # the plain sum over-shoots a node with several hinges, which diverges on a mesh.
+            # A hinge's change is scaled by the reciprocal of the largest solved-hinge count among its nodes, for the
+            # multiplier and the motion alike: the plain sum over-shoots a node with several hinges, which diverges
+            # on a mesh, and scaling the motion alone would soften a compliant hinge.
             change = np.zeros_like(points)
             counts = np.zeros(len(points))
+            rows = []
             for slot, nodes in enumerate(case['hinges']):
                 matrix = matrices[slot]
                 gradient = matrix @ points[nodes]
                 residual = _rank_one_energy(matrix, gradient) - target[env, slot]
                 response = sum(weights[env, node] * (row @ row) for node, row in zip(nodes, gradient, strict=True))
+                counts[nodes] += response > 0
+                rows.append((slot, nodes, gradient, residual, response))
+            for slot, nodes, gradient, residual, response in rows:
                 soft = alpha[env, slot]
-                delta = -(residual + soft * multiplier[env, slot]) / (response + soft)
+                delta = -(residual + soft * multiplier[env, slot]) / (response + soft) / max(counts[nodes].max(), 1)
                 multiplier[env, slot] += delta
                 for node, row in zip(nodes, gradient, strict=True):
                     change[node] += weights[env, node] * delta * row
-                    counts[node] += response > 0
-            points += change / np.maximum(counts, 1)[:, None]
+            points += change
     return predicted, projected, (projected - original) / step, multiplier, target
 
 

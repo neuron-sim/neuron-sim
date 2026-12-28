@@ -348,15 +348,20 @@ def test_two_frames(dtype, count, durations, rewire):
     load = np.zeros_like(source.position)
     load[:, :, 0] = np.arange(count)[:, None] / 1024 - .0625
     for frame, duration in enumerate(durations):
-        seed = force * duration**2
-        free, points, speeds, multiplier = _line_step(binding, points, speeds, load[:, :, 0], duration, seed)
-        result = advance(state, duration, load, 2)
-        state = result.state
         slots = np.tile(np.arange(3, dtype=np.intp), (count, 1))
         if not frame:
             slots[mask] = -1
             if rewire:
                 slots[:, 1] = -1
+        # Half the force-preserving seed (see pbd_frame_history), over the most claimed rows at a movable node.
+        hits = np.zeros((count, len(binding.inv_mass)))
+        for slot, pair in enumerate(binding.endpoints):
+            hits[:, pair] += (slots[:, slot] >= 0)[:, None]
+        hits[:, binding.inv_mass == 0] = 0
+        seed = force * duration**2 / 2 / np.maximum(hits[:, binding.endpoints].max(axis=-1), 1)
+        free, points, speeds, multiplier = _line_step(binding, points, speeds, load[:, :, 0], duration, seed)
+        result = advance(state, duration, load, 2)
+        state = result.state
         _exact(result.claimed_slot, slots)
         assert not result.initial_multiplier[slots < 0].any()
         _exact(state.history_valid, np.ones((count, 3), bool))

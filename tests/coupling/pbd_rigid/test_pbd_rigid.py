@@ -48,6 +48,13 @@ def _recover(ledger, meta, edges, reset, selected, last, old_compliance):
                 ratio = float(old_compliance[source]) / edges['compliance'][key].item()
                 seed[key] = last['distance_multiplier'][source].item() * ratio
             ledger[env][link] = ledger[env][edge] = slot
+    # Half the force-preserving seed, over the most claimed rows at a movable node of the row (the seed moves
+    # every row at once; see pbd_frame_history).
+    hits = np.zeros(edges['inv_mass'].shape)
+    for slot, pair in enumerate(edges['endpoints']):
+        hits[:, pair] += (distance[:, slot] >= 0)[:, None]
+    hits *= edges['valid'] & (edges['inv_mass'] > 0)
+    seed *= .5 / np.maximum(hits[:, edges['endpoints']].max(axis=-1), 1)
     old_compliance[selected] = edges['compliance'][selected]
     return dict(distance_slot=distance, distance_seed=seed, claimed_slot=slots, previous_multiplier=previous)
 

@@ -51,10 +51,12 @@ def _reference(timestep, position, velocity, acceleration, inv_mass, rest_cosine
     for env in range(len(position)):
         for _ in range(iterations):
             previous = current[env].copy()
-            # Each node moves by the mean of its solved rows' corrections; the plain sum over-shoots a node with
-            # several rows, which diverges on a mesh.
+            # Each row's step is scaled by the reciprocal of the largest solved-row count among its nodes: the plain
+            # sum over-shoots a node with several rows, which diverges on a mesh; one scale per row keeps its
+            # correction momentum-balanced.
             moves = np.zeros_like(previous)
             counts = np.zeros(len(previous))
+            rows = []
             for slot, triple in enumerate(endpoints):
                 if not constraint_valid[env, slot] or not all(valid[env, triple]):
                     continue
@@ -66,11 +68,13 @@ def _reference(timestep, position, velocity, acceleration, inv_mass, rest_cosine
                 norm = sum(inv_mass[env, node] * (grad @ grad) for node, grad in zip(triple, derivative, strict=True))
                 if norm == 0:
                     continue
-                residual = _cosine(triangle) - rest_cosine[env, slot]
+                counts[triple] += 1
+                rows.append((slot, triple, triangle, derivative, norm))
+            for slot, triple, triangle, derivative, norm in rows:
+                residual = (_cosine(triangle) - rest_cosine[env, slot]) / norm / counts[triple].max()
                 for side, node in enumerate(triple):
-                    moves[node] -= derivative[side] * inv_mass[env, node] * residual / norm
-                    counts[node] += 1
-            current[env] += moves / np.maximum(counts, 1)[:, None]
+                    moves[node] -= derivative[side] * inv_mass[env, node] * residual
+            current[env] += moves
     recovered = np.zeros_like(current)
     recovered[moving] = (current[moving] - position[moving]) / timestep
     return predicted, current, recovered
@@ -122,9 +126,9 @@ def test_shared_vertex_mean(dtype):
     inputs['constraint_valid'][0, 2] = False
     inputs['inv_mass'][0, [0, 2, 3]] = 0
     result = _check(inputs)
-    # The two right angles at the vertex move it by (-1, -1, 0) / 4 and (0, -1, -1) / 4; each node moves by the
-    # mean of its solved rows' corrections (the plain sum over-shoots a node with several rows, which diverges on
-    # a mesh), so the vertex moves by half their sum.
+    # The two right angles at the vertex move it by (-1, -1, 0) / 4 and (0, -1, -1) / 4; both rows share nodes 1
+    # and 2 (two solved rows each), so each row's step is halved (the plain sum over-shoots a node with several rows,
+    # which diverges on a mesh) and the vertex moves by half their sum.
     np.testing.assert_array_equal(result.position[0, 1], [-0.125, -0.25, -0.125])
     np.testing.assert_array_equal(result.velocity[0, 1], [-0.5, -1, -0.5])
 
@@ -311,7 +315,7 @@ class AngleCases:
         inputs['constraint_valid'][0, 2] = False
         inputs['inv_mass'][0, [0, 2, 3]] = 0
         _, position, velocity = _run(launch, inputs)
-        # Each node moves by the mean of its solved rows' corrections; the plain sum (-1, -2, -1) / 4 over-shoots a
+        # Both rows share nodes 1 and 2, so each row's step is halved; the plain sum (-1, -2, -1) / 4 over-shoots a
         # node with several rows, which diverges on a mesh.
         np.testing.assert_array_equal(position[0, 1], [-0.125, -0.25, -0.125])
         np.testing.assert_array_equal(velocity[0, 1], [-0.5, -1, -0.5])

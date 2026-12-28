@@ -1,4 +1,5 @@
-"""Resident Jacobi XPBD projection for angles between directed particle pairs, averaged per particle."""
+"""Resident Jacobi XPBD projection for angles between directed particle pairs, each row scaled by its particles'
+row count."""
 
 from math import isfinite, pi
 from types import SimpleNamespace
@@ -10,7 +11,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
-from neuron_sim.pbd.core.pbd_correction_gather import emit_average, emit_count
+from neuron_sim.pbd.core.pbd_correction_gather import emit_count, emit_row_scale
 from neuron_sim.pbd.core.pbd_velocity_recovery import kernel as pbd_velocity_recovery
 from neuron_sim.primitives.vector_math.kernel import emit_cross, emit_dot3
 from neuron_sim.primitives.prim_recip import emit_div, emit_recip
@@ -109,26 +110,30 @@ def _geometry(cx, position, nodes):
     return angle, gradients
 
 
-def _residual(cx, value, lower, upper, *, correction=False):
+def _residual(cx, value, lower, upper):
     below = cx.binary('greater', lower, value)
     above = cx.binary('greater', value, upper)
     clipped = cx.select(below, lower, value)
     cx.issue('copy_if', clipped, upper, above)
     cx.release(below)
     cx.release(above)
-    if correction:
-        cx.issue('sub', clipped, clipped, value)
-    else:
-        cx.issue('sub', clipped, value, clipped)
+    cx.issue('sub', clipped, value, clipped)
     return clipped
 
 
-def _commit(cx, position, nodes, gradients, weights, delta, solvable):
-    """Move each particle by its summed corrections over its count of solvable rows; a slot of the second pair
+def _row_scale(cx, position, nodes, solvable):
+    """Scale of each row: one over the largest count of solvable rows among its particles; a slot of the second pair
     that repeats a particle of the first pair is not counted again, as in the reference."""
     count = cx.binary('fill', position.cols(0), 0.)
     slots = [[int(node) for index, node in enumerate(row) if index < 2 or node not in row[:2]] for row in nodes]
     emit_count(cx, count, solvable, slots)
+    scale = emit_row_scale(cx, count, nodes)
+    cx.release(count)
+    return scale
+
+
+def _commit(cx, position, nodes, gradients, weights, delta):
+    """Move each particle by the sum of its rows' (already scaled) corrections."""
     total = cx.binary('fill', position, 0.)
     for gradient, weight in zip(gradients, weights, strict=True):
         factor = cx.binary('mul', weight, delta)
@@ -138,8 +143,6 @@ def _commit(cx, position, nodes, gradients, weights, delta, solvable):
         for node, gradient in zip(endpoints, gradients, strict=True):
             target = total.rows(int(node), 1)
             cx.issue('add', target, target, gradient.rows(row, 1))
-    emit_average(cx, total, count)
-    cx.release(count)
     updated = cx.binary('add', position, total)
     magnitude = cx.binary('abs', total)
     cx.issue('fill', total, total, 0.)
@@ -192,19 +195,37 @@ def _project(cx, nodes, iterations):
         else:
             free = cx.binary('mul', response, multiplier)
             cx.issue('sub', free, angle, free)
-            residual = _residual(cx, free, lower, upper, correction=True)
-            cx.release(free)
             cx.issue('add', response, response, alpha)
             safe = cx.select(solvable, response, 1.)
-            quotient = emit_div(cx, residual, safe, exact=True)
-            cx.release(residual)
-            cx.release(safe)
-            updated = cx.select(solvable, quotient, 0.)
-            cx.release(quotient)
-            delta = cx.binary('sub', updated, multiplier)
-            cx.issue('copy', multiplier, updated)
+            # A row's change toward each bound is scaled by the reciprocal of the largest solvable-row count among its
+            # particles before the sign clamp, for the multiplier and the motion alike.
+            scale = _row_scale(cx, position, nodes, solvable)
+            trials = []
+            for bound in (lower, upper):
+                gap = cx.binary('sub', bound, free)
+                trial = emit_div(cx, gap, safe, exact=True)
+                cx.release(gap)
+                cx.issue('sub', trial, trial, multiplier)
+                cx.issue('mul', trial, trial, scale)
+                cx.issue('add', trial, trial, multiplier)
+                trials.append(trial)
+            for tile in (free, safe, scale):
+                cx.release(tile)
+            low, high = trials
+            zero = cx.binary('fill', low, 0.)
+            pushing = cx.binary('greater', low, zero)
+            updated = cx.select(pushing, low, 0.)
+            cx.issue('greater', pushing, zero, high)
+            pulling = cx.select(pushing, high, 0.)
+            cx.issue('add', updated, updated, pulling)
+            for tile in (zero, pushing, pulling, low, high):
+                cx.release(tile)
+            gated = cx.select(solvable, updated, 0.)
             cx.release(updated)
-            _commit(cx, position, nodes, gradients, weights, delta, solvable)
+            delta = cx.binary('sub', gated, multiplier)
+            cx.issue('copy', multiplier, gated)
+            cx.release(gated)
+            _commit(cx, position, nodes, gradients, weights, delta)
             cx.release(delta)
         for tile in (angle, response, solvable, *gradients):
             cx.release(tile)
