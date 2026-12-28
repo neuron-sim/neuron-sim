@@ -42,6 +42,11 @@ def pbd_weave_lock(timestep, position, velocity, acceleration, inv_mass, materia
     has two directed UV rows (E,F,2,2) and bounds (E,F). Compliance and
     nonnegative multipliers (E,F,2) are ordered lower, upper. Multipliers
     start at zero each step. Disabled and singular faces report zero angles.
+    Each Jacobi round sums the incident corrections of a node and divides the
+    sum by the number of faces at the node with a response, inside the band or
+    not (times the reciprocal of the count): a plain sum over-shoots by up to
+    a node's face count, a divergent iteration on a triangle mesh. Multipliers
+    stay unaveraged.
     """
     if not isinstance(iterations, (int, np.integer)) or isinstance(iterations, bool) or iterations < 0:
         raise ValueError('expected nonnegative integer iterations')
@@ -92,6 +97,12 @@ def pbd_weave_lock(timestep, position, velocity, acceleration, inv_mass, materia
         delta = multiplier[..., 0] - multiplier[..., 1] - old
         total = np.zeros_like(projected)
         np.add.at(total, (slice(None), triangles), (weights * delta[..., None])[..., None] * gradient)
+        # A face counts whenever it has a response (disabled faces have none), bound or not: a count that
+        # depended on the band would jump when an angle sits at a bound.
+        count = np.zeros(projected.shape[:-1], projected.dtype)
+        solved = (response > 0).astype(projected.dtype)
+        np.add.at(count, (slice(None), triangles), np.broadcast_to(solved[..., None], solved.shape + (3,)))
+        total *= np.reciprocal(np.maximum(count, 1))[..., None]
         np.add(projected, total, out=projected, where=total != 0)
     recovered = pbd_velocity_recovery(dt, position, projected, inv_mass, valid)
     return WeaveLockStep(prediction.predicted_position, projected, recovered, multiplier, angle)

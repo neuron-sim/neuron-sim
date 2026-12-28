@@ -49,7 +49,10 @@ def pbd_shear(timestep, position, velocity, acceleration, inv_mass, material, co
 
     Shared (F,3) indices correspond to (E,F,3,2) material coordinates.
     Compliance and enable bits are (E,F). Multipliers start at zero each
-    step. Each round sums incident face corrections before moving nodes.
+    step. Each round sums the face corrections at a node and divides the sum
+    by the number of faces with a response at the node: a plain sum
+    over-shoots by up to a node's face count, a divergent iteration on a
+    triangle mesh. Multipliers stay unaveraged.
     """
     if not isinstance(iterations, (int, np.integer)) or isinstance(iterations, bool) or iterations < 0:
         raise ValueError('expected a nonnegative integer iteration count')
@@ -87,6 +90,9 @@ def pbd_shear(timestep, position, velocity, acceleration, inv_mass, material, co
         corrections = (delta[..., None] * weights)[..., None] * gradients
         total = np.zeros_like(projected)
         np.add.at(total, (slice(None), triangles), corrections)
+        count = np.zeros(projected.shape[:-1], projected.dtype)
+        np.add.at(count, (slice(None), triangles), np.broadcast_to((response > 0)[..., None], response.shape + (3,)))
+        total *= np.reciprocal(np.maximum(count, 1))[..., None]
         np.add(projected, total, out=projected, where=total != 0)
     recovered = pbd_velocity_recovery(dt, prediction.original_position, projected, inv_mass, valid)
     return ShearStep(prediction.predicted_position, projected, recovered, multiplier)

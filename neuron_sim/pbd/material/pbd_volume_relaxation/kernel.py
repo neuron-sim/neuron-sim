@@ -1,4 +1,4 @@
-"""Resident tetrahedral material history and synchronous XPBD projections."""
+"""Resident tetrahedral material history and synchronous XPBD projections, averaged per node."""
 
 import nki
 import nki.isa as nisa
@@ -6,6 +6,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
+from neuron_sim.pbd.core.pbd_correction_gather import emit_average, emit_count
 from neuron_sim.primitives.vector_math.kernel import emit_dot3
 from neuron_sim.pbd.core.pbd_volume.kernel import _geometry
 from neuron_sim.primitives.prim_recip import emit_div, emit_recip
@@ -169,6 +170,12 @@ def _project(cx, nodes, gradients, weights, response, alpha):
         for node, move in zip(cell, gradients, strict=True):
             target = total.rows(int(node), 1)
             cx.issue('add', target, target, move.rows(index, 1))
+    solved = cx.binary('copy', solvable)
+    count = cx.binary('fill', fields['inv_mass'], 0.)
+    emit_count(cx, count, solved, nodes)
+    cx.release(solved)
+    emit_average(cx, total, count)
+    cx.release(count)
     updated = cx.binary('add', position, total)
     cx.issue('copy_if', position, updated, total)
     _release(cx, total, updated)

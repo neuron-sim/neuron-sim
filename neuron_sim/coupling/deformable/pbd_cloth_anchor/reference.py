@@ -97,6 +97,12 @@ def pbd_cloth_anchor(timestep, position, velocity, acceleration, inv_mass, valid
     Pass only the previous snapshot to warm start. A degenerate prediction
     disables the link for this step; once accepted the affine point remains
     defined even through collapse, but a collapsed exit cannot seed history.
+    Each round (and the warm start) sums the incident corrections of a node
+    and divides the sum by the number of solved links at the node, whatever
+    their gap (times the reciprocal of the count); a link counts once at its
+    particle and once at each face node. A plain sum over-shoots by up to a
+    node's link count, a divergent iteration on a mesh. Multipliers and
+    reactions keep the full corrections.
     Reaction is the support force opposing fixed-node load. response is the
     unsoftened inverse effective mass; delta_multiplier is (E,round,C,3).
     """
@@ -171,8 +177,17 @@ def pbd_cloth_anchor(timestep, position, velocity, acceleration, inv_mass, valid
         np.add.at(cloth_total, triangle, -bary[..., None] * change[:, None])
         return total, cloth_total
 
+    # Links solved this step, at their particle and at each face node: positions move by the mean correction.
+    hits = (mass > 0).astype(dtype)
+    count, cloth_count = np.zeros(projected.shape[:-1], dtype), np.zeros(cloth.shape[:-1], dtype)
+    np.add.at(count, point, hits)
+    np.add.at(cloth_count, triangle, np.broadcast_to(hits[:, None], corners.shape))
+    share, cloth_share = (np.reciprocal(np.maximum(value, 1))[..., None] for value in (count, cloth_count))
+
     def apply(change):
         total, cloth_total = scatter(change)
+        total *= share
+        cloth_total *= cloth_share
         projected[free.dynamic] += inv_mass[free.dynamic, None] * total[free.dynamic]
         cloth[fabric.dynamic] += cloth_inv_mass[fabric.dynamic, None] * cloth_total[fabric.dynamic]
         multiplier[env, link] += change

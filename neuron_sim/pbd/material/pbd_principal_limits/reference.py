@@ -64,8 +64,13 @@ def pbd_principal_limits(timestep, position, velocity, acceleration, inv_mass, r
 
     Optional (T,3,3) rows are orthonormal reference axes, defaulting to xyz.
     Bounds, compliance and signed multipliers (positive for lower) are (E,T,3).
-    Jacobi rounds sum all incident loads. Reaction is the balancing support
-    force on fixed nodes. Immobile axes are excluded; singular active sets
+    Each Jacobi round sums the loads at a node and divides the sum by the
+    number of enabled rows with a response at the node, binding or not: a
+    tet's three coupled axes are one row, counted when any axis has a
+    positive response, solved or skipped. A plain sum over-shoots by up to
+    a node's row count, a divergent iteration on a tet mesh. Multipliers
+    and the reaction, the balancing support force on fixed nodes, take the
+    unaveraged loads. Immobile axes are excluded; singular active sets
     may reduce to a feasible subset, otherwise the block keeps its old state.
     no_response marks enabled elements skipped in any round. Invalid numeric
     particle or enabled limit data zero the entire environment and set bad_env.
@@ -127,7 +132,10 @@ def pbd_principal_limits(timestep, position, velocity, acceleration, inv_mass, r
         load = np.zeros_like(projected)
         delta = updated - multiplier
         np.add.at(load, (slice(None), tets), (delta[..., None, None] * gradients).sum(axis=2))
-        change = weights[..., None] * load
+        solved = enabled & (response.diagonal(axis1=-2, axis2=-1) > 0).any(axis=-1)
+        count = np.zeros(projected.shape[:-1], dtype)
+        np.add.at(count, (slice(None), tets), np.broadcast_to(solved[..., None], solved.shape + (4,)))
+        change = weights[..., None] * (load * np.reciprocal(np.maximum(count, 1))[..., None])
         np.add(projected, change, out=projected, where=change != 0)
         reaction[prediction.fixed] -= load[prediction.fixed]
         multiplier = updated

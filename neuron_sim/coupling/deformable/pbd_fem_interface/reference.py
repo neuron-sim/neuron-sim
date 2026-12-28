@@ -32,13 +32,21 @@ class _Side(NamedTuple):
     weight: np.ndarray
     response: np.ndarray
     mass: np.ndarray
+    share: np.ndarray | None = None
 
     def sample_points(self):
         return (self.weight[..., None] * self.position[self.vertices]).sum(axis=1)
 
+    def solving(self, solved):
+        """Attach each node's reciprocal count of the solved rows (R,) incident to it, one where there are none."""
+        count = np.zeros(self.position.shape[:-1], self.position.dtype)
+        np.add.at(count, self.vertices, np.broadcast_to(solved[:, None], self.weight.shape).astype(count.dtype))
+        return self._replace(share=np.reciprocal(np.maximum(count, 1))[..., None])
+
     def apply(self, change):
         correction = np.zeros_like(self.position)
         np.add.at(correction, self.vertices, self.response[..., None] * change[:, None, :])
+        correction *= self.share
         np.add(self.position, correction, out=self.position, where=correction != 0)
 
 
@@ -93,8 +101,12 @@ def pbd_fem_interface(
 
     Pass the last multiplier (E,C,3), history_valid and step for warm starts;
     callers clear validity on slot, material or identity changes. Apply the
-    dt²-rescaled seed once before snapshot zero. Each Jacobi round sums
-    corrections in ascending slot then local index order, without averaging.
+    dt²-rescaled seed once before snapshot zero. Each Jacobi round (and the
+    seed) sums corrections in ascending slot then local index order and
+    divides each node's sum by the number of responsive ties at the node,
+    whatever their gap (times the reciprocal of the count): a plain sum
+    over-shoots by up to a node's tie count, a divergent iteration on a mesh.
+    Multipliers keep the full corrections.
     Anchors, PBD minus FEM gap and lambda are (E,R+1,C,3) committed snapshots;
     delta[:,r] takes snapshot r to r+1. Zero rounds discard all history.
     """
@@ -123,6 +135,7 @@ def pbd_fem_interface(
     fem = _side(fem_pos, fem_inv_mass, fem_nodes, fem_weights, active)
     mass = pbd.mass + fem.mass
     responsive = mass > 0
+    pbd, fem = (side.solving(responsive[active]) for side in (pbd, fem))
     material = np.broadcast_to(np.asarray(compliance, dtype=dtype), shape)
     if not np.all(np.isfinite(material[active]) & (material[active] >= 0)):
         raise ValueError('expected finite nonnegative compliance')

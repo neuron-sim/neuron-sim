@@ -1,4 +1,4 @@
-"""Resident regional material growth followed by coupled Jacobi projections."""
+"""Resident regional material growth followed by coupled Jacobi projections averaged per node."""
 
 from math import factorial
 from typing import NamedTuple
@@ -9,6 +9,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
+from neuron_sim.pbd.core.pbd_correction_gather import emit_average, emit_count
 from neuron_sim.primitives.vector_math.kernel import _release, _scale, emit_dot3
 from neuron_sim.pbd.core.pbd_area_step.kernel import _geometry
 from neuron_sim.pbd.core.pbd_distance.kernel import _normalize
@@ -193,6 +194,9 @@ def _solve(cx, area, gradients, weights):
     _release(cx, product, squared, det)
     first = _positive(cx, diagonal)
     second = _positive(cx, axial)
+    # One row per face: the two constraints are one joint solve, counted when either has a response.
+    solved = cx.binary('add', first, second)
+    cx.issue('ge', solved, solved, 0.5)
     cx.issue('copy_if', second, independent, first)
     cx.issue('sub', area, cx.fields['rest_area'], area)
     stretch = cx.binary('offset', cx.fields['stretch'], -1.)
@@ -210,7 +214,7 @@ def _solve(cx, area, gradients, weights):
         cx.issue('mul', value, value, inverse)
         delta.append(value)
     _release(cx, *diag, *rhs, coupling, determinant, positive, inverse)
-    return delta
+    return delta, solved
 
 
 def _project(cx, nodes, coefficients, weights, mass, fixed):
@@ -222,7 +226,7 @@ def _project(cx, nodes, coefficients, weights, mass, fixed):
     tangent = _sample(cx, nodes, coefficients, False)
     gradients = [(normal, _scale(cx, factor, tangent)) for normal, factor in zip(normals, coefficients, strict=True)]
     cx.release(tangent)
-    left, right = _solve(cx, area, gradients, weights)
+    (left, right), solved = _solve(cx, area, gradients, weights)
     moves = []
     for normal, axial in gradients:
         moves.append(_combine(cx, left, normal, right, axial))
@@ -239,6 +243,11 @@ def _project(cx, nodes, coefficients, weights, mass, fixed):
     for axis in range(3):
         cx.issue('copy_if', reaction.cols(axis), load.cols(axis), fixed)
         cx.issue('mul', total.cols(axis), total.cols(axis), mass)
+    # The reaction above keeps the plain sum; each node moves by the mean of its solved faces' corrections.
+    count = cx.binary('fill', mass, 0.)
+    emit_count(cx, count, solved, nodes)
+    emit_average(cx, total, count)
+    _release(cx, count, solved)
     changed = cx.binary('abs', total)
     cx.issue('add', total, position, total)
     cx.issue('copy_if', position, total, changed)

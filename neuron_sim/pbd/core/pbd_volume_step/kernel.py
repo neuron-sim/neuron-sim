@@ -1,4 +1,4 @@
-"""Fused Jacobi volume step on resident particle and tetrahedron tiles."""
+"""Fused Jacobi volume step on resident particle and tetrahedron tiles, averaged per node."""
 
 import nki
 import nki.isa as nisa
@@ -6,6 +6,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
+from neuron_sim.pbd.core.pbd_correction_gather import emit_average, emit_count
 from neuron_sim.pbd.core.pbd_volume import kernel as pbd_volume
 from neuron_sim.primitives.vector_math.kernel import emit_dot3
 from neuron_sim.primitives.prim_recip import emit_div, emit_recip
@@ -50,8 +51,10 @@ def _project(cx, nodes, iterations):
         error = cx.binary('sub', fields['rest_volume'], fields['residual'])
         cx.issue('mul', error, error, fields['strength'])
         numerator = cx.select(active, error, 0.)
-        cx.release(active)
         cx.release(error)
+        count = cx.binary('fill', fields['inv_mass'], 0.)
+        emit_count(cx, count, active, nodes)
+        cx.release(active)
         scale = emit_div(cx, numerator, safe, seed=_vector_seed, steps=0)
         cx.release(numerator)
         cx.release(safe)
@@ -68,6 +71,8 @@ def _project(cx, nodes, iterations):
                 cx.issue('add', target, target, move.rows(cell, 1))
         for gradient in gradients:
             cx.release(gradient)
+        emit_average(cx, total, count)
+        cx.release(count)
         cx.issue('add', position, position, total)
         cx.release(total)
     cx.fields = fields

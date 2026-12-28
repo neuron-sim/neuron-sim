@@ -1,4 +1,4 @@
-"""Standalone XPBD normal-strain blocks, with the 27 KKT states in parallel."""
+"""Standalone XPBD normal-strain blocks, with the 27 KKT states in parallel, averaged per node."""
 
 from types import SimpleNamespace
 from typing import NamedTuple
@@ -9,6 +9,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
+from neuron_sim.pbd.core.pbd_correction_gather import emit_average, emit_count
 from neuron_sim.primitives.vector_math.kernel import emit_cross, emit_dot3
 from neuron_sim.primitives.prim_recip import emit_recip
 from neuron_sim.primitives.prim_rsqrt import emit_rsqrt
@@ -264,9 +265,17 @@ def emit(cx, nodes, iterations):
             for vertex, node in enumerate(element):
                 target = load.rows(int(node), 1)
                 cx.issue('add', target, target, loads[vertex].rows(index, 1))
+        cx.issue('sub', reaction, reaction, cx.select(fixed, load, 0.))
+        # Every enabled block with a response on any axis counts, binding or not; a node moves by the mean load.
+        zero = cx.binary('fill', enabled, 0.)
+        mobile = cx.total(cx.binary('greater', response[axis][axis], zero) for axis in AXES)
+        solved = cx.product(enabled, cx.binary('ge', mobile, 0.5))
+        count = cx.binary('fill', mass, 0.)
+        emit_count(cx, count, solved, nodes)
+        emit_average(cx, load, count)
+        cx.release(count)
         change = cx.product(cx.spread(mass, 3), load)
         cx.issue('copy_if', position, cx.binary('add', position, change), cx.binary('abs', change))
-        cx.issue('sub', reaction, reaction, cx.select(fixed, load, 0.))
         cx.discard_except(keep)
     velocity = cx.binary('mul_rows', cx.binary('sub', position, original), _inverse(cx, dt))
     cx.issue('mul_rows', reaction, reaction, inv_dt2)

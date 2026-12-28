@@ -62,8 +62,12 @@ def pbd_membrane_plasticity(timestep, position, velocity, acceleration, inv_mass
     over yield_limit by min(dt * flow_rate, 1), once even for zero rounds.
     Dissipation (E,F) accumulates the elastic energy drop at fixed prediction
     with energy sum(error**2 / (2 * compliance)); compliance must be positive.
-    Disabled and degenerate faces freeze history. Each XPBD round sums all
-    face and mode corrections from one snapshot. No input is modified.
+    Disabled and degenerate faces freeze history. Each XPBD round solves the
+    three modes of a face as separate scalar rows from one snapshot, sums
+    their corrections at a node and divides the sum by the number of rows
+    with a response at the node (up to three per face): a plain sum
+    over-shoots by up to a node's row count, a divergent iteration on a
+    triangle mesh. Multipliers stay unaveraged. No input is modified.
     """
     if not isinstance(iterations, (int, np.integer)) or isinstance(iterations, bool) or iterations < 0:
         raise ValueError('expected a nonnegative integer iteration count')
@@ -122,12 +126,16 @@ def pbd_membrane_plasticity(timestep, position, velocity, acceleration, inv_mass
             modes, gradients, usable = _membrane_modes(projected[:, triangles], inverse)
         response = (weights[..., None, :] * (gradients**2).sum(axis=-1)).sum(axis=-1)
         delta = np.zeros_like(rest)
-        np.divide(updated - modes - alpha * multiplier, response + alpha, out=delta,
-                  where=(active & usable)[..., None] & (response > 0))
+        solved = (active & usable)[..., None] & (response > 0)
+        np.divide(updated - modes - alpha * multiplier, response + alpha, out=delta, where=solved)
         multiplier += delta
         correction = (delta[..., None, None] * gradients).sum(axis=-3) * weights[..., None]
         total = np.zeros_like(projected)
         np.add.at(total, (slice(None), triangles), correction)
+        count = np.zeros(projected.shape[:-1], projected.dtype)
+        rows = solved.sum(axis=-1, dtype=projected.dtype)
+        np.add.at(count, (slice(None), triangles), np.broadcast_to(rows[..., None], rows.shape + (3,)))
+        total *= np.reciprocal(np.maximum(count, 1))[..., None]
         np.add(projected, total, out=projected, where=total != 0)
     recovered = pbd_velocity_recovery(dt, position, projected, inv_mass, valid)
     return MembraneStep(prediction.predicted_position, projected, recovered, multiplier, updated,

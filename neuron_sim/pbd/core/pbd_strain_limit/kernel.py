@@ -1,4 +1,4 @@
-"""Fused PBD prediction, Jacobi interval projections and velocity recovery."""
+"""Fused PBD prediction, Jacobi interval projections averaged per particle and velocity recovery."""
 
 import nki
 import nki.isa as nisa
@@ -6,6 +6,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
+from neuron_sim.pbd.core.pbd_correction_gather import emit_average, emit_count
 from neuron_sim.pbd.core.pbd_velocity_recovery import kernel as pbd_velocity_recovery
 from neuron_sim.pbd.core.pbd_distance.kernel import _normalize
 from neuron_sim.primitives.prim_recip import emit_div
@@ -88,7 +89,6 @@ def _project(cx, pairs, enabled, shares, bounds, active, correction):
         cx.issue('copy_if', error, residual, violation)
         cx.release(residual)
         cx.release(violation)
-    cx.release(separated)
     cx.release(length)
     moves = [cx.temp(*delta.shape) for share in shares]
     for axis in range(3):
@@ -105,6 +105,11 @@ def _project(cx, pairs, enabled, shares, bounds, active, correction):
             cx.issue('add', dest, dest, move.rows(edge, 1))
     for move in moves:
         cx.release(move)
+    count = cx.binary('fill', cx.fields['inv_mass'], 0.)
+    emit_count(cx, count, separated, pairs)
+    cx.release(separated)
+    emit_average(cx, correction, count)
+    cx.release(count)
     updated = cx.binary('add', position, correction)
     changed = cx.binary('mask_bits', correction, 0x7fffffff)
     cx.issue('copy_if', position, updated, changed)

@@ -1,4 +1,4 @@
-"""Resident Jacobi projections for runtime particle regions."""
+"""Resident Jacobi projections for runtime particle regions, averaged per particle."""
 
 from types import SimpleNamespace
 
@@ -8,6 +8,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
+from neuron_sim.pbd.core.pbd_correction_gather import emit_average
 from neuron_sim.primitives.prim_recip import emit_recip, emit_recip_or
 from neuron_sim.types import Binding
 
@@ -80,6 +81,32 @@ def _columns(cx, matrix):
     return result
 
 
+def _counts(cx, dynamic):
+    """(P,1) number of solved regions with each particle as a mobile member (member, valid and not fixed)."""
+    fields = cx.fields
+    regions, particles = fields['membership'].shape
+    solved = cx.binary('le', fields['no_response'], 0.)
+    wide = cx.temp(regions, particles)
+    for particle in range(particles):
+        cx.issue('copy', wide.cols(particle), solved)
+    cx.release(solved)
+    members = cx.binary('copy', fields['membership'])
+    cx.issue('mul', wide, wide, members)
+    cx.release(members)
+    packed = _pack(cx, dynamic)
+    cx.issue('mul_rows', wide, wide, packed)
+    cx.release(packed)
+    row = cx.binary('copy', wide.rows(0, 1))
+    for region in range(1, regions):
+        cx.issue('add', row, row, wide.rows(region, 1))
+    cx.release(wide)
+    count = cx.temp(particles, 1)
+    for particle in range(particles):
+        cx.issue('copy', count.rows(particle, 1), row.cols(particle))
+    cx.release(row)
+    return count
+
+
 def _gather(cx, columns, values):
     result = cx.binary('mul_rows', columns[0], values.rows(0, 1))
     for region, column in enumerate(columns[1:], 1):
@@ -134,6 +161,7 @@ def emit(cx, model, constants):
     cx.release(mobility)
     centroid, multiplier = fields['centroid'], fields['multiplier']
     cx.issue('fill', multiplier, multiplier, 0.)
+    count = _counts(cx, dynamic)
     for _ in range(iterations):
         _centroid(cx, weights, projected, centroid)
         residual = cx.binary('sub', centroid, goal)
@@ -145,9 +173,10 @@ def emit(cx, model, constants):
         cx.issue('add', multiplier, multiplier, change)
         correction = _gather(cx, columns, change)
         cx.release(change)
+        emit_average(cx, correction, count)
         cx.issue('add', projected, projected, correction)
         cx.release(correction)
-    for tile in (*columns, inverse, alpha):
+    for tile in (*columns, inverse, alpha, count):
         cx.release(tile)
     _centroid(cx, weights, projected, centroid)
     cx.issue('sub', fields['error'], centroid, goal)

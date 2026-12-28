@@ -65,7 +65,9 @@ def test_affine_and_gradient(matrix):
 @pytest.mark.parametrize('rounds,softness', [(1, 0), (4, 0.25)])
 def test_single_axis(dtype, length, target, rounds, softness):
     data = reference_case(dtype, rounds=rounds)
+    # Only the first direction is enabled, so each node of the tet has one solved row and moves by its full share.
     data['constraint_valid'][:, 1] = False
+    data['constraint_valid'][:, 0, 1] = False
     data['compliance'].fill(softness)
     data['inv_mass'][0, 1] = 2
     data['position'][0, 1, 0] = length
@@ -81,6 +83,28 @@ def test_single_axis(dtype, length, target, rounds, softness):
     _exact(result.position, expected)
     _exact(result.velocity, 2 * (expected - data['position']))
     assert result.stretch[0, 0, 0] == length + 3 * impulse
+
+
+@pytest.mark.parametrize('dtype', [np.float32, np.float64])
+@pytest.mark.parametrize('length,target', [(0.5, 0.75), (1.75, 1.125)])
+def test_second_axis_halves_the_move(dtype, length, target):
+    data = reference_case(dtype, rounds=1)
+    data['constraint_valid'][:, 1] = False
+    data['inv_mass'][0, 1] = 2
+    data['position'][0, 1, 0] = length
+    result = run(**data)
+    impulse = (target - length) / 3
+    # Each node moves by the mean of its solved rows' corrections: the plain sum over-shoots a node with several
+    # rows, which diverges on a mesh. The second (-y) direction is solved but within its limits, so every node of
+    # the tet counts two rows and takes half of the first direction's correction; the impulse stays whole.
+    expected = data['position'].copy()
+    expected[0, 0, 0] -= impulse / 2
+    expected[0, 1, 0] += impulse
+    multipliers = np.zeros_like(data['compliance'])
+    multipliers[0, 0, 0] = impulse
+    _exact(result.multiplier, multipliers)
+    _exact(result.position, expected)
+    assert result.stretch[0, 0, 0] == (length + impulse) + impulse / 2
 
 
 @pytest.mark.parametrize('dtype', [np.float32, np.float64])
@@ -115,12 +139,15 @@ def test_no_response(dtype, mode):
         assert not result.stretch[:, 0].any() and not result.gradient[:, 0].any()
 
 
-@pytest.mark.parametrize('rounds,expected,location', [(1, [-0.5, -0.875], 0.625), (2, [0, -0.375], 1.625)])
+# Node 1 moves by the mean of the two solved rows' corrections (the plain sum over-shoots a node with several rows,
+# which diverges on a mesh): from 1.625 by (-0.125 - 0.5) / 2, then by (0.125 - 0.1875) / 2 when the first row
+# releases because the second row's shared correction already brought it inside its limit.
+@pytest.mark.parametrize('rounds,expected,location', [(1, [-0.125, -0.5], 1.3125), (2, [0, -0.6875], 1.28125)])
 def test_release_after_shared_correction(rounds, expected, location):
     data = reference_case(np.float64, rounds=rounds)
     data['constraint_valid'][:, 1] = False
     data['inv_mass'][0, 0] = 0
-    data['position'][0, 1, 0] = 2
+    data['position'][0, 1, 0] = 1.625
     data['directions'][0, 1] = [-1, 0, 0]
     data['compression'].fill(1)
     data['extension'][0, 0, 0] = 0.5
@@ -138,8 +165,11 @@ def test_degenerate_neighbor(dtype):
     data['tets'][1, 3] = 1
     with np.errstate(all='raise'):
         result = run(**data)
-    assert result.position[0, 1, 0] == 1.125
-    assert result.multiplier[0, 0, 0] == -0.5
+    # Node 1 counts both solved directions of tet 0 (the degenerate tet solves nothing), so each round moves it by
+    # half the x correction (the plain sum over-shoots a node with several rows, which diverges on a mesh):
+    # 1.625 - 0.5 / 2 = 1.375, then the impulse grows to -0.75 and 1.375 - 0.25 / 2 = 1.25.
+    assert result.position[0, 1, 0] == 1.25
+    assert result.multiplier[0, 0, 0] == -0.75
     for field in result[3:]:
         assert not field[:, 1].any()
 
@@ -203,7 +233,10 @@ def _replay(data):
     near = np.zeros_like(impulse, bool)
     for env in range(len(current)):
         for iteration in range(args['iterations'] + 1):
+            # Each node moves by the mean of its solved rows' corrections: the plain sum over-shoots a node with
+            # several rows, which diverges on a mesh. Every direction is its own row and counts at all four nodes.
             total = np.zeros_like(current[env])
+            counts = np.zeros(len(total))
             for element, nodes in enumerate(args['tets']):
                 design = np.column_stack((args['reference'][nodes], np.ones(4)))
                 for slot, axis in enumerate(args['directions'][element]):
@@ -229,7 +262,9 @@ def _replay(data):
                         near[index] |= abs(length - weight * old - bound) < 16 * np.finfo(np.float32).eps * (bound + 1)
                     for node, row in zip(nodes, grad, strict=True):
                         total[node] += mass[env, node] * (impulse[index] - old) * row
-            current[env] += total
+                    if weight > 0:
+                        counts[nodes] += 1
+            current[env] += total / np.maximum(counts, 1)[:, None]
     velocity = np.zeros_like(current)
     velocity[mobile] = (current[mobile] - args['position'][mobile]) / step
     return (predicted, current, velocity, stretch, gradient, impulse, impulse != 0), near
@@ -325,7 +360,8 @@ def kernel_case(case, nenv):
         enabled[:, 1] = False
         mass[:, 0] = 0
         mass[:, 1] = 1
-        position[:, 1, 0] = 2
+        # From 1.625 the averaged moves release the first row in round two (see the reference release test).
+        position[:, 1, 0] = 1.625
         axes[0, 1] = [-1, 0, 0]
         compression.fill(1)
         compliance.fill(0)

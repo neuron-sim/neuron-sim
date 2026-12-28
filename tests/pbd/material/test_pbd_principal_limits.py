@@ -76,6 +76,7 @@ def _reference(data):
         current[:] = predicted[env]
         for _ in range(data['iterations']):
             load = np.zeros_like(current)
+            counts = np.zeros(len(current))
             for elem, nodes in enumerate(data['tets']):
                 if not data['constraint_valid'][env, elem] or not valid[nodes].all():
                     continue
@@ -88,8 +89,11 @@ def _reference(data):
                              data['compliance'][env, elem].astype(float) / dt**2, old)
                 for axis in range(3):
                     load[nodes] += (new[axis] - old[axis]) * gradient[axis]
+                counts[nodes] += np.any(np.diag(matrix) > 0)
                 old[:] = new
-            current[moving] += weights[moving, None] * load[moving]
+            # Each node moves by the mean of the loads of its enabled tets with a response, binding or not; the
+            # plain sum over-shoots a node with several tets, which diverges on a mesh.
+            current[moving] += weights[moving, None] * load[moving] / np.maximum(counts[moving], 1)[:, None]
             reaction[env, ~moving] -= load[~moving] / dt**2
         speed[env, moving] = (current[moving] - original[env, moving]) / dt
     return predicted, projected, speed, multipliers, reaction
@@ -219,8 +223,16 @@ def test_release_previous_multiplier(dtype):
     data['inv_mass'][0, 0] = 0
     data['constraint_valid'][:] = True
     data['lower'][:] = -0.4
+    # Each node moves by the mean of its tets' loads, so two equal bounds no longer over-shoot into the
+    # interior: the looser upper bound of tet 0 binds in the first round and is released in the second, once the
+    # mean move toward tet 1's tighter bound clears it.
+    data['upper'][0, 0] = 0.5
+    data['iterations'] = 1
+    first = _reference_check(data)
+    assert first.multiplier[0, 0, 0] < 0 and first.multiplier[0, 1, 0] < 0
+    data['iterations'] = 2
     result = _reference_check(data)
-    assert not result.multiplier.any()
+    assert not result.multiplier[0, 0].any() and result.multiplier[0, 1, 0] < 0
     assert result.position[0, 1, 0] > 1
 
 
@@ -327,6 +339,7 @@ def _kernel_case(name):
         mass[0, 0] = 0
         position[0, 1, 0] = 1.5
         lower[:] = -0.4
+        upper[0, 0] = 0.5
     elif name == 'rank':
         mass[:, 1:] = 0
         position[:, 1:4] = [[2, 0, 0], [2, 0, 0], [0, 0, 0]]
@@ -412,7 +425,7 @@ def _kernel_check(name, data, result):
     elif name == 'switch':
         np.testing.assert_array_equal(np.sign(result.multiplier[:, 0, 0]), [1, 0, -1, 0, 1, 0, -1])
     elif name == 'release':
-        assert not result.multiplier.any() and result.position[0, 1, 0] > 1
+        assert not result.multiplier[0, 0].any() and result.multiplier[0, 1, 0] < 0 and result.position[0, 1, 0] > 1
     elif name == 'rank':
         np.testing.assert_array_equal(result.no_response[:, 0], [False, True, False, False, False, False, False])
         assert np.all(result.multiplier[2:, 0, :2] != 0)

@@ -1,4 +1,4 @@
-"""Resident Jacobi XPBD with per-environment material triangle addresses."""
+"""Resident Jacobi XPBD with per-environment material triangle addresses, averaged per node."""
 
 from collections import namedtuple
 from functools import lru_cache
@@ -10,6 +10,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
+from neuron_sim.pbd.core.pbd_correction_gather import emit_average
 from neuron_sim.primitives.vector_math.kernel import _join, _scale, emit_cross, emit_dot3
 from neuron_sim.primitives.prim_recip import emit_recip
 from neuron_sim.coupling.deformable.pbd_cloth_anchor.static import BINDING
@@ -176,10 +177,17 @@ def emit(cx, model, constants=()):
     alpha = op('mul_rows', soft, inv_square)
     inverse = _inverse(cx, cx.select(solved, op('add', response, alpha), 1.))
     sides = ((free, particle), (cloth, op('neg', material)))
+    # Solved links at their particle and at each face node (addresses are per environment, so the counts are
+    # one-hot sums like the corrections); positions move by the mean correction.
+    free.count = _transfer(cx, particle, solved, True)
+    cloth.count = _transfer(cx, corners[0], solved, True)
+    for corner in corners[1:]:
+        cx.issue('add', cloth.count, cloth.count, _transfer(cx, corner, solved, True))
 
     def apply(change):
         for side, gradient in sides:
             total = _transfer(cx, gradient, change, True)
+            emit_average(cx, total, side.count)
             updated = op('add', side.current, _scale(cx, side.mass, total))
             side.current = _select(cx, side.moving, updated, side.current)
 

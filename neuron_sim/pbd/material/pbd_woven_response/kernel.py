@@ -1,4 +1,4 @@
-"""Resident warp/weft XPBD blocks on triangular material charts."""
+"""Resident warp/weft XPBD blocks on triangular material charts, averaged per node."""
 
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -10,6 +10,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
+from neuron_sim.pbd.core.pbd_correction_gather import emit_average, emit_count
 from neuron_sim.primitives.prim_recip import emit_recip_or
 from neuron_sim.primitives.prim_rsqrt import emit_rsqrt
 from neuron_sim.types import Binding
@@ -164,11 +165,15 @@ def _solve(cx, gradients, weights, alpha):
     cx.issue('add', multiplier, multiplier, delta)
     sign = cx.select(tensile, op('fill', stretch, 1.), -1.)
     cx.issue('copy', fields['branch'], cx.select(active, sign, 0.))
-    return delta
+    # Both axes are one joint solve: a face counts once at its nodes when either axis is solved.
+    solved = op('gt', op('add', active.cols(0), active.cols(1)), .5)
+    return delta, solved
 
 
-def _project(cx, nodes, gradients, weights, delta):
+def _project(cx, nodes, gradients, weights, delta, solved):
     position = cx.fields['position']
+    count = cx.binary('fill', cx.fields['inv_mass'], 0.)
+    emit_count(cx, count, solved, nodes)
     total = cx.binary('fill', position, 0.)
     corrections = []
     for gradient, weight in zip(gradients, weights, strict=True):
@@ -182,6 +187,7 @@ def _project(cx, nodes, gradients, weights, delta):
         for node, correction in zip(triangle, corrections, strict=True):
             target = total.rows(int(node), 1)
             cx.issue('add', target, target, correction.rows(face, 1))
+    emit_average(cx, total, count)
     cx.issue('copy_if', position, cx.binary('add', position, total), _positive(cx, cx.binary('abs', total)))
 
 
@@ -219,8 +225,8 @@ def emit(cx, model, constants):
                 for _ in range(model.iterations):
                     with _scratch(cx):
                         gradients = _sample(cx, nodes, coefficients, final=False)
-                        delta = _solve(cx, gradients, weights, alpha)
-                        _project(cx, nodes, gradients, weights, delta)
+                        delta, solved = _solve(cx, gradients, weights, alpha)
+                        _project(cx, nodes, gradients, weights, delta, solved)
             _sample(cx, nodes, coefficients, final=True)
         change = op('sub', fields['position'], initial)
         speed = op('mul_rows', change, emit_recip_or(cx, dt, _positive(cx, dt), 0.))

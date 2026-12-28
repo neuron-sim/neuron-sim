@@ -48,7 +48,11 @@ def _grow_chart(material, direction, rate, duration, lower, upper, active):
 
 
 def _growth_load(points, weights, rest_area, coefficients):
-    """Solve the two hard constraints together, prioritizing area at rank one."""
+    """Solve the two hard constraints together, prioritizing area at rank one.
+
+    Return the per-node loads and whether the face is solved: one joint solve, so one row, counted when
+    either constraint has a positive weighted response.
+    """
     area, normal = _area_gradients(points)
     stretch, axial = _fiber_gradients(points, coefficients)
     weighted = weights[..., None] * normal
@@ -60,7 +64,7 @@ def _growth_load(points, weights, rest_area, coefficients):
     gradients = np.stack((normal, axial), axis=-3)
     residual = np.stack((area - rest_area, stretch - 1), axis=-1)
     delta = _joint_delta(residual, gradients, weights, 0, 0)
-    return np.sum(delta[..., None, None] * gradients, axis=-3)
+    return np.sum(delta[..., None, None] * gradients, axis=-3), (response > 0) | (scale > 0)
 
 
 def pbd_surface_growth(timestep, position, velocity, acceleration, inv_mass, material, direction,
@@ -73,6 +77,11 @@ def pbd_surface_growth(timestep, position, velocity, acceleration, inv_mass, mat
     Positive absolute area limits (E,F) stop outward growth. Pass the returned
     (E,F,3,2) UV chart into the next step. rest_metric is the edge Gram matrix.
     reaction_force is the constraint load on fixed nodes, accumulated over rounds.
+    Each round moves a node by its summed correction times the reciprocal of
+    the number of its solved faces (the area and stretch rows of a face are one
+    joint solve, so one row per face): a plain sum over-shoots by up to a
+    node's face count, a divergent iteration on a mesh. The reaction stays the
+    plain sum of the loads.
     """
     if not isinstance(iterations, (int, np.integer)) or isinstance(iterations, bool) or iterations < 0:
         raise ValueError('expected nonnegative integer iterations')
@@ -116,11 +125,14 @@ def pbd_surface_growth(timestep, position, velocity, acceleration, inv_mass, mat
     projected = prediction.predicted_position.copy()
     reaction = np.zeros_like(position)
     for _ in range(iterations):
-        load = _growth_load(projected[:, triangles], weights, rest_area, coefficients)
+        load, solved = _growth_load(projected[:, triangles], weights, rest_area, coefficients)
         total = np.zeros_like(position)
         np.add.at(total, (slice(None), triangles), load)
         reaction[prediction.fixed] += total[prediction.fixed]
+        count = np.zeros(position.shape[:-1], position.dtype)
+        np.add.at(count, (slice(None), triangles), np.broadcast_to(solved[..., None], solved.shape + (3,)))
         correction = np.where(prediction.dynamic, inv_mass, 0)[..., None] * total
+        correction *= np.reciprocal(np.maximum(count, 1))[..., None]
         np.add(projected, correction, out=projected, where=correction != 0)
     recovered = pbd_velocity_recovery(dt, position, projected, inv_mass, valid)
     chart[~active] = material[~active]

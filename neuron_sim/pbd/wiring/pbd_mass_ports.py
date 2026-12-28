@@ -3,6 +3,7 @@
 import numpy as np
 
 from neuron_sim import ops
+from neuron_sim.pbd.core.pbd_batch_state.static import BatchState, Binding
 from neuron_sim.pbd.wiring.common import continued, merge, node_arrays, on_device
 
 
@@ -87,10 +88,10 @@ def entry(timestep, position, original_position, velocity, inv_mass, valid, enab
     # The operator reads only the binding's inverse masses, links and link parameters; its positions are
     # a finite stand-in so that no environment's state decides whether the binding can be built.
     first = dev(np.zeros((len(nodes), 3), start.dtype))
-    binding = ops.reference('pbd_batch_state', 'Binding')(
+    binding = Binding(
         np.arange(len(nodes)), first, np.zeros_like(first), np.where(lock, 0, 1).astype(first.dtype),
         np.arange(len(endpoints)), endpoints, dev(rest_length), dev(compliance))
-    state = ops.reference('pbd_batch_state', 'BatchState')(
+    state = BatchState(
         binding, dev(clean['start']), dev(clean['carry']), dev(clean['multiplier']), clean['history_valid'],
         dev(clean['history_timestep']))
     result = ops.run('pbd_mass_ports', state=state, mass=dev(clean['mass']), timestep=dev(step)[()],

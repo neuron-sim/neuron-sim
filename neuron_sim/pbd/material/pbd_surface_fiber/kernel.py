@@ -1,4 +1,4 @@
-"""Tension-only surface fibers on a static triangle mesh."""
+"""Tension-only surface fibers on a static triangle mesh, Jacobi moves averaged per node."""
 
 from typing import NamedTuple
 
@@ -8,6 +8,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
+from neuron_sim.pbd.core.pbd_correction_gather import emit_average, emit_count
 from neuron_sim.primitives.vector_math.kernel import emit_dot3
 from neuron_sim.pbd.core.pbd_distance.kernel import _normalize
 from neuron_sim.primitives.prim_recip import emit_recip, emit_recip_or
@@ -118,8 +119,7 @@ def _prepare(cx, nodes, mass):
     cx.issue('add', response, response, alpha)
     factor = emit_recip_or(cx, response, positive, 0., seed=_reciprocal_seed, steps=0)
     cx.release(response)
-    cx.release(positive)
-    return coefficients, weights, alpha, factor
+    return coefficients, weights, alpha, factor, positive
 
 
 def _sample(cx, nodes, coefficients, final):
@@ -145,7 +145,7 @@ def _sample(cx, nodes, coefficients, final):
     return tangent
 
 
-def _project(cx, nodes, tangent, coefficients, weights, alpha, factor):
+def _project(cx, nodes, tangent, coefficients, weights, alpha, factor, responsive):
     stretch, tension = cx.fields['stretch'], cx.fields['multiplier']
     residual = cx.binary('offset', stretch, -1.)
     soft = cx.binary('mul', alpha, tension)
@@ -156,6 +156,10 @@ def _project(cx, nodes, tangent, coefficients, weights, alpha, factor):
     positive = _positive(cx, residual)
     extended = _positive(cx, stretch)
     cx.issue('mul', positive, positive, extended)
+    # A face counts at its nodes when it can move them (positive response, nonzero fiber), slack or taut.
+    count = cx.binary('fill', cx.fields['inv_mass'], 0.)
+    cx.issue('mul', extended, extended, responsive)
+    emit_count(cx, count, extended, nodes)
     cx.release(extended)
     updated = cx.select(positive, residual, 0.)
     cx.release(positive)
@@ -181,6 +185,8 @@ def _project(cx, nodes, tangent, coefficients, weights, alpha, factor):
             cx.issue('add', target, target, moves[local].rows(face, 1))
     for move in moves:
         cx.release(move)
+    emit_average(cx, total, count)
+    cx.release(count)
     magnitude = cx.binary('abs', total)
     changed = _positive(cx, magnitude)
     cx.release(magnitude)
@@ -209,14 +215,14 @@ def emit(cx, model, constants):
     cx.issue('copy', position, predicted)
     tension = fields['multiplier']
     cx.issue('fill', tension, tension, 0.)
-    coefficients, weights, alpha, factor = _prepare(cx, model.triangles, mass)
+    coefficients, weights, alpha, factor, responsive = _prepare(cx, model.triangles, mass)
     cx.release(mass)
     for iteration in range(model.iterations + 1):
         tangent = _sample(cx, model.triangles, coefficients, iteration == model.iterations)
         if iteration < model.iterations:
-            _project(cx, model.triangles, tangent, coefficients, weights, alpha, factor)
+            _project(cx, model.triangles, tangent, coefficients, weights, alpha, factor, responsive)
         cx.release(tangent)
-    for tile in (*coefficients, *weights, alpha, factor):
+    for tile in (*coefficients, *weights, alpha, factor, responsive):
         cx.release(tile)
     inverse = emit_recip(cx, step, seed=_reciprocal_seed, steps=0)
     cx.issue('sub', original, position, original)

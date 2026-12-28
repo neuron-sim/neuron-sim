@@ -108,21 +108,23 @@ def test_shared_dense_system(dtype, count):
         response = inverse @ jacobian.T
         check(result.pbd_inv_effective_mass[env], np.diag(jacobian[:, :2] @ response[:2]))
         check(result.fem_inv_effective_mass[env], np.diag(jacobian[:, 2:] @ response[2:]))
-        system = jacobian @ response + np.diag(4 * data['compliance'][env])
-        diagonal = np.diag(np.diag(system))
-        initial = joined('predicted')
-        load = jacobian @ initial
+        alpha = 4 * data['compliance'][env, :, None].astype(float)
+        diagonal = np.diag(jacobian @ response)[:, None] + alpha
+        # Each node moves by the mean of its responsive ties' corrections (both ties touch all five nodes): the
+        # plain sum over-shoots a node with several ties, which diverges on a mesh.
+        share = 1 / (jacobian != 0).sum(axis=0)[:, None]
         multiplier = data['previous_multiplier'][env].astype(float) / 4
+        position = joined('predicted') + share * (response @ multiplier)
         for index in range(4):
-            position = initial + response @ multiplier
             check(result.pbd_anchor[env, index], jacobian[:, :2] @ position[:2])
             check(result.fem_anchor[env, index], -jacobian[:, 2:] @ position[2:])
             check(result.residual[env, index], jacobian @ position)
             check(result.multiplier_history[env, index], multiplier)
             if index < 3:
-                change = np.linalg.solve(diagonal, -load - system @ multiplier)
+                change = -(jacobian @ position + alpha * multiplier) / diagonal
                 check(result.delta_multiplier[env, index], change)
                 multiplier += change
+                position += share * (response @ change)
         check(result.multiplier[env], multiplier)
         check(np.concatenate([result.pbd_position[env], result.fem_position[env]]), position)
         check(np.concatenate([result.pbd_velocity[env], result.fem_velocity[env]]), 2 * (position - joined('original')))
@@ -209,7 +211,8 @@ def test_shared_slot_order(dtype):
     data['fem_inv_mass'][:] = 0
     data['fem_original'][0] = [[large, large, 0], [-large, 1, 0], [1, -large, 0]]
     result = pbd_fem_interface(**data)
-    equal(result.pbd_position[0, 0], [1, 0, 0])
+    # The three ties move the PBD node by their mean: the slot-order sum [1, 0, 0] times 1/3.
+    equal(result.pbd_position[0, 0], [np.reciprocal(dtype(3)), 0, 0])
     equal(result.fem_velocity, 0)
 
 
@@ -417,7 +420,8 @@ def test_projection(level, case, count, rounds, tmp_path, monkeypatch):
     actual = kernel.simulate(device.pack(**data))
     _check(actual, expected, data)
     if case == 'order':
-        np.testing.assert_array_equal(actual.pbd_position[0, 0], [1, 0, 0])
+        # The three ties at PBD node 0 move it by their mean: the slot-order sum [1, 0, 0] times 1/3.
+        np.testing.assert_array_equal(actual.pbd_position[0, 0], [np.reciprocal(np.float32(3)), 0, 0])
     if case == 'closed':
         np.testing.assert_array_equal(actual.multiplier[0, 0], [-1, 2, -.5])
         np.testing.assert_array_equal(actual.pbd_position[0, 0], [2, -4, 1])

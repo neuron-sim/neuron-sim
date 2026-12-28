@@ -142,6 +142,10 @@ def _replay(data):
     dt = data['timestep']
     for _ in range(data['iterations']):
         snapshot = points.copy()
+        # Each node moves by the mean of its solved hinges' corrections: the plain sum over-shoots a node with
+        # several hinges, which diverges on a mesh.
+        moves = np.zeros_like(points)
+        counts = np.zeros(points.shape[:-1])
         for env in range(len(points)):
             for slot, nodes in enumerate(data['hinges']):
                 angle, gradient = _radial_frame(snapshot[env, nodes])
@@ -152,10 +156,12 @@ def _replay(data):
                 delta = -(force[env, slot] + stiffness * error) / (1 + stiffness * response * dt**2)
                 force[env, slot] += delta
                 for node, direction in zip(nodes, gradient, strict=True):
+                    counts[env, node] += 1
                     if weights[env, node]:
-                        points[env, node] += direction * (weights[env, node] * dt**2 * delta)
+                        moves[env, node] += direction * (weights[env, node] * dt**2 * delta)
                     else:
                         reaction[env, node] -= direction * delta
+        points += moves / np.maximum(counts, 1)[..., None]
     return curvature, target, points, (points - original) / dt, force * dt**2, reaction
 
 
@@ -413,8 +419,8 @@ def test_nki_mutations(fault, monkeypatch):
         previous = current[2]
         return current
 
-    def missing_reaction(cx, total, points, mass, fixed, reaction, dt_squared):
-        commit(cx, total, points, mass, fixed, reaction, dt_squared)
+    def missing_reaction(cx, total, count, points, mass, fixed, reaction, dt_squared):
+        commit(cx, total, count, points, mass, fixed, reaction, dt_squared)
         cx.issue('fill', reaction, reaction, 0.)
 
     if fault == 'reaction':

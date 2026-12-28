@@ -43,8 +43,12 @@ def pbd_layer_thickness(timestep, position, velocity, acceleration, inv_mass, we
 
     Weights (E,C,2,3) sample the reference and opposite faces, respectively.
     The first winding orients the gap from reference to opposite. Targets,
-    compliance and enable bits are (E,C). Sum incident corrections once per
-    round. Report final gaps (zero for inactive or collapsed pairs), cumulative
+    compliance and enable bits are (E,C). Each round sums the incident
+    corrections of a node and divides the sum by the number of enabled pairs
+    with a response at the node, whatever their gap (times the reciprocal of
+    the count): a plain sum over-shoots by up to a node's pair count, a
+    divergent iteration on a mesh. Multipliers keep the full corrections.
+    Report final gaps (zero for inactive or collapsed pairs), cumulative
     multipliers and final zero-response flags, including inactive rows.
     """
     if not isinstance(iterations, (int, np.integer)) or isinstance(iterations, bool) or iterations < 0:
@@ -100,6 +104,9 @@ def pbd_layer_thickness(timestep, position, velocity, acceleration, inv_mass, we
         multiplier[active] += delta
         total = np.zeros_like(projected)
         np.add.at(total, slots, (delta[:, None, None] * mobility)[..., None] * gradients)
+        count = np.zeros(projected.shape[:-1], dtype)
+        np.add.at(count, slots, np.broadcast_to((response > 0)[:, None, None], mobility.shape).astype(dtype))
+        total *= np.reciprocal(np.maximum(count, 1))[..., None]
         np.add(projected, total, out=projected, where=total != 0)
     recovered = pbd_velocity_recovery(dt, position, projected, inv_mass, valid)
     return LayerThickness(prediction.predicted_position, projected, recovered, gap, multiplier, no_response)

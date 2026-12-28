@@ -91,6 +91,18 @@ release is made.
 - On the simulator and trainium, a model whose contact slots' constraint rows do not fit one NeuronCore
   partition, and that has no `max_contact_points` numeric, gets an automatic cap (the most slots that fit; the
   deepest contacts are kept and `CONTACT_OVERFLOW` is set past it) instead of a `CapacityError` at build.
+- The 32 PBD operators that project their rows in synchronous rounds move each node by the mean of its rows'
+  corrections, not their sum: a row counts at a node when it has a response there, binding or not; multipliers,
+  reactions and loads keep the full corrections. Area, volume, angle, dihedral, hinge, shear, strain, tet, fiber,
+  weave, region, frame, layer and anchor terms, `pbd_mixed_step`, `pbd_multirate`, `pbd_cloth_anchor` and
+  `pbd_fem_interface`. With stiff rows on a 10 x 10 sheet or a small tet box every one but `pbd_face_orientation`
+  diverged within 1 to 125 steps (most within 5); all stay finite over 200 steps now. `pbd_strain_limit`'s
+  `correction` output is the move it applied. `tests/pbd/core/test_pbd_term_trajectory.py` follows eleven of them
+  over 50 steps of a sheet or box on the simulator; its chip twin has not run on a chip yet.
+- `pbd_mass_ports` as a PBD term called the NumPy reference on `"simulator"` and `"trainium"`: its host setup
+  built `pbd_batch_state`'s `Binding` from the reference module. `Binding` and `BatchState` moved to the
+  operator's static module (still importable from the reference), and a simulator-only test runs the term through
+  a `Sim`.
 
 ## [0.1.0] - 2026-12-28
 

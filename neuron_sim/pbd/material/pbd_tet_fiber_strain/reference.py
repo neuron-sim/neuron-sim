@@ -51,6 +51,11 @@ def run(timestep, position, velocity, acceleration, inv_mass, reference, tets, d
     measure zero. Stretch and its (E,T,D,4,3) gradient use final positions,
     even for disabled directions. Active means a nonzero accumulated impulse
     (positive for compression, negative for extension) after the last round.
+    Each direction of a tet is its own scalar solve; each Jacobi round sums
+    the incident corrections of a node and divides the sum by the number of
+    solved directions at the node (times the reciprocal of the count): a plain
+    sum over-shoots by up to a node's row count, a divergent iteration on a
+    tet mesh. Multipliers stay unaveraged.
     """
     if not isinstance(iterations, (int, np.integer)) or isinstance(iterations, bool) or iterations < 0:
         raise ValueError('expected a nonnegative integer iteration count')
@@ -98,6 +103,10 @@ def run(timestep, position, velocity, acceleration, inv_mass, reference, tets, d
         multiplier = updated
         total = np.zeros_like(projected)
         np.add.at(total, (slice(None), tets), correction.sum(axis=2))
+        count = np.zeros(projected.shape[:-1], projected.dtype)
+        np.add.at(count, (slice(None), tets), np.broadcast_to(solve.sum(axis=2, dtype=projected.dtype)[..., None],
+                                                               (*solve.shape[:2], 4)))
+        total *= np.reciprocal(np.maximum(count, 1))[..., None]
         np.add(projected, total, out=projected, where=total != 0)
         stretch, gradient = _measure(projected, tets, coefficients)
     recovered = pbd_velocity_recovery(dt, position, projected, inv_mass, valid)

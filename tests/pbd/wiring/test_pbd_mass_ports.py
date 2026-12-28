@@ -45,3 +45,59 @@ def test_mass_ports_need_their_constants_and_carried_fields():
         attached(ops.Use('pbd_mass_ports', **CONSTANTS))
     with pytest.raises(ValueError, match='constants'):
         attached(ops.Use('pbd_mass_ports'), carried=CARRIED)
+
+
+def _float32(values):
+    return {name: np.asarray(value, np.float32) if np.asarray(value).dtype.kind == 'f' else value
+            for name, value in values.items()}
+
+
+def _on(device):
+    """The scene of :func:`attached` in float32 on ``device``, mass ports switched on."""
+    import neuron_sim as ns
+    from neuron_sim.sim import Sim
+    from tests.pbd.core.test_pbd_step_state import MIXED, scene
+    from tests.runtime.test_step_extension_behaviour import XML
+
+    inputs = scene(2, np.float32)
+    del inputs['timestep']
+    sim = Sim(XML, 2, device)
+    sim.attach(ns.pbd.Options(MIXED, **inputs, terms=(ops.Use('pbd_mass_ports', **_float32(CONSTANTS)),),
+                              carried=_float32(CARRIED)))
+    sim.solver('pbd').write(enabled=np.array([True, False]))
+    return sim
+
+
+@pytest.mark.simulator
+def test_mass_ports_term_on_the_simulator():
+    """Two public steps on the simulator run the term's kernel and nothing of any NumPy reference.
+
+    The term's glue once built the operator's binding and batch state with the classes of the
+    pbd_batch_state reference, so the strict witness refused the step. The two steps (the second
+    one continues the port history of the first) match the float32 reference within sixteen float32
+    ulps of each value; a velocity is a position difference over the step, so its scale is the
+    positions it is taken from over the step.
+    """
+    from tests.support.kernel_contract_checks import simulator_only
+
+    sim, reference = _on('sim'), _on('reference')
+    with simulator_only():
+        sim.step(2)
+    reference.step(2)
+    names = ('position', 'velocity', 'inv_mass', 'port_mass', 'port_multiplier', 'port_history_valid',
+             'port_timestep')
+    got, want = sim.solver('pbd').read(*names, 'original_position', 'timestep'), reference.solver('pbd').read(
+        *names, 'original_position', 'timestep')
+    assert want['port_history_valid'][0].all() and not np.array_equal(want['port_mass'], CARRIED['port_mass'])
+    eps = 16 * np.finfo(np.float32).eps
+    for name in names:
+        assert got[name].dtype == want[name].dtype, name
+        if want[name].dtype.kind != 'f':
+            np.testing.assert_array_equal(got[name], want[name], err_msg=name)
+            continue
+        scale = abs(want[name].astype(float))
+        if name == 'velocity':
+            step = want['timestep'].astype(float).reshape(-1, 1, 1)
+            scale = (abs(want['original_position'].astype(float)) + abs(want['position'].astype(float))) / step
+        error = abs(got[name].astype(float) - want[name])
+        assert (error <= eps * (1 + scale)).all(), (name, error.max())

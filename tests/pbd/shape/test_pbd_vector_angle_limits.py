@@ -21,7 +21,8 @@ def _inputs(case):
         data['position'][0, :4] = [[0, 0, 0], [1, 0, 0], [0, 0, 1], [0, 1, 1]]
         data['inv_mass'][0, :4] = [0, 0, 0, 1]
         data['lower'][:] = [np.pi / 2 + .1, np.pi / 2 + .6]
-        data['upper'][:] = [np.pi / 2 + (.85 if case == 'release' else .25), np.pi]
+        # Both rows move node 3, which opens the angle by about the mean of their pushes, .35, in round 1.
+        data['upper'][:] = [np.pi / 2 + (.85 if case == 'release' else .2), np.pi]
         data['compliance'][:] = 0
         data['iterations'] = 1 if case == 'load' else 2
         return data
@@ -194,6 +195,11 @@ def _reference(position, velocity, acceleration, timestep, inv_mass, valid, endp
         mass = inv_mass[env].astype(float)
         for iteration in range(iterations + 1):
             before = current.copy()
+            # Each particle moves by its summed corrections over its count of rows with a response, binding or not
+            # (a second-pair slot repeating a first-pair particle is not counted again): the plain sum over-shoots
+            # a particle with several rows, which diverges on a mesh.
+            moves = np.zeros_like(current)
+            counts = np.zeros(len(current))
             for row, nodes in enumerate(endpoints):
                 key = env, row
                 if not constraint_valid[key] or not valid[env, nodes].all():
@@ -214,7 +220,10 @@ def _reference(position, velocity, acceleration, timestep, inv_mass, valid, endp
                 lower_trial = old + (low - value - alpha * old) / (response + alpha)
                 upper_trial = old + (high - value - alpha * old) / (response + alpha)
                 multiplier[key] = max(0, lower_trial) + min(0, upper_trial)
-                current += (multiplier[key] - old) * mass[:, None] * gradient
+                moves += (multiplier[key] - old) * mass[:, None] * gradient
+                for slot, node in enumerate(nodes):
+                    counts[node] += slot < 2 or node not in nodes[:2]
+            current += moves / np.maximum(counts, 1)[:, None]
     recovered = np.zeros_like(final)
     recovered[dynamic] = (final[dynamic] - start[dynamic]) / dt
     return predicted, final, recovered, multiplier, angle, violation, solvable
@@ -297,7 +306,9 @@ def test_release_or_switch(dtype, switch):
     data['inv_mass'][0, :4] = [0, 0, 0, 1]
     data['compliance'][:] = 0
     data['lower'][:] = [np.pi / 2 + .1, np.pi / 2 + .6]
-    data['upper'][:] = [np.pi / 2 + (.25 if switch else .85), np.pi]
+    # Node 3 carries both rows, so round 1 opens the angle by about the mean of their pushes, .35: past an upper
+    # limit of .2 (the first multiplier switches sign) and inside one of .85 (it is released).
+    data['upper'][:] = [np.pi / 2 + (.2 if switch else .85), np.pi]
     first = _run(data)
     assert first.multiplier[0, 0] > 0
     data['iterations'] = 2

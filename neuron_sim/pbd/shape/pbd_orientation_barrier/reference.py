@@ -28,13 +28,18 @@ def _geometry(vertices, inverse_det):
 
 def pbd_orientation_barrier(timestep, position, velocity, acceleration, inv_mass, reference, endpoints,
                             min_ratio, compliance, valid, constraint_valid, iterations) -> OrientationBarrierStep:
-    """Predict once, then sum simultaneous corrections for V / Vref >= min_ratio.
+    """Predict once, then project V / Vref >= min_ratio with per-node averaged simultaneous corrections.
 
     Reference (P, 3) and indices (C, 4) are shared. Node state (E, P, 3)
     includes mass-scaled acceleration; inverse masses and validity are (E, P).
     Bounds, compliance and participation are (E, C). Multipliers start at zero
     each step. Report final ratios even for disabled cells (zero for singular
     references), and final solvability independent of whether the bound binds.
+    Each round moves a node by its summed corrections divided by the number of
+    enabled rows with a response at the node, binding or not (times the
+    reciprocal of the count): a plain sum over-shoots by up to a node's cell
+    count, a divergent iteration on a tetrahedral mesh. Multipliers stay
+    per cell and unaveraged.
     """
     if not isinstance(iterations, (int, np.integer)) or isinstance(iterations, bool) or iterations < 0:
         raise ValueError('expected nonnegative integer iterations')
@@ -81,6 +86,9 @@ def pbd_orientation_barrier(timestep, position, velocity, acceleration, inv_mass
         multiplier = updated
         total = np.zeros_like(projected)
         np.add.at(total, (slice(None), endpoints), correction)
+        count = np.zeros(projected.shape[:-1], projected.dtype)
+        np.add.at(count, (slice(None), endpoints), np.broadcast_to(solvable[..., None], solvable.shape + (4,)))
+        total *= np.reciprocal(np.maximum(count, 1))[..., None]
         moving = total != 0
         projected[moving] += total[moving]
 

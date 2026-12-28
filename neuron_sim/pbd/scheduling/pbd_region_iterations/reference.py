@@ -33,7 +33,10 @@ def pbd_region_iterations(timestep, position, velocity, acceleration, inv_mass, 
 
     Shared endpoints (C,2) index (E,P,3) particles. Each live (E,C) region_id
     indexes (E,R) weights and minimum counts. One (E,) budget unit buys one
-    whole region scan, with simultaneous summed corrections. schedule (E,max_scans)
+    whole region scan, a synchronous Jacobi round: each node moves by the sum of
+    its solvable scanned edges' corrections times the reciprocal of their count
+    (a plain sum over-shoots by up to a node's edge count, a divergent iteration
+    on a mesh); multipliers keep each edge's full change. schedule (E,max_scans)
     is padded with -1. Zero compliance gives rigid distance projection.
 
     Recompute each region's maximum absolute XPBD residual divided by rest
@@ -107,7 +110,10 @@ def pbd_region_iterations(timestep, position, velocity, acceleration, inv_mass, 
         total = np.zeros_like(projected)
         np.add.at(total, (rows, first), inv_mass[rows, first, None] * correction)
         np.add.at(total, (rows, second), -inv_mass[rows, second, None] * correction)
-        projected += total
+        count = np.zeros(projected.shape[:-1], projected.dtype)
+        np.add.at(count, (rows, first), 1)
+        np.add.at(count, (rows, second), 1)
+        projected += total * np.reciprocal(np.maximum(count, 1))[..., None]
     recovered = pbd_velocity_recovery(dt, position, projected, inv_mass, valid)
     return RegionIterations(prediction.predicted_position, projected, recovered, multiplier,
                             schedule, rounds, used, unfinished)

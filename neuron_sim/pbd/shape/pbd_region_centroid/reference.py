@@ -25,7 +25,10 @@ def pbd_region_centroid(timestep, position, velocity, acceleration, mass, member
 
     Particle vectors are (E,P,3), acceleration is mass-scaled, and mass and
     masks are (E,P). Valid fixed particles contribute to the centroid but
-    not mobility. Each Jacobi round sums all incident corrections. Compliance
+    not mobility. Each Jacobi round moves a particle by the sum of its solved
+    regions' corrections times the reciprocal of their count (a plain sum
+    over-shoots by up to a particle's region count, a divergent iteration on a
+    mesh); multipliers and reactions keep each region's full change. Compliance
     is (E,R,3); multipliers start at zero. Error is final centroid minus
     target, zero for empty regions. Empty and immovable regions report
     no_response (E,R). Support reaction is the (E,P,3) force exerted by
@@ -64,11 +67,14 @@ def pbd_region_centroid(timestep, position, velocity, acceleration, mass, member
     denominator = np.where(solve, response + alpha, 1)
     projected = prediction.predicted_position.copy()
     multiplier = np.zeros_like(target)
+    # A solved region is one row for each of its mobile members, whatever the size of its residual.
+    count = (solve & membership & prediction.dynamic[:, None, :]).sum(axis=1).astype(dtype)
+    share = np.reciprocal(np.maximum(count, 1))[..., None]
     for _ in range(iterations):
         residual = weights @ projected - goal + alpha * multiplier
         change = np.where(solve, -residual / denominator, 0)
         multiplier += change
-        correction = mobility.swapaxes(1, 2) @ change
+        correction = (mobility.swapaxes(1, 2) @ change) * share
         projected[prediction.dynamic] += correction[prediction.dynamic]
 
     centroid = weights @ projected

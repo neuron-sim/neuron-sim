@@ -1,4 +1,4 @@
-"""Resident Jacobi projection of oriented triangle pairs, with last-round diagnostics."""
+"""Resident Jacobi projection of oriented triangle pairs, averaged per node, with last-round diagnostics."""
 
 from math import pi, tau
 from types import SimpleNamespace
@@ -10,6 +10,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
+from neuron_sim.pbd.core.pbd_correction_gather import emit_average, emit_count
 from neuron_sim.primitives.vector_math.kernel import _release, _scale, emit_cross, emit_dot3
 from neuron_sim.primitives.prim_recip import emit_div
 from neuron_sim.primitives.prim_rsqrt import emit_rsqrt
@@ -157,6 +158,8 @@ def _project(cx, hinges, weights, enabled):
     positive = cx.binary('greater', response, zero)
     cx.issue('mul', active, active, positive)
     cx.issue('copy', fields['solvable'], active)
+    count = cx.binary('fill', fields['inv_mass'], 0.)
+    emit_count(cx, count, active, hinges)
     divisor = cx.select(active, response, 1.)
     numerator = cx.select(active, fields['error'], 0.)
     cx.issue('neg', numerator, numerator)
@@ -174,6 +177,10 @@ def _project(cx, hinges, weights, enabled):
         for side, node in enumerate(nodes):
             row = total.rows(int(node), 1)
             cx.issue('add', row, row, delta.rows(slot, 1).cols(3 * side, 3))
+    # Each node moves by the mean of its solved hinges' corrections: a plain sum over-shoots by up to the node's
+    # hinge count, a divergent iteration on a mesh.
+    emit_average(cx, total, count)
+    cx.release(count)
     updated = cx.binary('add', position, total)
     magnitude = cx.binary('abs', total)
     zero = cx.binary('fill', total, 0.)

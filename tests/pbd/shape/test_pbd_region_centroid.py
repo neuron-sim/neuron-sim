@@ -64,6 +64,11 @@ def _dense(timestep, position, velocity, acceleration, mass, membership, target,
             rows.append(region)
             inactive[env, region] = not moving[env, nodes].any()
         system = jacobian @ metric @ jacobian.T
+        # Each node moves by the mean of its solved regions' corrections: the plain sum over-shoots a node with
+        # several regions, which diverges on a mesh.
+        counts = np.zeros(len(points))
+        for region in np.flatnonzero(~inactive[env]):
+            counts[membership[region] & moving[env]] += 1
         for _ in range(iterations):
             change = np.zeros_like(multiplier[env])
             for region in np.flatnonzero(~inactive[env]):
@@ -71,7 +76,7 @@ def _dense(timestep, position, velocity, acceleration, mass, membership, target,
                 softness = np.diag(compliance[env, region].astype(float)) / dt**2
                 rhs = target[env, region] - jacobian[axes] @ points.ravel() - softness @ multiplier[env, region]
                 change[region] = np.linalg.solve(system[axes, axes] + softness, rhs)
-            points += (metric @ jacobian.T @ change.ravel()).reshape(points.shape)
+            points += (metric @ jacobian.T @ change.ravel()).reshape(points.shape) / np.maximum(counts, 1)[:, None]
             multiplier[env] += change
         center[env] = (jacobian @ points.ravel()).reshape(-1, 3)
         error[env, rows] = center[env, rows] - target[env, rows]
@@ -171,7 +176,9 @@ def test_shared_rigid_round(dtype):
     inputs['membership'][1, 1:3] = True
     inputs['target'][0, :2] = [[1, 0, 0], [-2, 0, 0]]
     result = _check(inputs)
-    displacement = np.array([1, -1, -2, 0, 0], float)
+    # Node 1 moves by the mean of its two regions' corrections 1 and -2 (the plain sum over-shoots a node with
+    # several regions, which diverges on a mesh).
+    displacement = np.array([1, -0.5, -2, 0, 0], float)
     _compare(result.position[0, :, 0], displacement)
     _compare(result.velocity[0, :, 0], 4 * displacement)
 
@@ -337,7 +344,9 @@ def test_region(level, group, case, tmp_path, monkeypatch):
     kernel = device.build((5, 3, inputs['iterations']), G=group)
     first = _run(kernel, inputs, level, tmp_path / 'first')
     if case == 'overlap':
-        np.testing.assert_allclose(first['position'][0, 2, 0], 4.5, rtol=16 * np.finfo(np.float32).eps)
+        # Node 2 moves by the mean of its two regions' corrections 1.5 and 3 (the plain sum 4.5 over-shoots a node
+        # with several regions, which diverges on a mesh); the support reaction keeps both full multipliers.
+        np.testing.assert_allclose(first['position'][0, 2, 0], 2.25, rtol=16 * np.finfo(np.float32).eps)
         np.testing.assert_allclose(first['support_reaction'][0, 1, 0], -18, rtol=16 * np.finfo(np.float32).eps)
     if case == 'switch':
         inputs['position'], inputs['velocity'] = first['position'], first['velocity']

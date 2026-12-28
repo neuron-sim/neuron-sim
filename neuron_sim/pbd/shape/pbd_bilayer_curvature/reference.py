@@ -32,7 +32,10 @@ def pbd_bilayer_curvature(timestep, position, predicted_position, inv_mass, temp
 
     Other hinge fields are (E,H). Targets are unwrapped radians; only the
     residual wraps to [-pi,pi). Inactive hinges retain the permanent angle.
-    Only rest_angle carries forward. Reaction is support force on fixed nodes.
+    Only rest_angle carries forward. Reaction is support force on fixed nodes,
+    from the summed impulses. Each round moves a dynamic node by its summed
+    correction times the reciprocal of its count of solved hinges (a plain sum
+    over-shoots by up to a node's hinge count, a divergent iteration on a mesh).
     """
     if not isinstance(iterations, (int, np.integer)) or isinstance(iterations, bool) or iterations < 0:
         raise ValueError('expected nonnegative integer iterations')
@@ -93,12 +96,15 @@ def pbd_bilayer_curvature(timestep, position, predicted_position, inv_mass, temp
         error = np.where(error < -np.pi, error + 2 * np.pi, error)
         response = np.sum(weights * np.sum(gradient * gradient, axis=-1), axis=-1) + alpha
         change = np.zeros_like(angle)
-        np.divide(-error - alpha * multiplier[active], response, out=change, where=usable & (response > 0))
+        solved = usable & (response > 0)
+        np.divide(-error - alpha * multiplier[active], response, out=change, where=solved)
         multiplier[active] += change
         impulse = change[:, None, None] * gradient
         total = np.zeros_like(points)
         np.add.at(total, nodes, impulse)
-        correction = inv_mass[dynamic, None] * total[dynamic]
+        count = np.zeros(points.shape[:-1], dtype)
+        np.add.at(count, nodes, np.broadcast_to(solved[:, None], impulse.shape[:-1]))
+        correction = inv_mass[dynamic, None] * total[dynamic] * np.reciprocal(np.maximum(count[dynamic], 1))[:, None]
         points[dynamic] = np.where(correction != 0, points[dynamic] + correction, points[dynamic])
         reaction[fixed] -= total[fixed] / dt_squared
     velocity = pbd_velocity_recovery(dt, position, points, inv_mass, valid)

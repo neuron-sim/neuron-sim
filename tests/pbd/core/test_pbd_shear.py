@@ -64,6 +64,8 @@ def _replay(timestep, position, velocity, acceleration, inv_mass, material, comp
     for env in range(len(position)):
         for _ in range(iterations):
             snapshot = result[env].copy()
+            moves = np.zeros_like(snapshot)
+            counts = np.zeros(len(snapshot))
             for face, nodes in enumerate(triangles):
                 if not constraint_valid[env, face] or not valid[env, nodes].all():
                     continue
@@ -79,8 +81,12 @@ def _replay(timestep, position, velocity, acceleration, inv_mass, material, comp
                 alpha = float(compliance[env, face]) / timestep**2
                 delta = -(cosine + alpha * multipliers[env, face]) / (response + alpha)
                 multipliers[env, face] += delta
+                counts[nodes] += 1
                 for node, weight, grad in zip(nodes, masses, gradients, strict=True):
-                    result[env, node] += weight * delta * grad
+                    moves[node] += weight * delta * grad
+            # Each node moves by the mean of its responsive faces' corrections; the plain sum over-shoots a node with
+            # several faces, which diverges on a mesh.
+            result[env] += moves / np.maximum(counts, 1)[:, None]
     recovered = np.zeros_like(original)
     recovered[dynamic] = (result[dynamic] - original[dynamic]) / timestep
     return predicted, result, recovered, multipliers

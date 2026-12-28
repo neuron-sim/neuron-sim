@@ -84,7 +84,10 @@ def _reference(timestep, position, velocity, acceleration, inv_mass, rest_length
                     forecast[index] += step * (float(velocity[index]) + step * float(acceleration[index]))
         points = forecast[env].tolist()
         for _ in range(iterations):
-            updated = [point.copy() for point in points]
+            # Each node moves by its summed corrections over its count of enabled edges with a response, binding
+            # or not: the plain sum over-shoots a node with several edges, which diverges on a mesh.
+            moves = [[0., 0., 0.] for _ in points]
+            counts = [0] * len(points)
             for edge, (left, right) in enumerate(endpoints):
                 slot = env, edge
                 if not (constraint_valid[slot] and valid[env, left] and valid[env, right]):
@@ -95,12 +98,15 @@ def _reference(timestep, position, velocity, acceleration, inv_mass, rest_length
                     continue
                 rest = float(rest_length[slot])
                 bound = min(max(length, rest - rest * float(compression[slot])), rest + rest * float(stretch[slot]))
+                for node in (left, right):
+                    counts[node] += 1
                 scale = (1 - bound / length) / total
                 for axis in range(3):
                     change = (points[right][axis] - points[left][axis]) * scale
-                    updated[left][axis] += weights[left] * change
-                    updated[right][axis] -= weights[right] * change
-            points = updated
+                    moves[left][axis] += weights[left] * change
+                    moves[right][axis] -= weights[right] * change
+            points = [[value + move / max(count, 1) for value, move in zip(point, shift, strict=True)]
+                      for point, shift, count in zip(points, moves, counts, strict=True)]
         final[env] = points
         for node, weight in enumerate(weights):
             if valid[env, node] and weight:
@@ -283,6 +289,12 @@ def _check(run, kernel, data, pairs, rounds):
         for edge, pair in enumerate(pairs):
             for particle, move in zip(pair, moves[:2], strict=True):
                 scale[:, particle] += abs(move[:, edge])
+        # Each particle moves by its summed corrections over its count of enabled edges with a response, binding
+        # or not: the plain sum over-shoots a particle with several edges, which diverges on a mesh.
+        live = enabled & (length > 0) & (weights[:, pairs].sum(axis=2) > 0)
+        count = np.zeros(weights.shape, np.float32)
+        np.add.at(count, (slice(None), pairs), np.broadcast_to(live[..., None], live.shape + (2,)))
+        total *= np.reciprocal(np.maximum(count, 1))[..., None]
         _kernel_compare(delta, total, scale, step + 1)
         np.testing.assert_array_equal(delta[count == 0].view('u4'), total[count == 0].view('u4'))
         np.add(current, total, out=current, where=total != 0)
@@ -399,5 +411,7 @@ def test_round_switch(run):
     pairs = np.array([[0, 1], [1, 2], [3, 1]])
     data = _frame(1, [(0, 0, 0), (2, 0, 0), (10, 0, 0), (12, 0, 0)], [0, 1, 0, 0], 3)
     result = _check(run, build((4, pairs, 2)), data, pairs, 2)
-    np.testing.assert_array_equal(result[3][0, :, 1], [0, 1, 1, 1, 1, 0])
-    _kernel_compare(result[4][0, [1, 5], 0], np.array([12, -12], np.float32))
+    # Node 1 has three edges with a response, so it moves by a third of its summed corrections: (5 + 7) / 3 = 4 in
+    # round 1, which leaves edge 0 stretched in round 2 (it switches on there): (-3 + 1 + 3) / 3.
+    np.testing.assert_array_equal(result[3][0, :, 1], [0, 1, 1, 1, 1, 1])
+    _kernel_compare(result[4][0, [1, 5], 0], np.array([4, 1 / 3], np.float32))

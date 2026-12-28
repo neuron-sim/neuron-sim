@@ -206,7 +206,9 @@ def test_shared_edge(dtype, count, iterations):
         elongation = target - base
         rise = (double_area - heights * target) / base
         expected[:, 2:, 0] += rise * [1, -1]
-        expected[:, 1, 2] += elongation.sum(axis=1)
+        # Node 1 moves by the mean of its two faces' elongations: the plain sum over-shoots a node with several
+        # faces, which diverges on a mesh. The reaction on node 0 below stays the plain sum of the loads.
+        expected[:, 1, 2] += elongation.mean(axis=1)
         for face, mass_sign in enumerate([0.5, -2]):
             load = -4 * np.stack((rise[:, face] * mass_sign, np.zeros(count), elongation[:, face]), axis=1)
             forces[:, 0] += load

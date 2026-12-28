@@ -54,7 +54,10 @@ def _reference(timestep, position, velocity, acceleration, inv_mass, rest_area,
     final = predicted.copy()
     for env, current in enumerate(final):
         for _ in range(iterations):
-            updated = current.copy()
+            # Each node moves by the mean of its solved faces' corrections: the plain sum over-shoots a node with
+            # several faces, which diverges on a triangle mesh.
+            moves = np.zeros_like(current)
+            counts = np.zeros(len(current))
             for face, nodes in enumerate(triangles):
                 if not constraint_valid[env, face] or not all(valid[env, nodes]):
                     continue
@@ -72,8 +75,9 @@ def _reference(timestep, position, velocity, acceleration, inv_mass, rest_area,
                 response = sum(inv_mass[env, node] * (grad @ grad) for node, grad in pairs)
                 if response:
                     for node, grad in pairs:
-                        updated[node] -= (area - rest_area[env, face]) * inv_mass[env, node] * grad / response
-            current[:] = updated
+                        moves[node] -= (area - rest_area[env, face]) * inv_mass[env, node] * grad / response
+                        counts[node] += 1
+            current += moves / np.maximum(counts, 1)[:, None]
     recovered = np.zeros_like(final)
     moving = valid & (inv_mass > 0)
     recovered[moving] = (final[moving] - original[moving]) / timestep

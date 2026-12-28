@@ -75,12 +75,18 @@ def _reference(data, row):
             break
         winner = min(pending, key=pending.get)
         history.append(winner)
+        # Each node moves by the mean of its solved edges' corrections: the plain sum over-shoots a node with
+        # several edges, which diverges on a mesh.
+        summed = np.zeros_like(points)
+        hits = np.zeros(len(points))
         for edge, left, right, amount, shift in moves[winner]:
             impulse[edge] += amount
             absolute[edge] += abs(amount)
             visits[edge] += 1
-            points[right] += mass[right] * shift
-            points[left] -= mass[left] * shift
+            summed[right] += mass[right] * shift
+            summed[left] -= mass[left] * shift
+            hits[[left, right]] += 1
+        points += summed / np.maximum(hits, 1)[:, None]
     velocity = np.zeros_like(speed)
     velocity[dynamic] = (points[dynamic] - start[dynamic]) / step
     schedule = history + [-1] * (data['max_scans'] - len(history))
@@ -223,7 +229,10 @@ def test_mixed_multiplier_across_scans(dtype):
     data['budget'][:] = 3
     result = _reference_check(data)
     np.testing.assert_array_equal(result.schedule[0, :3], [0, 1, 0])
-    assert result.multiplier[0, 0] == -0.375
+    # Each node moves by the mean of its solved edges' corrections (the plain sum over-shoots a node with several
+    # edges, which diverges on a mesh): the first scan moves node 1 by (0.25 - 0.5) / 2 = -0.125, so the third
+    # scan sees error 0.875 - 2 * 0.25 = 0.375 on edge 0 and adds -0.375 / 4 to its -0.25.
+    assert result.multiplier[0, 0] == -0.34375
 
 
 @pytest.mark.parametrize('dtype', [np.float32, np.float64])
@@ -418,7 +427,9 @@ def test_repeated_endpoint_and_early_stop(run):
     data['rest_length'][1::2] = [2, 4, 6]
     data['inv_mass'][2::2, 0] = 0
     result, _ = run(data)
-    assert result.position[0, 0, 0] == 4.5
+    # Node 0 moves by the mean of its three edges' corrections 0.5, 1.5 and 2.5 (the plain sum 4.5 over-shoots a
+    # node with several edges, which diverges on a mesh).
+    assert result.position[0, 0, 0] == 1.5
     assert not result.used_budget[1::2].any()
 
 

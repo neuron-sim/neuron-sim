@@ -6,6 +6,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
+from neuron_sim.pbd.core.pbd_correction_gather import emit_average, emit_count
 from neuron_sim.primitives.vector_math.kernel import emit_dot3
 from neuron_sim.pbd.core.pbd_distance.kernel import _normalize
 from neuron_sim.pbd.core.pbd_volume.kernel import _geometry
@@ -221,6 +222,11 @@ def _project(cx, nodes, event, rest, alpha, multiplier):
         for node, gradient in zip(endpoints, gradients, strict=True):
             target = total.rows(int(node), 1)
             cx.issue('add', target, target, gradient.rows(slot, 1))
+    # Each node moves by the mean of its solved rows' corrections; the multipliers above stay unaveraged.
+    count = cx.binary('fill', cx.fields['inv_mass'], 0.)
+    emit_count(cx, count, solve, nodes)
+    emit_average(cx, total, count)
+    cx.release(count)
     cx.issue('add', position, position, total)
     for tile in (*gradients, change, solve, total):
         cx.release(tile)
