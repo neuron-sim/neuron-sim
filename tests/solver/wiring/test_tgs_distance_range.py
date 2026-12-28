@@ -102,3 +102,17 @@ def test_tgs_distance_range_written_bodies_are_checked():
     assert_allclose(handle.read('tgs_distance_body')['tgs_distance_body'], kept)
     handle.write(tgs_distance_body=np.array([[[1, 0]]], kept.dtype))
     sim.step()
+
+
+@pytest.mark.simulator
+def test_tgs_distance_range_on_simulator():
+    """On the simulator the distance_pairs insert launches the tgs_distance_range kernel (built at least once, its
+    NumPy reference never called); on cpu the reverse. Each sweep after the first starts from the pair's impulse of
+    the substep's earlier sweeps on both devices (``accumulated``), and after two steps qpos, qvel and the pair
+    impulse are the cpu Sim's within 16 float32 eps of 1 + |value|, the bound of the kernel tests."""
+    from tests.solver.wiring._tgs_device import check_device
+
+    qpos = np.repeat(QPOS, 2, axis=0)
+    qvel = np.array([[1, .5, 0, 0, 0, .25], [-.5, 2, 0, 0, .5, 0]])
+    check_device(ROPE, [Options(method='tgs', distance_pairs=PAIRS, **SETTINGS)], ['tgs_distance_range'], qpos=qpos,
+                 qvel=qvel, fields=('qpos', 'qvel', 'tgs_distance_impulse'))

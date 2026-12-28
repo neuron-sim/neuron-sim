@@ -230,7 +230,7 @@ def test_moving_anchors(dtype, count):
 
 
 _LIMIT = 16 * np.finfo(np.float32).eps
-_CASES = ('switch', 'release', 'equal', 'coincident', 'fixed', 'rotating', 'boundary')
+_CASES = ('switch', 'release', 'equal', 'coincident', 'fixed', 'rotating', 'boundary', 'accumulated')
 
 
 def _inputs(case, count):
@@ -247,7 +247,7 @@ def _inputs(case, count):
     mass[:, 1] = 1
     fields = dict(xpos=xpos, xquat=xquat, linear=linear, angular=full(0, 2, 3), inv_mass=mass,
                   inv_inertia=full(0, 2, 3, 3), local_anchor=full(0, 2, 3), lower=full(1), upper=full(2),
-                  valid=np.ones(count, bool), beta=full(1), max_impulse=full(np.inf))
+                  valid=np.ones(count, bool), beta=full(1), max_impulse=full(np.inf), accumulated=full(0))
     steps, duration = 3, 1.
     if case == 'switch':
         xpos[1::2, 1, 0] = 2
@@ -269,6 +269,15 @@ def _inputs(case, count):
         fields['valid'][1::2] = False
         fields['angular'][1::2] = [1, -2, 3]
         linear[1::2, 0] = [.5, 1, -.5]
+    elif case == 'accumulated':
+        # earlier sweeps of the first substep already applied these impulses; push side clamps at zero, cap 1.25
+        steps = 2
+        xpos[1::2, 1, 0] = 2.5
+        linear[1::2, 1, 0] = .5
+        fields['max_impulse'][:] = 1.25
+        fields['beta'][:] = .625
+        fields['accumulated'][:] = np.linspace(-1, 1.5, count, dtype=np.float32)
+        fields['valid'][3] = False
     elif case == 'boundary':
         steps = 1
         xpos[:, 1, 0] = 1 + (np.arange(count) - 64) / 128
@@ -370,3 +379,7 @@ def test_trace(tier, case, tmp_path, monkeypatch):
     else:
         actual = _compiled(kernel, fields, expected, tmp_path, monkeypatch)
     _check(case, fields, actual, expected)
+    if case == 'accumulated':
+        zero = reference(**{**fields, 'accumulated': None}, **budget)
+        assert not np.array_equal(expected.impulse[:, 0], zero.impulse[:, 0])
+        assert actual.impulse[3, 0] == 0 and np.all(np.abs(actual.impulse) <= 1.25)

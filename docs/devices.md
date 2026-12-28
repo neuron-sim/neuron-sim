@@ -79,7 +79,9 @@ refused when they are attached, with a message that names them. Among them:
 - **solver**: the settings of `ns.solver.Options` that replace part of the PGS or TGS solve
   (`pgs_contact`, `pgs_warmstart`, `pgs_solve`, `pgs_rows`, `clutches`, `motors`, `tgs_contact`,
   `tgs_friction`, `tgs_warmstart`, `distance_pairs`, `joint_loss`, `rotational_friction`, `tgs_exit`), the
-  NoSlip variants (`noslip`, `conveyor`) and the `Sleep` choices beyond the default decision;
+  NoSlip variants (`noslip`, `conveyor`) and the `Sleep` choices that add a hook to the sleep advance
+  (`decision`, `wake`, `joints`, `source="noslip"`). These run inside the step, and the trainium step has no host
+  stage. The `Sleep` before terms (`supports`, `contacts`, `targets`, `gravity`) run on trainium;
 - **constraint**: the loop methods of a maximal-coordinate graph other than the default sweep;
 - **actuation**: the drive laws of the drive chain, the inserts and every `pd_law` except `implicit_pd_ball`
   (`chambers` runs on every device);

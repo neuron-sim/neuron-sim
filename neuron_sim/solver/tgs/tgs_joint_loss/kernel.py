@@ -16,7 +16,7 @@ from neuron_sim.types import Binding
 
 BINDING = Binding('tgs_joint_loss',
                   ('xpos', 'xquat', 'linear', 'angular', 'inv_mass', 'inv_inertia', 'body', 'local_axis',
-                   'hinge', 'frictionloss', 'valid', 'timestep', 'local_anchor'),
+                   'hinge', 'frictionloss', 'valid', 'timestep', 'local_anchor', 'accumulated'),
                   ('xpos', 'xquat', 'linear', 'angular', 'axis', 'response', 'speed', 'delta', 'impulse',
                    'loss', 'budget', 'spent', 'dissipation'))
 JointLossTrace = namedtuple('JointLossTrace', BINDING.writes)
@@ -135,8 +135,12 @@ def _advance(cx, position, quat, velocity, step, outputs):
 
 
 def emit(cx, xpos, xquat, linear, angular, inv_mass, inv_inertia, body, local_axis, hinge, frictionloss,
-         valid, timestep, local_anchor, *, substeps, iterations):
-    """Borrow inputs and return owned traces with time flattened into columns."""
+         valid, timestep, local_anchor, accumulated, *, substeps, iterations):
+    """Borrow inputs and return owned traces with time flattened into columns.
+
+    ``accumulated`` (slot, 1) is the impulse of each row in the first substep that the velocities already hold
+    (earlier sweeps of the same substep); the first substep's accumulator starts from it on valid slots.
+    """
     bodies, slots = xpos.shape[0], valid.shape[0]
     widths = (3, 4, 3, 3, 3, 1, iterations, iterations, 1, 1)
     histories = [cx.temp(bodies if index < 4 else slots, substeps * width) for index, width in enumerate(widths)]
@@ -176,6 +180,8 @@ def emit(cx, xpos, xquat, linear, angular, inv_mass, inv_inertia, body, local_ax
         axis, response, speed, delta, impulse, loss = trace[4:]
         rows, inverse = _geometry(cx, xpos, xquat, ends, unit, anchor, hinge, axis, response)
         cx.issue('fill', impulse, impulse, 0.)
+        if not time:
+            cx.issue('copy_if', impulse, accumulated, valid)
         cx.issue('fill', loss, loss, 0.)
         for sweep in range(iterations):
             for slot in range(slots):
@@ -208,7 +214,7 @@ def build(m=None, G=1, *, nbody=2, nslot=1, substeps=1, iterations=1):
     inputs = [cx.temp(nbody, width) for width in (3, 4, 3, 3, 1, 9)]
     inputs.extend((cx.temp(nslot, 2, nl.int32), cx.temp(nslot, 3), cx.temp(nslot, 1, nl.int32),
                    cx.temp(nslot, 1), cx.temp(nslot, 1, nl.int32)))
-    inputs.extend((cx.temp(1, 1), cx.temp(nslot, 3)))
+    inputs.extend((cx.temp(1, 1), cx.temp(nslot, 3), cx.temp(nslot, 1)))
     outputs = tuple(tile.slot for tile in emit(cx, *inputs, substeps=substeps, iterations=iterations))
     shapes, dtypes, ops = tuple(cx.shapes), tuple(cx.dtypes), tuple(cx.ops)
     cx.instructions['DMA'] = len(inputs) + len(outputs)
@@ -217,10 +223,10 @@ def build(m=None, G=1, *, nbody=2, nslot=1, substeps=1, iterations=1):
 
     @nki.jit
     def kernel(xpos, xquat, linear, angular, inv_mass, inv_inertia, body, local_axis, hinge, frictionloss,
-               valid, timestep, local_anchor):
+               valid, timestep, local_anchor, accumulated):
         slots = [nl.ndarray(shape, dtypes[index], buffer=nl.sbuf) for index, shape in enumerate(shapes)]
         sources = (xpos, xquat, linear, angular, inv_mass, inv_inertia, body, local_axis, hinge, frictionloss,
-                   valid, timestep, local_anchor)
+                   valid, timestep, local_anchor, accumulated)
         for index, source in enumerate(sources):
             nisa.dma_copy(dst=slots[index], src=source)
         _conv.execute_ops(slots, ops)
@@ -237,19 +243,26 @@ def build(m=None, G=1, *, nbody=2, nslot=1, substeps=1, iterations=1):
 
 
 def tgs_joint_loss(xpos, xquat, linear, angular, inv_mass, inv_inertia, body, local_axis, hinge, frictionloss,
-                   valid, timestep, substeps, iterations=1, local_anchor=None, *, G=1):
-    """Simulate float32 batches, restoring logical trace dimensions."""
+                   valid, timestep, substeps, iterations=1, local_anchor=None, *, accumulated=None, G=1):
+    """Simulate float32 batches, restoring logical trace dimensions.
+
+    ``accumulated`` (env, slot), default zero, is the reference's: the first substep's accumulator of each
+    valid row starts from it.
+    """
     count, bodies = xpos.shape[:2]
     slots = valid.shape[1]
     if not slots:
         body = np.zeros((count, 1, 2), np.int32)
         local_axis = np.zeros((count, 1, 3), np.float32)
         valid = hinge = np.zeros((count, 1), bool)
-        frictionloss, local_anchor = 0., None
+        frictionloss, local_anchor, accumulated = 0., None, None
     if local_anchor is None:
         local_anchor = np.zeros_like(local_axis)
+    accumulated = np.zeros(valid.shape, np.float32) if accumulated is None else np.broadcast_to(accumulated,
+                                                                                                 valid.shape)
     fields = (xpos, xquat, linear, angular, inv_mass, inv_inertia, body, local_axis, hinge,
-              np.broadcast_to(frictionloss, valid.shape), valid, np.broadcast_to(timestep, (count,)), local_anchor)
+              np.broadcast_to(frictionloss, valid.shape), valid, np.broadcast_to(timestep, (count,)), local_anchor,
+              accumulated)
     data = SimpleNamespace(nenv=count, **dict(zip(BINDING.reads, fields, strict=True)))
     kernel = build(G=G, nbody=bodies, nslot=valid.shape[1], substeps=substeps, iterations=iterations)
     batches = [kernel.simulate_batch(*args) for args in kernel.batches(data)]

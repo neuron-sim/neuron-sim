@@ -1,7 +1,5 @@
 """Resident TGS anchor history across a static sequence of runtime contact frames."""
 
-from types import SimpleNamespace
-
 import nki
 import nki.isa as nisa
 import nki.language as nl
@@ -12,7 +10,7 @@ from neuron_sim.primitives.vector_math import kernel as _math
 from neuron_sim.solver.tgs.friction_disk_projection.kernel import _square_scale
 from neuron_sim.primitives.prim_recip import emit_recip
 from neuron_sim.primitives.prim_rsqrt import emit_rsqrt
-from neuron_sim.types import Binding
+from neuron_sim.types import Binding, make_data_class
 
 BINDING = Binding(
     "tgs_stick",
@@ -21,6 +19,14 @@ BINDING = Binding(
     ("source", "target", "impulse", "delta", "sliding", "history_id", "history_valid",
      "history_tangent", "history_offset"),
 )
+_Data = make_data_class(BINDING.reads + BINDING.writes)
+_INTEGER = ("contact_id", "initial_id")
+_MASKS = ("valid", "initial_valid")
+# Each output's tail after [env, step, slot] and its host dtype; the kernel's rows are step-major.
+_OUTPUTS = {"source": ((), np.int32), "target": ((2,), np.float32), "impulse": ((2,), np.float32),
+            "delta": ((2,), np.float32), "sliding": ((), np.bool_), "history_id": ((), np.int32),
+            "history_valid": ((), np.bool_), "history_tangent": ((2, 3), np.float32),
+            "history_offset": ((2,), np.float32)}
 
 
 def execute_ops(slots, ops, lower=_conv.execute_ops):
@@ -231,7 +237,12 @@ def build(m=None, G=1, *, nslot=1, steps=1, nold=None):
 
 def bind(contact_id, valid, tangent, velocity, response, old_impulse, normal_impulse, friction, timestep,
          history=None):
-    """Pack [env, step, slot, ...] ports and one optional [env, old_slot, ...] snapshot."""
+    """Pack [env, step, slot, ...] ports and one optional [env, old_slot, ...] snapshot.
+
+    Returns the float32 batch of the kernel: its input ports (ids int32, masks boolean, the rest float32) and
+    one zero array per output, ``[env, step, slot, ...]``, that ``Kernel.simulate`` fills (what ``ops.run``
+    on a device returns, through the ``prepared`` adapter).
+    """
     nenv, steps, nslot = valid.shape
     duration = np.broadcast_to(np.asarray(timestep, np.float32), (steps,))
     if not all(0 < value < float("inf") for value in duration):
@@ -242,4 +253,10 @@ def bind(contact_id, valid, tangent, velocity, response, old_impulse, normal_imp
     values = (contact_id, valid, tangent, velocity, response, old_impulse,
               np.broadcast_to(normal_impulse, valid.shape), np.broadcast_to(friction, valid.shape),
               np.broadcast_to(duration[None, :, None], valid.shape), *history)
-    return SimpleNamespace(nenv=nenv, **dict(zip(BINDING.reads, values, strict=True)))
+    fields = {}
+    for name, value in zip(BINDING.reads, values, strict=True):
+        dtype = np.int32 if name in _INTEGER else np.bool_ if name in _MASKS else np.float32
+        fields[name] = np.asarray(value, dtype)
+    for name, (tail, dtype) in _OUTPUTS.items():
+        fields[name] = np.zeros((nenv, steps, nslot, *tail), dtype)
+    return _Data(nenv, np.float32, **fields)

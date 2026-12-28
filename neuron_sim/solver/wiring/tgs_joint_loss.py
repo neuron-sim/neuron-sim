@@ -34,11 +34,10 @@ def joints(model):
 def step(state, args, *, device):
     """Insert of the TGS solve: the tgs_contact_joint sweep insert and ``done()`` (no state).
 
-    The insert runs the operator's NumPy reference on every ``device``: each sweep after the first starts
-    from the impulses of the substep's earlier sweeps (``accumulated``), and the kernel entry has no such
-    input (its accumulators start at zero), so the kernel cannot run this insert.
+    The insert runs the operator on the Sim's ``device`` (``ops.run``: the NumPy reference on ``"reference"``, the
+    kernel on ``"sim"`` and ``"trn"``). Each sweep after the first starts from the impulses of the substep's
+    earlier sweeps (``accumulated``), an input of both.
     """
-    del device
     model, data = state.model, state.data
     joint = joints(model)
     child = model.jnt_bodyid[joint]
@@ -49,8 +48,7 @@ def step(state, args, *, device):
     local_axis = (rotation @ data.xaxis[:, joint, :, None])[..., 0]
     hinge = np.zeros((nenv, count), bool)
     valid = np.ones((nenv, count), bool)
-    force = np.broadcast_to(model.dof_frictionloss[model.jnt_dofadr[joint]], (nenv, count))
-    loss = ops.reference('tgs_joint_loss')
+    force = np.broadcast_to(model.dof_frictionloss[model.jnt_dofadr[joint]], (nenv, count)).astype(data.dtype)
     accumulated = np.zeros((nenv, count), data.dtype)
 
     def insert(linear, angular, position, xquat, impulse, duration, sweep):
@@ -58,8 +56,9 @@ def step(state, args, *, device):
             return
         if not sweep:
             accumulated[...] = 0
-        trace = loss(position, xquat, linear, angular, args['inv_mass'], args['inv_inertia'], body, local_axis,
-                     hinge, force, valid, duration, 1, 1, accumulated=accumulated)
+        trace = ops.run('tgs_joint_loss', position, xquat, linear, angular, args['inv_mass'], args['inv_inertia'],
+                        body, local_axis, hinge, force, valid, duration, 1, 1, accumulated=accumulated,
+                        device=device)
         linear[...], angular[...] = trace.linear[:, :, -1], trace.angular[:, :, -1]
         accumulated[...] = trace.impulse[:, :, -1]
 

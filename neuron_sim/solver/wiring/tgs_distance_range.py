@@ -60,11 +60,10 @@ def check_written(model, bodies):
 def step(state, args, *, device, beta=1.0, max_impulse=np.inf):
     """Insert of the TGS solve: the tgs_contact_joint sweep insert and ``done()`` with the pair impulses.
 
-    The insert runs the operator's NumPy reference on every ``device``: each sweep after the first starts
-    from the pair's impulse of the substep's earlier sweeps (``accumulated``), and the kernel entry has no
-    such input (its accumulators start at zero), so the kernel cannot run this insert.
+    The insert runs the operator on the Sim's ``device`` (``ops.run``: the NumPy reference on ``"reference"``,
+    the kernel on ``"sim"`` and ``"trn"``). Each sweep after the first starts from the pair's impulse of the
+    substep's earlier sweeps (``accumulated``), an input of both.
     """
-    del device
     model, data = state.model, state.data
     body = data.tgs_distance_body.astype(np.intp)
     found = state.records()                 # per-environment body records, when the step uses them
@@ -75,7 +74,6 @@ def step(state, args, *, device, beta=1.0, max_impulse=np.inf):
     valid = np.ones(body.shape[:2], bool)
     total = np.zeros(body.shape[:2], data.dtype)
     accumulated = np.zeros_like(total)
-    distance = ops.reference('tgs_distance_range')
     env = np.arange(len(body))[:, None]
 
     def insert(linear, angular, position, xquat, impulse, duration, sweep):
@@ -85,10 +83,10 @@ def step(state, args, *, device, beta=1.0, max_impulse=np.inf):
         for slot in range(body.shape[1]):
             index = env, body[:, slot]
             row = np.s_[:, slot:slot + 1]
-            trace = distance(position[index][:, None], xquat[index][:, None], linear[index][:, None],
-                             angular[index][:, None], args['inv_mass'][index][:, None],
-                             args['inv_inertia'][index][:, None], local[row], lower[row], upper[row], valid[row],
-                             duration, 1, 1, beta, max_impulse, accumulated=accumulated[row])
+            trace = ops.run('tgs_distance_range', position[index][:, None], xquat[index][:, None],
+                            linear[index][:, None], angular[index][:, None], args['inv_mass'][index][:, None],
+                            args['inv_inertia'][index][:, None], local[row], lower[row], upper[row], valid[row],
+                            duration, 1, 1, beta, max_impulse, accumulated=accumulated[row], device=device)
             linear[index], angular[index] = trace.linear[:, 0, -1], trace.angular[:, 0, -1]
             accumulated[:, slot] = trace.impulse[:, 0, -1]
 

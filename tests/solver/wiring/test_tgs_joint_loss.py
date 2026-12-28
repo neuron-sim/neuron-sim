@@ -46,3 +46,22 @@ def test_tgs_joint_loss_refusals():
     hinge = SLIDE.replace('type="slide"', 'type="hinge"')
     with pytest.raises(NotImplementedError):
         Sim(hinge, 1, 'reference', options=(Options(method='tgs', joint_loss=True),))
+
+
+@pytest.mark.simulator
+def test_tgs_joint_loss_on_simulator():
+    """On the simulator the joint_loss insert launches the tgs_joint_loss kernel (built at least once, its NumPy
+    reference never called); on cpu the reverse. Each sweep after the first starts from the impulse of the
+    substep's earlier sweeps on both devices: with three sweeps a slipping joint loses exactly the substep's
+    budget per substep (a zero start would remove it once per sweep), and after two steps qpos and qvel are the
+    cpu Sim's within 16 float32 eps of 1 + |value|, the bound of the kernel tests."""
+    from tests.solver.wiring._tgs_device import check_device
+
+    qpos, qvel = np.zeros((3, 1)), np.array([[1.], [-.0625], [-2.]])
+    check_device(SLIDE, [Options(method='tgs', joint_loss=True, **SETTINGS)], ['tgs_joint_loss'], qpos=qpos,
+                 qvel=qvel)
+    sim = Sim(SLIDE, 3, 'sim', np.float32, options=(Options(method='tgs', joint_loss=True, **SETTINGS),))
+    sim.reset(qpos=qpos.astype(np.float32), qvel=qvel.astype(np.float32))
+    sim.step(2)
+    # budget per step: frictionloss 2 times the timestep .125 (four substeps of .0625 in two steps)
+    np.testing.assert_allclose(sim.read('qvel')['qvel'], [[.5], [0], [-1.5]], rtol=0, atol=1e-6)

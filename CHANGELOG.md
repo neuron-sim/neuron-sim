@@ -49,6 +49,16 @@ release is made.
   loads changed the frame). `scene.step`, `advance` and an explicit `write()` give what they gave. Checked on the
   simulator and on trainium code whose launches run in the NKI simulator; the chip test has not run yet.
 
+- On `"trainium"` the sleep before terms (`Sleep(supports=...)`, `contacts`, `targets`, `gravity=True`: the terms
+  `sleep_moving_frame`, `island_impulse_wake`, `sleep_support_loss`, `sleep_constraint_target`,
+  `sleep_gravity_change`) now attach (were refused). They run on the host before the step through the solver
+  handle, which reads and writes the resident batch, and launch their kernels on the device; the plain resident
+  sleep advance carries their state. Checked on trainium code whose launches run in the NKI simulator, against cpu;
+  `tests/chip/solver/test_sleep_terms_trainium.py` has not run on a chip yet. The variants whose hooks run inside a
+  stage of the step (PGS, TGS, NoSlip, the sleep decision, wake and joint hooks) and the in-step sensor operators
+  stay refused there; the message now gives the reason: the trainium step runs each stage as a resident program
+  and has no host stage.
+
 - SPH, cloth, FEM and coupling glue no longer runs NumPy references on `"simulator"` and `"trainium"` where the
   operator has a kernel (audit: `docs/design/wiring-audit-sph-cloth-fem-coupling.md`, 110 call sites, 95 routed).
   Before, they ran the reference on the host on every device. They now run on the Sim's device: the NumPy reference
@@ -250,9 +260,20 @@ release is made.
   (`actuator_work_view`, `drive_tracking_view`, `group_observation_stats`, `joint_load_envelope`,
   `support_phase_view`) and the rigid load terms `disturbance_event` and `impulse_envelope`. On `"simulator"` they
   now run the operator's kernel (`ops.run` on the Sim's device, or `ops.build` and `ops.launch` on its ports) and
-  never its reference; the host solve the hooks run in is unchanged. `tgs_joint_loss` and `tgs_distance_range`
-  still run their reference (their kernels take no starting impulse). Checked against cpu on the simulator; the
+  never its reference; the host solve the hooks run in is unchanged. Checked against cpu on the simulator; the
   chip tests have not run yet. `docs/design/wiring-audit-solver-sensors.md` lists every call site.
+- `Options(method="tgs", joint_loss=True)` and `distance_pairs=...` ran the NumPy references of `tgs_joint_loss` and
+  `tgs_distance_range` on every device: their kernels started each call's accumulator at zero, while the insert
+  starts it from the impulses of the substep's earlier sweeps, so the friction clamp and the range bound would have
+  differed. Both kernels take an `accumulated` input now (one more DMA and one masked copy per build) and the
+  inserts launch them on the Sim's device. Checked against cpu on the simulator; the chip tests have not run yet.
+- `ns.ops.run("tgs_stick", ..., device="simulator")` raised `AttributeError` (no `dtype`): the kernel's `bind`
+  returned a plain namespace that `Kernel.simulate` cannot fill. It returns the kernel's batch now, and the call
+  gives every output port as `[env, step, slot, ...]`; the solver's stick wiring calls `ops.run` instead of building
+  and launching by hand. The `prepared` adapter refuses such a `bind` with a `TypeError` naming it.
+- `Options(observation_decimator=...)` with a `period` above 2**31 - 1 frames was refused with `ValueError` at the
+  first step on `"simulator"` and wrapped its int32 phase on `"cpu"`. Every device now refuses it when the options
+  attach (`OptionsError`): the phase is int32 state on every device.
 
 ## [0.1.0] - 2026-12-28
 

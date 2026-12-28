@@ -507,9 +507,11 @@ class Options:
         if self.scheduled:
             selected = sensor_terms.selected(self)
             if selected and sim._device == "trn":
-                raise NotImplementedError(f"sensors Options.{selected[0]}: {', '.join(selected)} run on the host "
-                                          "(devices "
-                                          'cpu and simulator); the trainium step has no program for them')
+                raise NotImplementedError(f"sensors Options.{selected[0]}: {', '.join(selected)} run inside the "
+                                          'step, in the host stage sensor_terms (devices cpu and simulator, where '
+                                          'their kernels launch from that stage); on device "trainium" each stage '
+                                          'of the step is a resident program on the device batch and the launcher '
+                                          'has no host stage, nor does a resident program of sensor_terms exist')
             terms = sensor_terms.configure(sim._model.cast(sim._data.dtype), self) if selected else ()
             interval = 0 if sensor_terms.clock(self) else self.interval
             return Attachment(solver, prepare=_schedule(interval, self.delay, terms, sim._device),
