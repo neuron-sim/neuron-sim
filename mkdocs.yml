@@ -93,6 +93,7 @@ nav:
       - State, resets and randomisation: guide/state.md
       - USD import: guide/usd.md
       - Speed and benchmarks: guide/speed.md
+      - Measured performance: performance.md
   - Examples: examples.md
   - API reference:
       - api/index.md
