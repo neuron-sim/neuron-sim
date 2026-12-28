@@ -6,7 +6,7 @@ from typing import NamedTuple
 import numpy as np
 
 from neuron_sim.mpm.core.mpm_grid_to_particle.reference import mpm_grid_to_particle
-from neuron_sim.mpm.core.mpm_grid_update.reference import mpm_grid_update
+from neuron_sim.mpm.core.mpm_grid_update.static import node_floor
 from neuron_sim.mpm.core.mpm_particle_advection.reference import mpm_particle_advection
 from neuron_sim.mpm.core.mpm_quadratic_transfer.reference import _OFFSETS
 
@@ -27,6 +27,12 @@ class Transfer(NamedTuple):
     particle_position: np.ndarray
 
 
+def _reciprocal(value):
+    """``1 / value`` rounded once to ``value``'s dtype, as the kernel's immediate operands are; 0 where value is 0."""
+    value = np.asarray(value)
+    return np.divide(1, value.astype(float), out=np.zeros(value.shape), where=value > 0).astype(value.dtype)
+
+
 def _wrap(local, period, where=True):
     """The remainder of ``local`` in [0, period) where ``where`` holds; ``local`` elsewhere.
 
@@ -39,7 +45,7 @@ def _wrap(local, period, where=True):
     """
     dtype = local.dtype
     period = np.asarray(period, dtype)
-    inverse = np.divide(1, period.astype(float), out=np.zeros(period.shape), where=period > 0).astype(dtype)
+    inverse = _reciprocal(period)
     with np.errstate(invalid='ignore'):
         turns = np.floor(local * inverse) + dtype.type(0)
         rest = local - turns * period
@@ -96,7 +102,9 @@ def run(position, mass, velocity, affine, valid, origin, spacing, grid_shape, pe
     order. The first slot per node holds the merged weight, physical gradient
     and weighted mean image displacement. Missing indices are -1. weight_sum
     precedes normalization. Unsupported particles retain all state. Only
-    periodic axes wrap, with period node count times spacing.
+    periodic axes wrap, with period node count times spacing. A node whose mass
+    is at most ``mpm_grid_update.static.node_floor`` (eps**3 of the lightest
+    scattering particle) has velocity 0.
     """
     dtype = position.dtype
     if dtype not in (np.float32, np.float64) or any(field.dtype != dtype for field in (mass, velocity, affine)):
@@ -124,7 +132,10 @@ def run(position, mass, velocity, affine, valid, origin, spacing, grid_shape, pe
     period = shape.astype(dtype) * spacing
     local = np.where(active[..., None], position, origin) - origin
     local[..., periodic] = _wrap(local[..., periodic], period[periodic])
-    index, inside, total, weight, gradient, relative = _mixed_stencil(local / spacing, active, shape, periodic, spacing)
+    # the kernel's coordinate: the product with the reciprocal of the spacing rounded to the dtype, not the quotient;
+    # they differ by an ulp, and at a half-node (local 0.65, spacing 0.1: 6.5 or 6.4999995) the stencil a node apart
+    coord = local * _reciprocal(spacing)
+    index, inside, total, weight, gradient, relative = _mixed_stencil(coord, active, shape, periodic, spacing)
     updated = (weight > 0).any(-1)
     grid_mass = np.zeros((len(position), count), dtype=dtype)
     momentum = np.zeros((*grid_mass.shape, 3), dtype=dtype)
@@ -135,7 +146,9 @@ def run(position, mass, velocity, affine, valid, origin, spacing, grid_shape, pe
     speed = velocity[env, particle] + np.einsum('nij,nj->ni', affine[env, particle], relative[source])
     np.add.at(grid_mass, target, amount)
     np.add.at(momentum, target, amount[:, None] * speed)
-    grid_velocity = mpm_grid_update(grid_mass, momentum, np.zeros_like(momentum), np.zeros(3, dtype=dtype), 0)
+    held = grid_mass > node_floor(mass, updated)
+    grid_velocity = np.zeros_like(momentum)
+    grid_velocity[held] = momentum[held] / grid_mass[held, None]
     sampled = mpm_grid_to_particle(grid_velocity, index, weight, updated, inside)
     new_velocity = np.where(updated[..., None], sampled, velocity)
     new_affine = affine.copy()

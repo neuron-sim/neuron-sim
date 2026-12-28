@@ -1,4 +1,5 @@
-"""Node mass floor of the MPM grid update: the mass at or below which a node takes no force.
+"""Node mass floors of the MPM grid update: the mass at or below which a node takes no force (:func:`floor`,
+:func:`mass_floor`), and the mass at or below which a node of a quadratic transfer is empty (:func:`node_floor`).
 
 Host only: NumPy, no device toolchain.
 
@@ -38,6 +39,8 @@ import numpy as np
 MASS_FLOOR = 'mpm_mass_floor'
 MARGIN = 4.0
 """The floor over the one-particle stability bound ``dt**2 V_p M / (4 h**2)``."""
+NODE_SHARE = float(np.finfo(np.float32).eps) ** 3
+""":func:`node_floor` over the lightest particle in float32 (2**-69); eps**3 of the dtype in general."""
 
 
 def floor(reference_volume, lame_lambda, shear_modulus, bulk_modulus, dt, spacing):
@@ -87,3 +90,30 @@ def mass_floor(model):
 
         raise SettingError(f'{MASS_FLOOR} must be one finite number of at least 0 (kg), got {value!r}')
     return float(value)
+
+
+def node_floor(mass, updated):
+    """The node mass (env, 1) at or below which a node of ``mpm_mixed_boundary`` and ``mpm_periodic_transfer`` is
+    empty: velocity 0, as a node with no mass. ``mass`` and ``updated`` are the particle masses and the particles
+    that scattered, (env, particle).
+
+    The floor is relative to the particles: eps**3 of the dtype (:data:`NODE_SHARE`, 2**-69 or 1.7e-21 in float32)
+    times the mass of the lightest particle that scattered in the environment, and never below the dtype's
+    smallest normal number (a float32 reciprocal below it is inexact, and below 2**-128 overflows; that part acts
+    only for particles lighter than about 7e-18 kg). A node under it holds less than eps**3 of any particle's mass,
+    so its velocity would reach a particle through a weight below eps**3 and, along the axis of a quadratic factor
+    0.5 l**2 that small, a slope l below sqrt(2 eps**3) (6e-11) per spacing.
+
+    Why eps**3. A particle an ulp off a half-node gives its far node a factor 0.5 r**2 with r an ulp of the
+    coordinate, of order eps**2 (1e-15 to 1e-13), and two devices that round the coordinate an ulp apart give it
+    different such weights: a floor at eps**2 made such a node empty on the NKI simulator and not in the reference
+    (a grid velocity 1e5 tolerances apart, mpm_periodic_transfer, spacing 0.7). Two such factors give eps**4 and
+    less. eps**3 lies between: it does not hang on how one coordinate is rounded, and it takes the products of two
+    or three that, with light particles, make subnormal node masses. Without the floor such a node of a clipped
+    stencil at spacing 0.1 held 1.25e-43 kg next to particles of 0.25 to 2 kg; its reciprocal overflows on the
+    device, so its velocity, and the particle velocities and affines sampled from it, came out infinite. An
+    environment where no particle scattered has no node mass; its floor is infinite.
+    """
+    dtype = mass.dtype
+    lightest = np.where(updated, mass, np.inf).min(axis=-1, initial=np.inf)
+    return np.maximum(lightest * np.finfo(dtype).eps ** 3, np.finfo(dtype).tiny).astype(dtype)[:, None]

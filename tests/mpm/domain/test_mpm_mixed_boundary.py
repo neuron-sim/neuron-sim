@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 from numpy.testing import assert_array_equal
 
+from neuron_sim.mpm.core.mpm_grid_update.static import node_floor
 from neuron_sim.mpm.domain.mpm_mixed_boundary import reference as mixed
 from neuron_sim.mpm.domain.mpm_mixed_boundary import reference as numpy_ref
 from tests.support import chip_rerun
@@ -76,8 +77,12 @@ def _reference(position, mass, velocity, affine, valid, shape, periodic, dt):
         if total[key]:
             supports[key] = images, change
     np.divide(relative, weight[..., None], out=relative, where=weight[..., None] > 0)
+    # a node at or below eps**3 of the lightest scattering particle (and the smallest normal number) is empty
+    eps, tiny = np.finfo(position.dtype).eps, np.finfo(position.dtype).tiny
     for env, node in zip(*np.nonzero(grid), strict=True):
-        speed[env, node] = momentum[env, node] / grid[env, node]
+        lightest = min((float(mass[key]) for key in supports if key[0] == env), default=np.inf)
+        if grid[env, node] > max(eps**3 * lightest, tiny):
+            speed[env, node] = momentum[env, node] / grid[env, node]
     for key, (images, change) in supports.items():
         sampled[key] = derivative[key] = 0
         for _, node, raw, slope, _ in images:
@@ -189,11 +194,10 @@ CASES = [
     pytest.param(1, (2, 0, 3), (True, False, True), 'empty', id='empty'),
     pytest.param(1, (2, 3, 2), (True, False, True), 'constant-tenth', id='constant-tenth'),
     pytest.param(7, (3, 2, 3), (False, True, True), 'seam-tenth', id='seam-tenth'),
+    # subnormal grid masses at the far corner node 26 (1.25e-43 in environment 1, 5.28e-43 in 4, 1.99e-43 in 7),
+    # below the node floor: velocity 0 on every device (test_subnormal_node_mass)
+    pytest.param(9, (3, 3, 3), (False, False, False), 'clipped-tenth', id='clipped-tenth'),
 ]
-# Open, not a case: 'clipped-tenth' (9, (3, 3, 3), all bounded) leaves subnormal grid masses at the far corner node
-# 26 (1.25e-43 in environment 1, 5.28e-43 in 4); the kernel multiplies the momentum by a reciprocal of the mass
-# that overflows to inf, so 9 grid_velocity components are +-inf in the NKI simulator and on trn2 alike, where the
-# reference divides and gives -0.2022 for -2.5e-44 / 1.25e-43 (2026-12-28).
 
 
 def _inputs(nenv, shape, periodic, case):
@@ -472,3 +476,177 @@ def test_subnormal_seam(level, tmp_path, monkeypatch):
     wrapped = np.where(values < 0, np.float32(0), values)
     for axis in (0, 1):
         assert_array_equal(actual.particle_position[0, :, axis], wrapped, strict=True)
+
+
+def _light_inputs(spacing):
+    """Particles whose stencil just reaches the far corner node (2, 2, 2) of a bounded (3, 3, 3) grid: a coordinate
+    two float32 ulps above 0.5 on one, two or three axes gives that node a quadratic factor of 2**-47 on each such
+    axis. With particle masses from 1e-12 to 1 kg the corner masses run from normal through subnormal to 0. A
+    heavier particle at 0.25 (nodes -1 to 1) and one at (0.75, 0.5, 0.25) share the environment."""
+    h = np.float32(spacing)
+    edge = np.float32(.5) + np.float32(2.**-23)
+    configs = [(edge, edge, edge), (edge, edge, 1.), (edge, 1., 1.)]
+    masses = [1., 1e-3, 1e-6, 1e-12]
+    nenv = len(configs) * len(masses) + 1
+    coord = np.zeros((nenv, 3, 3), np.float32)
+    mass = np.ones((nenv, 3), np.float32)
+    for env, (config, light) in enumerate(product(configs, masses)):
+        coord[env] = config, (.25, .25, .25), (.75, .5, .25)
+        mass[env] = light, 10 * light, 3 * light
+    valid = np.ones(mass.shape, bool)
+    valid[-1] = False  # an environment where no particle scatters: no node mass, floor infinite
+    rng = np.random.default_rng(5)
+    velocity = (rng.uniform(-1, 1, coord.shape) * h).astype(np.float32)
+    affine = rng.uniform(-.5, .5, (*coord.shape, 3)).astype(np.float32)
+    return ((coord * h).astype(np.float32), mass, velocity, affine, valid, np.zeros(3, np.float32), h, (3, 3, 3),
+            (False, False, False), np.full(nenv, .25, np.float32))
+
+
+@pytest.mark.parametrize('spacing', [2.**-4, 2.**-10, 2.**-13, .1, .01, .001])
+@pytest.mark.parametrize('level', ['numpy', pytest.param('nki', marks=pytest.mark.simulator)])
+def test_subnormal_node_mass(level, spacing, monkeypatch):
+    """A node at or below the floor (eps**3 of the lightest scattering particle, at least the smallest normal number)
+    is empty, velocity 0, on every device; every other node keeps momentum / mass. 10 node masses here are subnormal
+    at every spacing. Before the floor the NKI simulator (and trn2, measured on the clipped-tenth case) multiplied
+    their momenta by a reciprocal that overflows: 75 infinite grid and particle values at each spacing, where the
+    reference divided (2026-12-28)."""
+    inputs = _light_inputs(spacing)
+    mass = inputs[1]
+    expected = numpy_ref.run(*inputs)
+    grid = expected.grid_mass
+    floor = node_floor(mass, expected.updated)
+    tiny = np.finfo(np.float32).tiny
+    assert ((grid > 0) & (grid < tiny)).sum() >= 9  # the case reaches subnormal node masses
+    assert not grid[-1].any() and np.isinf(floor[-1]).all()
+    lightest = np.where(expected.updated, mass, np.inf).min(-1)
+    np.testing.assert_array_equal(floor[:, 0], np.maximum(lightest * np.float32(2.**-69), tiny).astype(np.float32))
+    empty = grid <= floor
+    assert_array_equal(expected.grid_velocity[empty], 0, strict=False)
+    held = ~empty
+    np.testing.assert_array_equal(expected.grid_velocity[held], expected.grid_momentum[held] / grid[held][:, None])
+    if level == 'numpy':
+        actual = expected
+    else:
+        from neuron_sim.mpm.domain.mpm_mixed_boundary import kernel as mixed
+
+        monkeypatch.setattr(numpy_ref, 'run', lambda *args: pytest.fail('device path called reference'))
+        actual = mixed.run(*inputs)
+        _kernel_compare(actual, expected)
+        assert_array_equal(actual.grid_velocity[empty], 0, strict=False)
+    for name in actual._fields:
+        value = getattr(actual, name)
+        if value.dtype == np.float32:
+            assert np.isfinite(value).all(), name
+
+
+def _fold_inputs(shape, periodic, origin, spacing, nenv=12):
+    """Particles crossing, landing on and starting on the seam of the periodic axis while they stand at a wall on the
+    bounded axes, in one uniform velocity field per environment.
+
+    Every particle of an environment has the velocity ``v`` along the periodic axis (none on the bounded axes) and
+    no affine, so the grid velocity is ``v`` wherever there is mass and the bounded coordinates do not move. ``v``
+    is positive in even environments, negative in odd ones; the step moves a particle by ``d = v dt``, an eighth to
+    a half of a spacing (|v| at most half a spacing per second, so the affine sums, which cancel, stay in the range
+    where the comparison's bound 16 eps (1 + |value|) is the float32 one; at 4.2 m/s and spacing 0.7 their terms
+    reach 41 m/s per m and the simulator is 3.8e-6 from the reference, 0.8 eps of that sum). Along the periodic axis the particles start on the lower face, on the upper face (the same
+    point), at ``d`` before the face they move toward (their exact path ends on it: the fold), half of ``d`` before
+    it, one ulp on the near side of it, and in the middle. On each bounded axis they stand outside the first node
+    (-1.25 and -0.5 spacings, stencils cut by the wall), on the first and last nodes, and between the last node and
+    the edge of the support (size - 0.25).
+    """
+    axis = periodic.index(True)
+    period = (np.asarray(shape) * spacing).astype(np.float32)
+    low, high = np.float32(origin[axis]), np.float32(origin[axis] + period[axis])
+    fraction = np.float32([.25, .375, .5, .125])[np.arange(nenv) % 4]
+    dt = (1 + np.arange(nenv) % 3).astype(np.float32)
+    sign = np.where(np.arange(nenv) % 2, np.float32(-1), np.float32(1))
+    step = (fraction * np.broadcast_to(spacing, (3,))[axis]).astype(np.float32)
+    speed = (sign * step / dt).astype(np.float32)
+    d = (speed * dt).astype(np.float32)
+    toward = np.where(sign > 0, high, low)
+    near = np.where(sign > 0, np.nextafter(high, low), np.nextafter(low, high))
+    starts = np.stack([np.full(nenv, low), np.full(nenv, high), toward - d, toward - d / 2, near,
+                       np.full(nenv, low + period[axis] / 2)], 1).astype(np.float32)
+    count = starts.shape[1]
+    walls = np.array([-1.25, -.5, 0., 1., .75], np.float32)  # times spacing; 1 and .75 mean size - 1, size - .25
+    position = np.empty((nenv, count, 3), np.float32)
+    for other in range(3):
+        if other == axis:
+            position[..., other] = starts
+            continue
+        size = shape[other]
+        coord = np.where(walls == 1., size - 1., np.where(walls == .75, size - .25, walls))
+        pick = coord[(np.arange(nenv)[:, None] + np.arange(count) + 2 * other) % len(walls)]
+        position[..., other] = (origin[other] + pick * np.broadcast_to(spacing, (3,))[other]).astype(np.float32)
+    mass = np.broadcast_to(np.float32([1., .5, 2., .75, 1.5, 1.25]), (nenv, count)).copy()
+    velocity = np.zeros((nenv, count, 3), np.float32)
+    velocity[..., axis] = speed[:, None]
+    affine = np.zeros((nenv, count, 3, 3), np.float32)
+    return (position, mass, velocity, affine, np.ones(mass.shape, bool), np.asarray(origin, np.float32),
+            np.asarray(spacing, np.float32), shape, periodic, dt)
+
+
+FOLDS = [
+    pytest.param((3, 2, 3), (True, False, False), SEAM_ORIGIN, SEAM_SPACING, id='TFF'),
+    pytest.param((3, 4, 3), (False, False, True), SEAM_ORIGIN, SEAM_SPACING, id='FFT'),
+    pytest.param((3, 2, 3), (False, True, False), FACE_ORIGIN, SEAM_SPACING, id='FTF-face'),
+    pytest.param((2, 3, 2), (True, False, False), SEAM_ORIGIN, SEAM_SPACING, id='TFF-two'),
+    pytest.param((1, 3, 2), (True, False, False), SEAM_ORIGIN, SEAM_SPACING, id='TFF-one'),
+    pytest.param((7, 5, 3), (True, False, False), SEAM_ORIGIN, TENTHS, id='TFF-tenths'),
+    pytest.param((7, 5, 3), (False, False, True), FACE_ORIGIN, TENTHS, id='FFT-tenths-face'),
+]
+
+
+@pytest.mark.parametrize('shape,periodic,origin,spacing', FOLDS)
+@pytest.mark.parametrize('level', ['numpy', pytest.param('nki', marks=pytest.mark.simulator)])
+def test_seam_fold(level, shape, periodic, origin, spacing, monkeypatch):
+    """A mixed boundary, one axis periodic and walls on the others: particles that start on the seam, cross it, or
+    whose exact path ends on it (the fold) while standing at a wall. On every device each lands in [origin, origin +
+    period) at the modular image of its path; a particle on the upper face has the stencil of one on the lower face;
+    the bounded coordinates keep their bits; the grid holds every particle's mass and momentum, also at the corner
+    where the seam meets the wall. On the simulator the kernel matches the reference, a position a period from the
+    reference's read as the same point only when both lie within the position tolerance of a face (the fold puts
+    the exact path on the face, so a velocity an ulp either side ends on either face)."""
+    inputs = _fold_inputs(shape, periodic, origin, spacing)
+    position, mass, velocity, _, _, origin, spacing, _, _, dt = inputs
+    axis = periodic.index(True)
+    period = float(np.float32(shape[axis] * np.broadcast_to(spacing, (3,))[axis]))
+    expected = numpy_ref.run(*inputs)
+    same_point = list(inputs)
+    same_point[0] = position.copy()
+    same_point[0][:, 1, axis] = origin[axis]  # particle 1 on the lower face instead of the upper
+    if level == 'numpy':
+        run = numpy_ref.run
+    else:
+        from neuron_sim.mpm.domain.mpm_mixed_boundary import kernel as mixed
+
+        monkeypatch.setattr(numpy_ref, 'run', lambda *args: pytest.fail('device path called reference'))
+        run = mixed.run
+    actual = run(*inputs)
+    lower = run(*same_point)
+    if level != 'numpy':
+        _kernel_compare(actual, expected, inputs[5:9])
+    assert actual.updated.all()
+    for name in ('node_index', 'neighbor_valid', 'weight_sum', 'weight', 'weight_gradient', 'relative'):
+        assert_array_equal(getattr(actual, name)[:, 1], getattr(lower, name)[:, 1], strict=True, err_msg=name)
+    bounded = np.arange(3) != axis
+    assert_array_equal(actual.particle_position[..., bounded], position[..., bounded], strict=True)
+    final = actual.particle_position[..., axis].astype(float)
+    local = final - origin[axis]
+    assert ((local >= 0) & (local < period)).all(), (local.min(), local.max() - period)
+    path = position[..., axis].astype(float) + dt[:, None].astype(float) * actual.particle_velocity_new[..., axis]
+    image = np.mod(path - origin[axis], period)
+    outside = (path < origin[axis]) | (path >= origin[axis] + period)
+    tolerance = 16 * np.finfo(np.float32).eps * (1 + np.abs(path))
+    on_face = np.minimum(np.abs(path - origin[axis]), np.abs(path - origin[axis] - period)) <= tolerance
+    assert outside.sum() >= 3 * len(path) and on_face[:, 2].all(), (outside.sum(), on_face[:, 2])
+    error = np.abs(local - image)
+    error = np.minimum(error, period - error)  # either face, at the seam
+    assert (error <= tolerance).all(), error.max()
+    sampled = actual.particle_velocity_new[..., axis].astype(float)
+    speed = velocity[..., axis].astype(float)
+    assert (np.abs(sampled - speed) <= 16 * np.finfo(np.float32).eps * (1 + np.abs(speed))).all()
+    assert_array_equal(actual.particle_velocity_new[..., bounded], 0, strict=False)
+    total = mass.astype(float).sum(1)
+    _check(actual.grid_mass.sum(1), total, np.float32)
+    _check(actual.grid_momentum[..., axis].sum(1), (mass * velocity[..., axis]).astype(float).sum(1), np.float32)

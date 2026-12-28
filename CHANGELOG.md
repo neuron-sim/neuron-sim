@@ -7,6 +7,34 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 change the public interface; a patch release contains fixes only. `docs/release-process.md` describes how a
 release is made.
 
+## [Unreleased]
+
+### Fixed
+
+- The `mpm_heat_transfer` after term of `ns.mpm.Options(terms=...)` ran the operator's NumPy reference on the host
+  on every device. It now runs on the Sim's device, as the `sph_mpm_heat_exchange` coupling already does: on
+  `"simulator"` one build of the operator's kernel per step and no reference call
+  (`test_mpm_heat_transfer_after_term_on_simulator`, which also compares the temperature with the reference on the
+  same stencil within 16 float32 eps of 1 + |value|). The chip file reruns that test on a NeuronCore; not yet run
+  on a chip.
+- `mpm_mixed_boundary` and `mpm_periodic_transfer` on `"simulator"` and `"trainium"`: a grid node with a subnormal
+  mass (a stencil that just reaches the node, light particles; 1.25e-43 kg in the clipped mixed-boundary case at
+  spacing 0.1) got an infinite velocity, because the kernel multiplies the momentum by a reciprocal of the mass
+  that overflows, and the particle velocities and affines sampled from it were infinite too (75 values in each
+  new test case), while the reference divided. A node whose mass is at most eps**3 (2**-69) of the lightest
+  scattering particle of its environment, or below the smallest normal float32, is now empty on every device:
+  velocity 0 (`mpm_grid_update.static.node_floor`). Its weight on any particle is below 2**-69, so nothing else
+  moves by more than rounding. Tested on cpu and the simulator at spacings 2**-4 to 2**-13, 0.1,
+  0.01 and 0.001.
+- `mpm_mixed_boundary` and `mpm_periodic_transfer`: the reference formed the stencil coordinate as the quotient
+  `local / spacing`, the kernel as the product with the reciprocal of the spacing rounded to float32. They are an
+  ulp apart, and a particle at a half node (local x 0.65, spacing 0.1: 6.5 or 6.4999995) got a stencil a node
+  apart on the simulator. The reference now forms the kernel's product. Found by the new seam-fold cases: on a
+  mixed boundary (one axis periodic, walls on the others) particles that start on the seam, cross it or whose
+  path ends on it while standing at a wall land in [origin, origin + period) on every device, with the stencil of
+  the lower face on the upper one and the bounded coordinates unchanged (`test_seam_fold` of both units, cpu and
+  simulator; not yet run on a chip).
+
 ## [0.1.0] - 2026-12-28
 
 First public release. Every test tier ran on this commit's code: the reference tests on the CPU, the simulator

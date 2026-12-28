@@ -59,7 +59,8 @@ glue of each operator, in ``neuron_sim.mpm.wiring``, says what it reads and writ
 
 ``Options(terms=...)`` names operators that run after every step, on the stencil of the step just
 taken, on the host, on every device (on ``'trainium'`` they read the MPM frame from the resident batch
-and write it back):
+and write it back). ``mpm_heat_transfer`` launches its operator on the Sim's device (its kernel on
+``'simulator'`` and ``'trainium'``); the other terms run their NumPy references:
 
 after           heat terms on the particle temperature: ``mpm_heat_transfer``,
                 ``mpm_directional_heat``, ``mpm_gap_conductance``, ``mpm_contact_heat_network``,
@@ -315,7 +316,7 @@ OPERATORS = {
                              'mpm_thermal_inlet and mpm_thermal_remesh and by the MPM heat couplings of '
                              'ns.coupling'),
     'mpm_heat_transfer': Stage(
-        'after', reads=_frame(*_STENCIL), writes={'temperature': 'state.temperature'},
+        'after', reads={**_frame(*_STENCIL), 'device': 'device'}, writes={'temperature': 'state.temperature'},
         constants=('specific_heat', 'conductance', 'boundary_power', 'fixed', 'fixed_temperature'),
         entry=mpm_heat_transfer.run),
     'mpm_history_remap': Stage('tool', reads={'sim': 'sim'}, entry=mpm_history_remap.run),
