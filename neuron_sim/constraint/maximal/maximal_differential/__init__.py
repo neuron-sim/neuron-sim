@@ -10,6 +10,6 @@ OPERATOR = Operator(
     static=(),
     host=(),
     device_entry=None,
-    status="reference",
+    status="chip",
     internal=False,
 )

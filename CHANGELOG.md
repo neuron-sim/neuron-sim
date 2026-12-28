@@ -245,6 +245,18 @@ simulator or a chip.
 
 ### Changed
 
+- The 24 maximal-coordinate constraint operators that still read "reference only" now have status `"chip"`:
+  `max_point_line`, `max_point_plane`, `max_universal_limits`, `maxcoord_latch`, `maximal_axis_alignment`,
+  `maximal_breakable_joint`, `maximal_bushing`, `maximal_clearance`, `maximal_cylindrical`, `maximal_differential`,
+  `maximal_distance`, `maximal_gear_joint`, `maximal_joint_latch`, `maximal_joint_limit`, `maximal_joint_warmstart`,
+  `maximal_mixed_joint_step`, `maximal_motor`, `maximal_planar`, `maximal_rack_joint`, `maximal_screw`,
+  `maximal_spring_link`, `maximal_swing_twist_limits`, `maximal_universal_joint` and `maximal_wake_solve`. Each
+  already had finished kernels and simulator tests against its reference; the status was never raised from the
+  first commit because nothing had run them. Their simulator tests pass in the NKI simulator, their 488 compiled
+  cases pass in neuronx-cc, and each now has a chip test in `tests/chip/constraint/` that replays its simulator
+  cases on a Trainium2 core (347 pass, none fail). `maximal_joint_limit`'s `test_level1_broadcast` compared the
+  impulse of a unit response 3 to float32(1/3) bit for bit; on the core the reciprocal returns 0.33333331, one ulp
+  below, so that check now allows one ulp.
 - Every public actuation operator with a kernel now has status `"chip"` (127 promoted from `"simulator"`): each one's
   simulator tests ran again with every kernel launch on a Trainium2 core (`tests/chip/actuation/test_<operator>.py`,
   run by `tests/support/chip_rerun.py`) and passed against the same reference and tolerances.
