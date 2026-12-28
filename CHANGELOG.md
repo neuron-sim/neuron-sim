@@ -16,6 +16,18 @@ release is made.
 - A `max_contact_points` numeric in a file added with `Scene.add_robot` is now used: the scene takes it over
   (the sum over the robots when every robot has one; a numeric of the scene's own wins). It was attached as
   `<name>/max_contact_points` and ignored. The shipped hand (`ns.asset("arm")`) now has 15 contact slots.
+- On `"trainium"` the MPM host composition (`ns.mpm.Options` with a transfer, stress model, grid solve, gradient or
+  force, velocity or particle term) now attaches (was: refused). It runs on the host between the resident segments,
+  on the frame read from and written back to the device, and its stages launch their kernels on the core. Render on
+  `"trainium"`: the lighting inserts, the texture lookups, `clip`, `samples` and the `environment_light` term now
+  attach too (were refused); their pass runs on the host between the resident passes. Still refused there, with
+  their reasons: shadow maps, `spotlight="shadow_map"`, `clip` next to `shadows`, `projector_light`. Checked against
+  the simulator (bit for bit) on the simulated trainium; the chip tests `tests/chip/mpm/test_host_advance_resident.py`
+  and `tests/chip/render/test_host_passes_resident.py` have not run on a chip yet.
+- A render table (`light_profiles`, `decals`, `texture_tables`) too large for one partition now raises
+  `CapacityError` when the options are attached on `"simulator"` and `"trainium"`, with the bytes of the kernel
+  build (was: at the first step).
+
 - On `"trainium"` 19 of the 38 joined-link terms now attach (was: all refused, with a wrong reason: the topic handles do
   copy the joined state to and from the device); the other 19 are refused with what trainium lacks (cloth load or
   thermal fields, cable node temperatures, `pbd_fem_interface`'s host stage, `rigid_fem_cable_joint`'s state copy).

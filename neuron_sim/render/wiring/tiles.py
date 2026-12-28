@@ -13,7 +13,7 @@ Arguments are told apart by their leading axes: an array whose leading axes are 
 (positions or keywords) have one row per environment and are repeated for every tile of the environment; every
 other argument (a shared table, a texture, a scalar) is passed as it is. The tables an operator keeps in each
 partition (a profile, an atlas) still have to fit on-chip memory; the kernel's build raises ``CapacityError``
-when they do not.
+when they do not, and attach checks the tables of ``Options`` with that build (``capacity.check``).
 
 On ``'reference'`` the NumPy reference runs on the whole frame, as it is.
 """

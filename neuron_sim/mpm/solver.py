@@ -54,9 +54,9 @@ gradient        the velocity gradient and F update, in place of ``mpm_deformatio
                 ``mpm_gradient_fit``
 
 Any of them makes the advance the host composition of ``neuron_sim.mpm.wiring.advance``, which runs
-on the host, on devices ``'cpu'`` and ``'simulator'`` (attach refuses it on ``'trainium'``). The
-glue of each operator, in ``neuron_sim.mpm.wiring``, says what it reads and writes. On ``'simulator'``
-every stage launches its operators' kernels (``advance.Step.device``): the selected operators through
+on the host on every device (on ``'trainium'`` between the resident segments, on the MPM frame read from
+the resident batch and written back: ``Implementation.resident_host``). The glue of each operator, in
+``neuron_sim.mpm.wiring``, says what it reads and writes. On ``'simulator'`` and ``'trainium'`` every stage launches its operators' kernels (``advance.Step.device``): the selected operators through
 their array-level entry (``ops.run``) or, for a kernel without one, built for the step's sizes and
 launched port by port (``neuron_sim.mpm.wiring._ports``), and the sub-stages the selection keeps
 (``mpm_stress_scatter``, ``mpm_grid_update``, ``mpm_grid_boundary``, ``mpm_grid_to_particle``,
@@ -111,8 +111,7 @@ tool            checkpoint and restore of the frame without added state: ``mpm_b
 
 Operators that need state beyond the base frame add it to the frame (``Options(added=...)`` gives
 its initial arrays; ``sim.solver('mpm')`` reads and writes it; the step carries it unchanged except
-where a selected in-step operator writes it, and those run in the host advance, which attach refuses on
-device ``'trainium'``):
+where a selected in-step operator writes it, and those run in the host advance):
 
 material_id           material (phase) index of each particle: ``mpm_multimaterial``,
                       ``mpm_phase_exchange``, ``mpm_gap_conductance``,
@@ -885,15 +884,11 @@ def _check_inputs(values, where, error=ValueError):
                          'would empty the grid nodes it reaches (lame_lambda only needs to be finite)')
 
 
-def _host_only(names):
-    return NotImplementedError(f'mpm options: {", ".join(names)} run in the host MPM advance (devices '
-                               '"cpu" and "simulator"); the trainium advance is the fused elastic PIC '
-                               'program')
-
-
 def _unavailable(names):
     def build(model, G=1):
-        raise _host_only(names)
+        raise NotImplementedError(f'mpm options: {", ".join(names)} run in the host MPM advance, which has no '
+                                  'kernel of its own: it runs on the host between the device segments and launches '
+                                  'its stages\' kernels')
 
     return build
 
@@ -910,7 +905,7 @@ def _host_advance(base, plan, specs, device):
     binding = Binding(base.binding.segment, tuple(dict.fromkeys(reads)),
                       tuple(dict.fromkeys((*base.binding.writes, *added))))
     implementation = Implementation(binding, partial(advance.run, plan=plan, device=device),
-                                    _unavailable(plan.operators), host=True)
+                                    _unavailable(plan.operators), host=True, resident_host=True)
     return StepExtension(binding, 'advance', base.state + specs, implementation=implementation)
 
 
@@ -1101,9 +1096,6 @@ class Options:
             A ``state`` array has the wrong dtype. An item of a stage field, or a stage value, that is not a name
             or an ``ops.Use``, or an ``ops.Use`` whose name is not a string, raises
             :class:`~neuron_sim.errors.InvalidTypeError`, a TypeError.
-        NotImplementedError
-            A non-default stage on device ``"trainium"``; the host composition runs on devices ``"cpu"``
-            and ``"simulator"``.
         """
         # the runtime's terms check, before the terms are read: one name or one ops.Use (no comma) is refused
         # with the comma hint, not read one character at a time; None is no terms
@@ -1144,8 +1136,6 @@ class Options:
             state = _bucketed(solver._bricks, frame, state)
         initial = {**state, **added}
         if plan.operators:
-            if sim._device == 'trn':
-                raise _host_only(plan.operators)
             _check_grid(plan, frame.dimensions)
             return Attachment(solver, extensions=(_host_advance(base, plan, specs, sim._device),), initial=initial)
         if specs:

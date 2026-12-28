@@ -95,8 +95,11 @@ class Implementation:
     ``run(model, data)`` is the host form, ``build`` and ``build_resident`` the device forms. With
     ``host=True`` a step on device ``"simulator"`` calls ``run`` on the host for this segment (the
     record says ``execution="host"``) instead of building a kernel; device ``"trainium"`` still needs
-    ``build`` or ``build_resident``. ``run`` is called with the model and the batch only: a step
-    extension never calls forward.
+    ``build`` or ``build_resident``, unless ``resident_host=True`` too: then a step on trainium calls ``run``
+    on the host between the resident segments, on the segment's ports read from the resident batch, and
+    writes the outputs back into it (``launcher._run_host_extension``); the kernels ``run`` launches go to
+    the NeuronCore as standalone operator launches. ``run`` is called with the model and the batch only: a
+    step extension never calls forward.
     """
 
     binding: Binding
@@ -105,6 +108,7 @@ class Implementation:
     build_resident: Callable | None = None
     simulate_config: str | None = None
     host: bool = False
+    resident_host: bool = False
 
     @property
     def BINDING(self):

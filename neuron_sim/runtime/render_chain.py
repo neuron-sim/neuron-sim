@@ -21,11 +21,13 @@ class RenderChain:
     It is an input, not a raster output. Only the last versions of outputs
     are published, once per whole step, never on forward-only calls.
 
-    ``host`` names passes that run their reference on the host on device
-    ``"simulator"`` (the record says ``execution="host"``) instead of their
-    kernel: passes whose model statics select an insert or a variant that
-    only the reference computes. Device ``"trainium"`` runs the chain's
-    kernels and refuses such selections.
+    ``host`` names passes that run their reference on the host on devices
+    ``"simulator"`` and ``"trainium"`` (the record says ``execution="host"``)
+    instead of their kernel: passes whose model statics select an insert or a
+    variant that only the reference composes (the operators it calls launch
+    their kernels on the Sim's device). On trainium the pass reads a host copy
+    of the resident batch and its images go back into the frame between the
+    kernels of the other passes (``launcher._run_host_pass``).
     """
 
     bindings: tuple[Binding, ...]

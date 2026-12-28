@@ -325,7 +325,8 @@ def _implementation(model, name):
 
 
 def _host_pass(model, name):
-    """True when a declared render chain runs pass ``name`` on the host on device "sim" (``RenderChain.host``)."""
+    """True when a declared render chain runs pass ``name`` on the host on device "sim" or "trn"
+    (``RenderChain.host``)."""
     return any(isinstance(item, RenderChain) and name in item.host for item in plan.declarations(model))
 
 
@@ -1184,6 +1185,154 @@ def _run_extension(model, data, step, frame, forward, ports):
         frame.clear()
 
 
+# ``_resident_steps`` marks an extension whose implementation runs on the host on trainium (``resident_host``)
+_HOST = 'host'
+
+
+def _host_implementation(step):
+    """The implementation of extension ``step`` when it runs on the host on trainium (``resident_host``), else
+    None."""
+    implementation = getattr(step.extension, 'implementation', None)
+    if step.kind == 'extension' and implementation is not None and implementation.host and \
+            implementation.resident_host:
+        return implementation
+    return None
+
+
+def _write_rows(data, name, values):
+    """Write all environment rows ``values`` of field ``name`` into the resident batch ``data``, one copy per
+    stored batch (the last batch padded with environment zero, as an upload lays it out)."""
+    from neuron_sim.runtime import device as _device
+    from neuron_sim.sim import Sim
+
+    size = _device.batch_envs(data, name)
+    view = Sim._buffers(data.recorder)
+    values = np.asarray(values, _device._physical_dtype(data.fields[name][1]))
+    if not values.size:
+        return
+    for index, start in enumerate(range(0, data.nenv, size)):
+        rows = values[start:start + size]
+        if len(rows) < size:
+            rows = np.concatenate((rows, np.broadcast_to(values[0], (size - len(rows), *values.shape[1:]))))
+        tensor = _device._input(data, name, index, data.recorder)
+        view.write(tensor=tensor, array=_device._rows(data, name, rows), offset=0)
+    data.written.add(name)
+
+
+def _run_host_extension(model, data, step, forward):
+    """Run the host form of extension ``step`` (``Implementation.resident_host``) between the resident segments.
+
+    The segment's read ports are copied from the resident batch, ``run`` computes on the host (launching the
+    kernels it uses as standalone operator launches on the NeuronCore) and every written port is written back
+    into the resident batch; with ``forward`` only the forward outputs, as on the other devices.
+    """
+    global _last_run
+    from types import SimpleNamespace
+
+    from neuron_sim.runtime import device as _device
+
+    started = perf_counter()
+    binding = step.extension.binding
+    implementation = step.extension.implementation
+    stored = _stored(model, binding)
+    arrays = {}
+    for name in dict.fromkeys(binding.reads + binding.writes):
+        field = stored.get(name, name)
+        if name in binding.reads:
+            arrays[field] = _device.read_field(data, field)
+        else:
+            shape, dtype = data.fields[field]
+            arrays[field] = np.zeros((data.nenv, *shape), dtype)
+    batch = _ports(model, SimpleNamespace(nenv=data.nenv, dtype=data.dtype, **arrays), binding)
+    result = implementation.run(model.cast(data.dtype), batch)
+    for name, value in _outputs(data, batch, result, binding, forward=forward).items():
+        _write_rows(data, stored.get(name, name), value)
+    _last_run = dict(segment=binding.segment, device='trn', execution='host', nenv=data.nenv,
+                     kernel=ops.label(binding.segment, 'host'))
+    _record(_last_run, perf_counter() - started)
+
+
+# ``_resident_steps`` marks a render pass that runs its reference on the host on trainium (``RenderChain.host``)
+_HOST_PASS = 'host pass'
+
+
+def _read_rows(data, name, tensors):
+    """The environment rows of field ``name`` held in the stored batches ``tensors`` (a frame's images)."""
+    from neuron_sim.runtime import device as _device
+    from neuron_sim.sim import Sim
+
+    shape, dtype = data.fields[name]
+    result = np.empty((data.nenv, *shape), dtype)
+    size = _device.batch_envs(data, name)
+    view = Sim._buffers(data.recorder)
+    for index, tensor in enumerate(tensors):
+        rows = result[index * size:(index + 1) * size]
+        rows[:] = _device._envs(data, name, view.read(tensor))[:len(rows)]
+    return result
+
+
+def _host_batch(model, data, frame):
+    """Every field of the resident batch ``data`` copied to the host, the images of the current ``frame`` in place of
+    the published ones, the diagnostics zero: the batch a render pass's reference reads (``_ports(whole=True)``)."""
+    from neuron_sim.runtime import device as _device
+
+    arrays = {}
+    for name, (shape, dtype) in data.fields.items():
+        if name in IMAGES and name in frame:
+            arrays[name] = _read_rows(data, name, frame[name][0])
+        elif name in DIAGNOSTICS:
+            arrays[name] = np.zeros((data.nenv, *shape), dtype)
+        else:
+            arrays[name] = _device.read_field(data, name)
+    names = tuple(arrays)
+    cls = model.cache((__name__, 'host batch', names), lambda: make_data_class(names))
+    return cls(data.nenv, data.dtype, **arrays)
+
+
+def _run_host_pass(model, data, step, frame):
+    """Run render pass ``step`` (``RenderChain.host``) on trainium: its reference on the host, between the kernels
+    of the other passes.
+
+    The pass reads a host copy of the resident batch (:func:`_host_batch`), as on the simulator, and its images go
+    into the frame as stored batches the following passes read; the images of the chain's last pass are published,
+    as a kernel pass publishes them. The inserts and variants the reference composes launch their kernels on the
+    NeuronCore (the model statics hold the Sim's device).
+    """
+    global _last_run
+    from neuron_sim.runtime import device as _device
+    from neuron_sim.sim import Sim
+
+    started = perf_counter()
+    binding = step.render
+    host = _host_batch(model, data, frame)
+    batch = _ports(model, host, binding, whole=True)
+    result = _import(binding.segment, 'reference').run(model.cast(data.dtype), batch)
+    pool = data.spare.setdefault(('extension', binding), {})
+    view = Sim._buffers(data.recorder)
+    for name, value in _outputs(host, batch, result, binding, forward=False).items():
+        size = _device.batch_envs(data, name)
+        value = np.asarray(value, _device._physical_dtype(data.fields[name][1]))
+        slots = list(pool.get(name) or [None] * len(data.tensors[name]))
+        for index, start in enumerate(range(0, data.nenv, size)):
+            rows = value[start:start + size]
+            if len(rows) < size:
+                rows = np.concatenate((rows, np.broadcast_to(value[0], (size - len(rows), *value.shape[1:]))))
+            rows = _device._rows(data, name, rows)
+            if slots[index] is None:
+                slots[index] = _device._upload_local(data, rows, name, data.recorder)
+            else:
+                view.write(tensor=slots[index], array=rows, offset=0)
+        pool[name] = slots
+        frame[name] = slots, pool, None
+    for name in step.outputs:
+        _publish(data, name, *frame[name])
+    if step.outputs:
+        frame.clear()
+    _last_run = dict(segment=binding.segment, device='trn', execution='host', nenv=data.nenv,
+                     kernel=ops.label(binding.segment, 'host'))
+    _record(_last_run, perf_counter() - started)
+
+
 def _group_ports(steps, start, names):
     stop = start + len(names)
     reads, writes = set(), set()
@@ -1210,16 +1359,23 @@ def _resident_steps(model, data, steps):
     while index < len(steps):
         step = steps[index]
         index += 1
-        if step.kind in ('extension', 'render'):
+        if _host_implementation(step) is not None:
+            resident[len(result)] = _HOST
+        elif step.kind in ('extension', 'render'):
             builder = required = None
             if step.render:
                 if index == 1 or not steps[index - 2].render or steps[index - 2].outputs:
                     current = {names[0]: (names, builder) for names, builder in getattr(next(chains), 'groups', ())}
-                if step.name in current:
+                # a group with a host pass runs pass by pass: the host pass between the kernels of the others
+                if step.name in current and not any(_host_pass(model, name) for name in current[step.name][0]):
                     names, builder = current[step.name]
                     binding, required = _group_ports(steps, index - 1, names)
                     index += len(names) - 1
                     step = replace(step, render=binding, outputs=steps[index - 1].outputs)
+                elif _host_pass(model, step.name):
+                    resident[len(result)] = _HOST_PASS
+                    result.append(step)
+                    continue
             binding = step.render or step.extension.binding
             ported = data if step.render else port_view(model, data, binding)
             resident[len(result)] = (None if getattr(step.extension, 'resident', None) is not None else
@@ -1622,7 +1778,11 @@ def run_plan(m: Model, d: Data, *, device, nstep=1) -> Data:
                 if (step.kind in ('segment', 'extension', 'render')
                         or (device == 'trn' and step.kind in ('copy', 'zero'))):
                     try:
-                        if device == 'trn' and step.kind in ('extension', 'render'):
+                        if device == 'trn' and resident.get(index) is _HOST:
+                            _run_host_extension(m, d, step, nstep == 0)
+                        elif device == 'trn' and resident.get(index) is _HOST_PASS:
+                            _run_host_pass(m, d, step, frame)
+                        elif device == 'trn' and step.kind in ('extension', 'render'):
                             _run_extension(m, d, step, frame, nstep == 0, resident[index])
                         elif step.kind == 'extension':
                             updates = _run_binding(m, d, step.extension.binding, device, forward=nstep == 0)

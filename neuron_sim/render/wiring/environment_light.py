@@ -12,7 +12,8 @@ def run(raster_rgb, raster_depth, raster_geomid, raster_normal, render_rgb, rend
     """Add the ``environment_light`` RGB of the map (mip ``levels`` (H,W,3) finest first, rotation (3,3) or
     (E,3,3), ``roughness`` per MJCF geom or one value) to the frame. On cpu the term runs the NumPy reference
     environment_light; on the simulator its kernel form environment_lighting, which takes the same arguments
-    (on float32 fields), on tiles of the frame's pixels (``tiles.run``); trainium refuses the term."""
+    (on float32 fields), on tiles of the frame's pixels (``tiles.run``), and so on trainium, where the term reads
+    the published frame from the resident batch."""
     rgb, depth, geomid = frame.base('environment_light', stat, (raster_rgb, raster_depth, raster_geomid),
                                     (render_rgb, render_depth, render_geomid))
     dtype, model = rgb.dtype, sim._model

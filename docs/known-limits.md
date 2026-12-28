@@ -168,9 +168,14 @@ is a way. The topic and guide pages give more detail.
   Sim's controls at its first step on the simulator and the saved ones on trainium.
 - Only one deformable kind of a scene may couple or attach to rigid bodies: a Sim steps one coupling link.
 - An MPM body cannot be pinned, attached (`attach=`) or coupled (`couple=`) to rigid bodies. It meets only
-  the walls of its grid domain and the scene's ground planes. Only `MpmElastic` runs on trainium;
-  `MpmLiquid`, `MpmPlastic` and `MpmSand` run on the reference device and the simulator. `MpmPlastic` has no
-  volumetric stiffness.
+  the walls of its grid domain and the scene's ground planes. Only `MpmElastic` is listed for trainium;
+  `MpmLiquid`, `MpmPlastic` and `MpmSand` are listed for the reference device and the simulator (the stress
+  models they select run on trainium through `ns.mpm.Options`, in the host advance, but no material scene has
+  been built and stepped on trainium yet). `MpmPlastic` has no volumetric stiffness.
+- On trainium a selected MPM stage (`ns.mpm.Options` `transfer`, `stress`, `grid_solve`, `gradient` or a force,
+  velocity or particle term) runs the host advance between the resident segments: every step copies the MPM
+  frame from the device and back, and each stage launches its kernel as a standalone operator. Checked on the
+  NKI simulator (`tests/support/simulated_trainium.py`); the chip test has not run yet.
 - SPH: mesh, height-field and SDF geoms are not boundaries; they are skipped with a warning. Coupled
   (`couple=`) and uncoupled SPH bodies cannot share a scene. `couple=` needs the Euler integrator, no
   constraints between rigid bodies, bodies that hang directly from the world with aligned inertia axes, and
@@ -278,11 +283,23 @@ is a way. The topic and guide pages give more detail.
 - The tool `render_world_pose` has no NumPy reference: it runs on the simulator and trainium, and a `"cpu"`
   Sim raises `ns.ops.DeviceUnavailable`. On `"cpu"`, `sim.tool("render_pose")` gives every world pose.
 - On the simulator the shadow maps (`shadow_map` other than `"ray"`), `spotlight="shadow_map"` and the
-  `projector_light` term run NumPy references on the host: their kernels keep a whole map in each partition
-  (about 262,000 bytes at `shadow_size=256`, above the 212,984 of one partition). The other lighting and
-  texture selections launch their kernels; their tables (texture atlases, light profiles, decal atlases, the
-  `environment_light` mip chain) are kept in every partition, and a table larger than one partition raises
-  `CapacityError` at the first step.
+  `projector_light` term run NumPy references on the host, and trainium refuses them: their kernels keep a
+  whole map in each partition. With a tile of 64 pixels and one light they need, in bytes per partition (one
+  partition holds 212,984): at `shadow_size=128` `shadow_depth_pass` 262,764 (it fits up to 96: 172,808),
+  `point_shadow` 397,056 (fits up to 64: 158,976); at 192 `shadow_filter` 156,232, `shadow_receiver` 179,420,
+  `soft_shadow` 198,732, `cascade_shadow` 184,088, `spotlight_shading` 169,100; at the default 256 every one of
+  them is above 262,000, because the 256 x 256 float32 map alone takes 262,144. Only a kernel that splits the map
+  across launches or partitions would run the default size.
+- The other lighting and texture selections launch their kernels, on the simulator and on trainium. Their
+  tables (texture atlases and frames, light profiles, decal atlases) are kept in every partition next to a tile
+  of pixels; one that does not fit raises `CapacityError` when the options are attached, with the bytes the
+  kernel build needs. The `environment_light` mip chain and the `material_layer_blend` weight texture are checked
+  at the first step only.
+- On trainium the render pass that composes such a selection (raster with `clip`, the lighting step with an
+  insert or `samples`, the texture step with a `texture_lookup`) runs on the host between the resident passes:
+  every step copies the batch fields from the device and the pass's images back. `clip` next to `shadows` is
+  refused there. Checked on the NKI simulator (`tests/support/simulated_trainium.py`); the chip test has not run
+  yet.
 
 Path tracer:
 
