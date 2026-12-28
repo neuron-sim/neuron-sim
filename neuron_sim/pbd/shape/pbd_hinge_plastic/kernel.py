@@ -1,4 +1,5 @@
-"""Resident Jacobi bending sweeps, averaged per node, with continuous angles and plastic memory."""
+"""Resident Jacobi bending sweeps, each hinge scaled by its nodes' hinge count, with continuous angles and plastic
+memory."""
 
 from math import pi, tau
 from types import SimpleNamespace
@@ -10,7 +11,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
-from neuron_sim.pbd.core.pbd_correction_gather import emit_average, emit_count
+from neuron_sim.pbd.core.pbd_correction_gather import emit_count, emit_row_scale
 from neuron_sim.pbd.core.pbd_predict import kernel as pbd_predict
 from neuron_sim.pbd.core.pbd_velocity_recovery import kernel as pbd_velocity_recovery
 from neuron_sim.primitives.vector_math.kernel import emit_cross, emit_dot3
@@ -170,6 +171,14 @@ def _project(cx, nodes, weights, alpha, solve, gradients, response):
     safe = cx.select(solve, response, 1.)
     quotient = emit_div(cx, residual, safe)
     change = cx.select(solve, quotient, 0.)
+    # A hinge's change is scaled by the reciprocal of the largest solved-hinge count among its nodes, for the
+    # multiplier and the motion alike: a plain sum over-shoots by up to a node's hinge count, a divergent iteration.
+    count = cx.binary('fill', fields['inv_mass'], 0.)
+    emit_count(cx, count, solve, nodes)
+    factor = emit_row_scale(cx, count, nodes)
+    cx.release(count)
+    cx.issue('mul', change, change, factor)
+    cx.release(factor)
     cx.issue('add', accumulated, accumulated, change)
     _release(cx, residual, elastic, response, safe, quotient)
     position = fields['projected_position']
@@ -187,12 +196,6 @@ def _project(cx, nodes, weights, alpha, solve, gradients, response):
         for node, move in zip(ends, moves, strict=True):
             row = total.rows(int(node), 1)
             cx.issue('add', row, row, move.rows(slot, 1))
-    # Each node moves by the mean of its solved hinges' corrections (the multipliers above keep the full change):
-    # a plain sum over-shoots by up to the node's hinge count, a divergent iteration on a mesh.
-    count = cx.binary('fill', fields['inv_mass'], 0.)
-    emit_count(cx, count, solve, nodes)
-    emit_average(cx, total, count)
-    cx.release(count)
     updated = cx.binary('add', position, total)
     magnitude = cx.binary('abs', total)
     zero = cx.binary('fill', total, 0.)

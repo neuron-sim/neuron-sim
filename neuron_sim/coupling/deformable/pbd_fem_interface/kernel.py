@@ -1,4 +1,4 @@
-"""Resident Jacobi projection between PBD material points and FEM faces, averaged per node."""
+"""Resident Jacobi projection between PBD material points and FEM faces, each tie scaled by its nodes' tie count."""
 
 from collections import namedtuple
 from types import SimpleNamespace
@@ -9,7 +9,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
-from neuron_sim.pbd.core.pbd_correction_gather import emit_average, emit_count
+from neuron_sim.pbd.core.pbd_correction_gather import emit_count, emit_row_scale
 from neuron_sim.primitives.prim_recip import emit_recip, emit_recip_or
 from neuron_sim.coupling.deformable.pbd_fem_interface.static import BINDING
 
@@ -73,7 +73,7 @@ def _material(cx, side, groups, active, mass):
     return members
 
 
-def _apply(cx, side, members, change, count):
+def _apply(cx, side, members, change):
     position = cx.fields[side + '_position']
     correction = cx.binary('fill', position, 0.)
     terms = [cx.binary('mul', response, change) for _, _, response in members]
@@ -83,7 +83,6 @@ def _apply(cx, side, members, change, count):
             cx.issue('add', target, target, term.rows(slot, 1))
     for term in terms:
         cx.release(term)
-    emit_average(cx, correction, count)
     magnitude = cx.binary('abs', correction)
     changed = _positive(cx, magnitude)
     cx.release(magnitude)
@@ -93,7 +92,7 @@ def _apply(cx, side, members, change, count):
     cx.release(correction)
 
 
-def _seed(cx, destination, solve):
+def _seed(cx, destination, solve, share):
     fields = cx.fields
     previous = fields['previous_multiplier']
     exponent = cx.binary('mask_bits', previous, 0x7f800000)
@@ -110,9 +109,11 @@ def _seed(cx, destination, solve):
     inverse = emit_recip(cx, fields['previous_timestep'], seed=_reciprocal, steps=0)
     cx.issue('mul', inverse, inverse, fields['timestep'])
     cx.issue('mul', inverse, inverse, inverse)
+    cx.issue('scale', inverse, inverse, 0.5)            # half the force-preserving seed, as the reference
     for axis in range(3):
         cx.issue('copy_if', destination.cols(axis), previous.cols(axis), reuse)
         cx.issue('mul_rows', destination.cols(axis), destination.cols(axis), inverse)
+        cx.issue('mul', destination.cols(axis), destination.cols(axis), share)
     cx.release(inverse)
     cx.release(reuse)
 
@@ -146,18 +147,28 @@ def emit(cx, model, constants):
         scale = emit_recip_or(cx, total, solve, 0., seed=_reciprocal, steps=0)
         alpha = _xyz(cx, material)
         cx.issue('neg', scale, scale)
+        # Responsive ties at each of their nodes. A round scales each tie's change by the reciprocal of the largest
+        # count among its nodes on either side (the smaller of the two sides' reciprocals), for the multiplier and
+        # the motion alike; the seed (half the last multiplier) moves all ties at once and takes the same fraction.
+        shares = []
+        for side in _SIDES:
+            ties = cx.binary('fill', fields[side + '_inv_mass'], 0.)
+            emit_count(cx, ties, solve, tuple(zip(*groups[side], strict=True)))
+            shares.append(emit_row_scale(cx, ties, np.stack(groups[side], axis=1)))
+            cx.release(ties)
+        smaller = cx.binary('greater', shares[0], shares[1])
+        cx.issue('copy_if', shares[0], shares[1], smaller)
+        cx.release(smaller)
+        cx.issue('mul', scale, scale, shares[0])
+        cx.release(shares[1])
         factor = _xyz(cx, scale)
         solving = _xyz(cx, solve)
         cx.release(scale)
         cx.release(material)
-        # Responsive ties at each of their nodes: every round (and the seed) moves a node by the mean correction.
-        counts = {}
+        _seed(cx, current, solve, shares[0])
+        cx.release(shares[0])
         for side in _SIDES:
-            counts[side] = cx.binary('fill', fields[side + '_inv_mass'], 0.)
-            emit_count(cx, counts[side], solve, tuple(zip(*groups[side], strict=True)))
-        _seed(cx, current, solve)
-        for side in _SIDES:
-            _apply(cx, side, members[side], current, counts[side])
+            _apply(cx, side, members[side], current)
     else:
         cx.issue('fill', fields['history_valid'], fields['history_valid'], 0.)
     cx.release(total)
@@ -191,15 +202,13 @@ def emit(cx, model, constants):
             cx.issue('add', following, current, delta)
             current = following
             for side in _SIDES:
-                _apply(cx, side, members[side], delta, counts[side])
+                _apply(cx, side, members[side], delta)
     cx.issue('copy', fields['multiplier'], current)
     cx.release(sampling)
     if rounds:
         cx.release(alpha)
         cx.release(factor)
         cx.release(solving)
-        for side in _SIDES:
-            cx.release(counts[side])
     inverse = emit_recip(cx, step, seed=_reciprocal, steps=0)
     for side in _SIDES:
         for _, weight, response in members[side]:

@@ -1,4 +1,4 @@
-"""Resident regional material growth followed by coupled Jacobi projections averaged per node."""
+"""Resident regional material growth followed by coupled Jacobi projections, each face scaled by its face count."""
 
 from math import factorial
 from typing import NamedTuple
@@ -9,7 +9,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
-from neuron_sim.pbd.core.pbd_correction_gather import emit_average, emit_count
+from neuron_sim.pbd.core.pbd_correction_gather import emit_count, emit_row_scale
 from neuron_sim.primitives.vector_math.kernel import _release, _scale, emit_dot3
 from neuron_sim.pbd.core.pbd_area_step.kernel import _geometry
 from neuron_sim.pbd.core.pbd_distance.kernel import _normalize
@@ -227,6 +227,15 @@ def _project(cx, nodes, coefficients, weights, mass, fixed):
     gradients = [(normal, _scale(cx, factor, tangent)) for normal, factor in zip(normals, coefficients, strict=True)]
     cx.release(tangent)
     (left, right), solved = _solve(cx, area, gradients, weights)
+    # A face's load is scaled by the reciprocal of the largest solved-face count among its nodes, for the motion and
+    # the reaction alike.
+    count = cx.binary('fill', mass, 0.)
+    emit_count(cx, count, solved, nodes)
+    scale = emit_row_scale(cx, count, nodes)
+    _release(cx, count, solved)
+    for value in (left, right):
+        cx.issue('mul', value, value, scale)
+    cx.release(scale)
     moves = []
     for normal, axial in gradients:
         moves.append(_combine(cx, left, normal, right, axial))
@@ -243,11 +252,6 @@ def _project(cx, nodes, coefficients, weights, mass, fixed):
     for axis in range(3):
         cx.issue('copy_if', reaction.cols(axis), load.cols(axis), fixed)
         cx.issue('mul', total.cols(axis), total.cols(axis), mass)
-    # The reaction above keeps the plain sum; each node moves by the mean of its solved faces' corrections.
-    count = cx.binary('fill', mass, 0.)
-    emit_count(cx, count, solved, nodes)
-    emit_average(cx, total, count)
-    _release(cx, count, solved)
     changed = cx.binary('abs', total)
     cx.issue('add', total, position, total)
     cx.issue('copy_if', position, total, changed)

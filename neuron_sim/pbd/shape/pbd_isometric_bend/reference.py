@@ -5,6 +5,7 @@ from typing import NamedTuple
 import numpy as np
 
 from neuron_sim.primitives.vector_math.reference import norm
+from neuron_sim.pbd.core.pbd_gather_corrections import pbd_row_scale
 from neuron_sim.pbd.core.pbd_predict.reference import pbd_predict
 from neuron_sim.pbd.core.pbd_velocity_recovery.reference import pbd_velocity_recovery
 
@@ -53,10 +54,12 @@ def pbd_isometric_bend(timestep, position, velocity, acceleration, inv_mass, res
     Either zero reference area disables the hinge, not a zero current area.
     Fixed nodes enter the energy but never move. Zero response leaves the
     multiplier unchanged; multipliers start at zero on each call. Each round
-    moves a node by the sum of its hinges' corrections times the reciprocal of
-    the number of solved hinges at the node (multipliers are not averaged): a
-    plain sum over-shoots by up to a node's hinge count, a divergent iteration
-    on a mesh.
+    scales a hinge's multiplier change by the reciprocal of the largest number
+    of solved hinges at any of its nodes, then updates the multiplier and moves
+    the nodes by that same change: a plain sum over-shoots by up to a node's
+    hinge count, a divergent iteration on a mesh, while the scaled change keeps
+    multiplier and motion consistent, so a compliant hinge settles at its
+    compliance.
     """
     if not isinstance(iterations, (int, np.integer)) or isinstance(iterations, bool) or iterations < 0:
         raise ValueError('expected a nonnegative integer iteration count')
@@ -93,12 +96,12 @@ def pbd_isometric_bend(timestep, position, velocity, acceleration, inv_mass, res
         response = np.sum(weights * np.sum(gradients**2, axis=-1), axis=-1)
         delta = np.zeros_like(multiplier)
         np.divide(rest_energy - energy - alpha * multiplier, response + alpha, out=delta, where=response > 0)
+        count = np.zeros(projected.shape[:-1], projected.dtype)
+        np.add.at(count, (slice(None), hinges), np.broadcast_to((response > 0)[..., None], weights.shape))
+        delta *= pbd_row_scale(count[:, hinges], delta.dtype)
         multiplier += delta
         change = np.zeros_like(projected)
         np.add.at(change, (slice(None), hinges), (delta[..., None] * weights)[..., None] * gradients)
-        count = np.zeros(projected.shape[:-1], projected.dtype)
-        np.add.at(count, (slice(None), hinges), np.broadcast_to((response > 0)[..., None], weights.shape))
-        change *= np.reciprocal(np.maximum(count, 1))[..., None]
         np.add(projected, change, out=projected, where=change != 0)
     recovered = pbd_velocity_recovery(dt, prediction.original_position, projected, inv_mass, valid)
     return IsometricBendStep(prediction.predicted_position, projected, recovered, multiplier, rest_energy)

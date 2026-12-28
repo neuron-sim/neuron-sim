@@ -41,7 +41,23 @@ def _replay(data, duration, rounds, history, reset):
             for old in np.flatnonzero(history.valid[env]):
                 key = (history.constraint_id[env, old], frozenset(history.endpoints[old]),
                        history.rest_length[env, old], history.compliance[env, old])
-                previous[key] = old, float(history.multiplier[env, old]) / float(history.timestep)**2
+                # Half the force-preserving seed (see pbd_frame_history).
+                previous[key] = old, float(history.multiplier[env, old]) / float(history.timestep)**2 / 2
+        # Claims at the prediction; each seed then takes one over the largest number of claimed rows at its
+        # movable nodes (the seed moves them all at once).
+        hits = np.zeros(len(nodes))
+        share = np.ones(len(data['endpoints']))
+        for edge, (left, right) in enumerate(data['endpoints']):
+            key = (ids[env, edge], frozenset((left, right)), float(data['rest_length'][env, edge]),
+                   float(data['compliance'][env, edge]))
+            if (rounds and key in previous and data['constraint_valid'][env, edge]
+                    and data['valid'][env, [left, right]].all() and np.linalg.norm(nodes[right] - nodes[left])
+                    and weights[env, left] + weights[env, right]):
+                slots[env, edge] = previous[key][0]
+                hits[[left, right]] += 1
+        hits[~moving[env]] = 0
+        for edge, pair in enumerate(data['endpoints']):
+            share[edge] = 1 / max(hits[pair].max(), 1)
         for sweep in range(rounds + 1):
             for edge, (left, right) in enumerate(data['endpoints']):
                 if not (data['constraint_valid'][env, edge] and data['valid'][env, [left, right]].all()):
@@ -55,10 +71,10 @@ def _replay(data, duration, rounds, history, reset):
                     solved[env, edge] = False
                     continue
                 if sweep == 0:
-                    key = (ids[env, edge], frozenset((left, right)), rest, softness)
-                    if not rounds or key not in previous:
+                    if slots[env, edge] < 0:
                         continue
-                    slots[env, edge], increment = previous[key]
+                    increment = previous[(ids[env, edge], frozenset((left, right)), rest, softness)][1]
+                    increment *= share[edge]
                     initial[env, edge] = duration**2 * increment
                 else:
                     solved[env, edge] = True
@@ -133,12 +149,12 @@ def test_equilibrium_and_local_reset(dtype):
     np.testing.assert_array_equal(old.multiplier[:, 0], [-.25, -.25])
     result = _reference_check(data, .25, 3, old, np.array([False, True]))
     np.testing.assert_array_equal(result.claimed_slot[:, 0], [0, -1])
-    np.testing.assert_array_equal(result.initial_multiplier[:, 0], [-.0625, 0])
+    np.testing.assert_array_equal(result.initial_multiplier[:, 0], [-.03125, 0])     # half the held -.0625
     np.testing.assert_array_equal(result.history.multiplier[:, 0], [-.0625, -.0625])
     np.testing.assert_array_equal(result.position, data['position'])
     np.testing.assert_array_equal(result.velocity, data['velocity'])
     resumed = _reference_check(data, .5, 1, result.history)
-    np.testing.assert_array_equal(resumed.initial_multiplier[:, 0], [-.25, -.25])
+    np.testing.assert_array_equal(resumed.initial_multiplier[:, 0], [-.125, -.125])
 
 
 def test_invalid_edge_cannot_match_material_for_live_id():

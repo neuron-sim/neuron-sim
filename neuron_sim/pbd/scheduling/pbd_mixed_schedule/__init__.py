@@ -4,7 +4,7 @@ from neuron_sim.ops.operator import Operator
 
 OPERATOR = Operator(
     name="pbd_mixed_schedule",
-    summary="Resident XPBD sweeps with per-environment ordered groups of family IDs, averaged per node in a group.",
+    summary="Resident XPBD sweeps with per-environment ordered groups of family IDs, each row scaled by its nodes' row counts in a group.",
     reference=("ScheduleFamily", "MixedScheduleStep", "pbd_mixed_schedule"),
     kernel=("build", "BINDING", "emit"),
     static=(),

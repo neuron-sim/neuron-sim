@@ -1,7 +1,7 @@
 """Fifty steps of synchronous (Jacobi) PBD constraint operators on a device against the float32 reference.
 
-Each operator projects all its rows from one snapshot per round and moves each node by the sum of its rows'
-corrections divided by the number of its rows with a response; a plain sum over-shot every node with several rows,
+Each operator projects all its rows from one snapshot per round and scales each row's correction by one over the
+largest number of rows with a response at any of its nodes; a plain sum over-shot every node with several rows,
 which on a mesh is a divergent iteration (most of these went to inf or NaN within ten steps of a 10 x 10 cloth sheet
 or a 6 x 3 x 3-voxel tetrahedral box with rigid rows). Here each runs as a term runs after the PBD step: a pinned
 sheet or bar sags under gravity, its own stretch rows are projected by an averaged distance-mode step on the cpu
@@ -30,13 +30,16 @@ ROUNDS = 4
 GRAVITY = np.array([0, 0, -9.81], F)
 # Operators reached through their PBD term glue (no array entry on a device); the others through ops.run.
 GLUE = ('pbd_strain_limit', 'pbd_volume_step', 'pbd_orientation_barrier')
-# pbd_dihedral is left out: its rigid hinges and the rigid stretch rows of the advance fight on this sheet (nodes of
-# a sheet sagging 1.5 cm jitter at up to 2 m/s), and a one-ulp change grows past the float32 bound within five steps,
-# so the reference is no float32 reference to compare with; its kernel tests compare 20 scenes on the simulator.
+# pbd_dihedral solves the hinges with at least two free nodes. A hinge along a held edge has one: its spine node
+# next to the edge, and its two tips project onto the held spine end, where the angle is stationary in that node, so
+# its gradient is zero but for rounding and the response is rounding noise (1e-12 against 1e3); dividing by it, a
+# one-ulp change grows past the float32 bound in two steps (a spread of 3096 at 4 rounds). Without those 4 hinges
+# (92 of 96 kept) the spread stays below 0.47.
 SHEET = ('pbd_area_step', 'pbd_shear', 'pbd_triangle_conformal', 'pbd_face_orientation',
-         'pbd_vector_angle_limits', 'pbd_isometric_bend', 'pbd_strain_limit')
+         'pbd_vector_angle_limits', 'pbd_isometric_bend', 'pbd_strain_limit', 'pbd_dihedral')
 BOX = ('pbd_volume_step', 'pbd_tet_shear', 'pbd_principal_limits', 'pbd_orientation_barrier')
-# pbd_principal_limits' kernel holds at most 25 tetrahedra at four rounds (SBUF), so it gets a 2 x 2 x 1 box (24).
+# pbd_principal_limits gets a 2 x 2 x 1 box (24 tetrahedra, one chunk): larger meshes are solved in chunks
+# (tests/pbd/material/test_pbd_principal_limits.py runs 200), but fifty steps of them are slow on the simulator.
 BOX_SIZE = {'pbd_principal_limits': (2, 2, 1)}
 
 
@@ -86,7 +89,7 @@ def _rows(rows):
     return np.tile(rows.astype(F), (NENV,) + (1,) * rows.ndim)
 
 
-def _constants(name, rest, topology, edges):
+def _constants(name, rest, topology, edges, pinned):
     """The operator's own arguments besides time step, node state, inverse masses and node validity."""
     on = lambda count: np.ones((NENV, count), bool)                     # noqa: E731
     zeros = lambda *shape: np.zeros((NENV, *shape), F)                  # noqa: E731
@@ -119,6 +122,12 @@ def _constants(name, rest, topology, edges):
                           / (np.linalg.norm(left, axis=-1) * np.linalg.norm(right, axis=-1)))
         return dict(lower=_rows(angle - .002), upper=_rows(angle + .002), compliance=zeros(faces),
                     endpoints=pairs, constraint_valid=on(faces))
+    if name == 'pbd_dihedral':
+        from neuron_sim.pbd.core.pbd_dihedral.reference import _dihedral_gradients
+
+        hinges = hinges[np.isin(hinges, pinned, invert=True).sum(axis=1) >= 2]
+        angle = _dihedral_gradients(rest[hinges].astype(float))[0]
+        return dict(rest_angle=_rows(angle), hinges=hinges, constraint_valid=on(len(hinges)))
     length = np.linalg.norm(rest[edges[:, 1]] - rest[edges[:, 0]], axis=-1)
     return {
         'pbd_area_step': lambda: dict(rest_area=_rows(area), triangles=triangles, constraint_valid=on(faces)),
@@ -147,7 +156,7 @@ def scene(name, device, wrap=contextlib.nullcontext):
     else:
         rest, triangles, edges, hinges, pinned = _sheet()
         topology = triangles, hinges
-    constants = dict(_constants(name, rest, topology, edges), iterations=ROUNDS)
+    constants = dict(_constants(name, rest, topology, edges, pinned), iterations=ROUNDS)
     count = len(rest)
     inv_mass = np.ones((NENV, count), F)
     inv_mass[:, pinned] = 0

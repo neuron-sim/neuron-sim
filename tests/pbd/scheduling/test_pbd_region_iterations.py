@@ -75,18 +75,22 @@ def _reference(data, row):
             break
         winner = min(pending, key=pending.get)
         history.append(winner)
-        # Each node moves by the mean of its solved edges' corrections: the plain sum over-shoots a node with
-        # several edges, which diverges on a mesh.
+        # Each edge's change is scaled by the reciprocal of the largest solved-edge count at either end, for the
+        # multiplier and the motion alike: the plain sum over-shoots a node with several edges, which diverges on
+        # a mesh.
         summed = np.zeros_like(points)
         hits = np.zeros(len(points))
+        for _, left, right, _, _ in moves[winner]:
+            hits[[left, right]] += 1
         for edge, left, right, amount, shift in moves[winner]:
+            share = 1 / max(hits[left], hits[right])
+            amount, shift = amount * share, shift * share
             impulse[edge] += amount
             absolute[edge] += abs(amount)
             visits[edge] += 1
             summed[right] += mass[right] * shift
             summed[left] -= mass[left] * shift
-            hits[[left, right]] += 1
-        points += summed / np.maximum(hits, 1)[:, None]
+        points += summed
     velocity = np.zeros_like(speed)
     velocity[dynamic] = (points[dynamic] - start[dynamic]) / step
     schedule = history + [-1] * (data['max_scans'] - len(history))
@@ -152,8 +156,10 @@ def test_shared_node_boundaries(dtype):
     data['region_id'][:] = [[0, 0, -1], [0, 1, -1]]
     data['budget'][:] = [1, 2]
     result = _reference_check(data)
-    np.testing.assert_array_equal(result.position[:, :, 0], [[0.5, 2, 3.5, 6], [0.5, 2.25, 3.25, 6]])
-    np.testing.assert_array_equal(result.multiplier, [[-0.5, -0.5, 0], [-0.5, -0.75, 0]])
+    # Row 0 scans both edges at once: node 1 is on both, so each edge takes half of its rigid change -1 / 2 (the
+    # plain sum over-shoots a node with several edges, which diverges on a mesh). Row 1 scans them one at a time.
+    np.testing.assert_array_equal(result.position[:, :, 0], [[0.25, 2, 3.75, 6], [0.5, 2.25, 3.25, 6]])
+    np.testing.assert_array_equal(result.multiplier, [[-0.25, -0.25, 0], [-0.5, -0.75, 0]])
     np.testing.assert_array_equal(result.unfinished, [[True, False, False], [True, False, False]])
 
 
@@ -229,10 +235,12 @@ def test_mixed_multiplier_across_scans(dtype):
     data['budget'][:] = 3
     result = _reference_check(data)
     np.testing.assert_array_equal(result.schedule[0, :3], [0, 1, 0])
-    # Each node moves by the mean of its solved edges' corrections (the plain sum over-shoots a node with several
-    # edges, which diverges on a mesh): the first scan moves node 1 by (0.25 - 0.5) / 2 = -0.125, so the third
-    # scan sees error 0.875 - 2 * 0.25 = 0.375 on edge 0 and adds -0.375 / 4 to its -0.25.
-    assert result.multiplier[0, 0] == -0.34375
+    # Each edge's change is scaled by the reciprocal of the largest solved-edge count at either end (the plain sum
+    # over-shoots a node with several edges, which diverges on a mesh). Node 1 has two edges in region 0, so the
+    # first scan takes half of edge 0's -1 / (2 + 2) and half of edge 1's -1 / 2: edge 0's multiplier is -0.125,
+    # node 0 moves to 0.125 and node 1 to 2 - 0.125 + 0.25 = 2.125. Edge 0 is then 2 long again, so the third
+    # scan sees error 1 + 2 * -0.125 = 0.75 and adds half of -0.75 / 4 to its -0.125.
+    assert result.multiplier[0, 0] == -0.21875
 
 
 @pytest.mark.parametrize('dtype', [np.float32, np.float64])
@@ -427,8 +435,8 @@ def test_repeated_endpoint_and_early_stop(run):
     data['rest_length'][1::2] = [2, 4, 6]
     data['inv_mass'][2::2, 0] = 0
     result, _ = run(data)
-    # Node 0 moves by the mean of its three edges' corrections 0.5, 1.5 and 2.5 (the plain sum 4.5 over-shoots a
-    # node with several edges, which diverges on a mesh).
+    # Node 0 is on all three edges, so each edge's change is scaled by a third (the plain sum 0.5 + 1.5 + 2.5 = 4.5
+    # over-shoots a node with several edges, which diverges on a mesh): node 0 moves by 4.5 / 3.
     assert result.position[0, 0, 0] == 1.5
     assert not result.used_budget[1::2].any()
 

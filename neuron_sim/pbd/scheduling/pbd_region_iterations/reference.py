@@ -4,6 +4,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from neuron_sim.pbd.core.pbd_gather_corrections import pbd_row_scale
 from neuron_sim.pbd.core.pbd_predict.reference import pbd_predict
 from neuron_sim.pbd.core.pbd_velocity_recovery.reference import pbd_velocity_recovery
 
@@ -33,10 +34,12 @@ def pbd_region_iterations(timestep, position, velocity, acceleration, inv_mass, 
 
     Shared endpoints (C,2) index (E,P,3) particles. Each live (E,C) region_id
     indexes (E,R) weights and minimum counts. One (E,) budget unit buys one
-    whole region scan, a synchronous Jacobi round: each node moves by the sum of
-    its solvable scanned edges' corrections times the reciprocal of their count
-    (a plain sum over-shoots by up to a node's edge count, a divergent iteration
-    on a mesh); multipliers keep each edge's full change. schedule (E,max_scans)
+    whole region scan, a synchronous Jacobi round: each solvable scanned edge's
+    multiplier change is scaled by the reciprocal of the largest count of such
+    edges at either end, then updates its multiplier and moves both ends (a
+    plain sum over-shoots by up to a node's edge count, a divergent iteration on
+    a mesh; one scale per edge keeps multiplier and motion consistent, so
+    compliance keeps its meaning). schedule (E,max_scans)
     is padded with -1. Zero compliance gives rigid distance projection.
 
     Recompute each region's maximum absolute XPBD residual divided by rest
@@ -105,15 +108,16 @@ def pbd_region_iterations(timestep, position, velocity, acceleration, inv_mass, 
         take = solvable & (region == schedule[env, scan])
         rows, first, second = env[take], left[take], right[take]
         change = -error[take] / (mass_sum[take] + alpha[take])
+        count = np.zeros(projected.shape[:-1], projected.dtype)
+        np.add.at(count, (rows, first), 1)
+        np.add.at(count, (rows, second), 1)
+        change *= pbd_row_scale(np.stack((count[rows, first], count[rows, second]), axis=-1), change.dtype)
         multiplier[rows, slot[take]] += change
         correction = change[:, None] * (delta[take] / length[take, None])
         total = np.zeros_like(projected)
         np.add.at(total, (rows, first), inv_mass[rows, first, None] * correction)
         np.add.at(total, (rows, second), -inv_mass[rows, second, None] * correction)
-        count = np.zeros(projected.shape[:-1], projected.dtype)
-        np.add.at(count, (rows, first), 1)
-        np.add.at(count, (rows, second), 1)
-        projected += total * np.reciprocal(np.maximum(count, 1))[..., None]
+        projected += total
     recovered = pbd_velocity_recovery(dt, position, projected, inv_mass, valid)
     return RegionIterations(prediction.predicted_position, projected, recovered, multiplier,
                             schedule, rounds, used, unfinished)

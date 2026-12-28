@@ -52,10 +52,12 @@ def _reference(position, velocity, acceleration, inv_mass, timestep, nodes, weig
     for env, current in enumerate(final):
         for _ in range(iterations):
             before = current.copy()
-            # Each node moves by the mean of its solved groups' corrections: the plain sum over-shoots a node with
-            # several groups, which diverges on a mesh.
+            # Each group's change is scaled by the reciprocal of the largest solved-group count among its nodes,
+            # for the multiplier and the motion alike: the plain sum over-shoots a node with several groups, which
+            # diverges on a mesh.
             moves = np.zeros_like(current)
             counts = np.zeros(len(current))
+            rows = []
             for row, indices in enumerate(nodes):
                 if not constraint_valid[env, row] or not valid[env, indices].all():
                     continue
@@ -76,15 +78,17 @@ def _reference(position, velocity, acceleration, inv_mass, timestep, nodes, weig
                 response = mass @ factors**2
                 if not response:
                     continue
+                counts[indices] += 1
+                rows.append((row, indices, turn, angle, gradient, mass, response))
+            for row, indices, turn, angle, gradient, mass, response in rows:
                 softness = float(compliance[env, row]) / dt**2
-                step = -(angle + softness * multiplier[env, row]) / (response + softness)
+                step = -(angle + softness * multiplier[env, row]) / (response + softness) / counts[indices].max()
                 multiplier[env, row] += step
                 torque[env, row] += turn * step / dt**2
                 delta = mass[:, None] * gradient * step
                 displacement[env, row] += delta
                 moves[indices] += delta
-                counts[indices] += 1
-            current += moves / np.maximum(counts, 1)[:, None]
+            current += moves
     recovered = np.zeros_like(final)
     recovered[moving] = (final[moving] - start[moving]) / dt
     return predicted, final, recovered, multiplier, displacement, torque

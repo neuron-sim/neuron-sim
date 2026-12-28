@@ -99,10 +99,14 @@ def test_compliant_collinear_face(dtype, dt):
     _exact(result.reaction[0, :, 1], np.array([0.125, 0.125, 0, 0], dtype) / dt**2)
 
 
-# Node 2 carries both faces, so it moves by half their summed loads (the plain sum over-shoots a node with several
-# faces, which diverges on a mesh): 0.5 after round 1; in round 2 face 0 releases its multiplier while face 1 pulls
-# by the same amount; round 3 moves by half of face 1's load. Multipliers keep the full loads.
-@pytest.mark.parametrize('rounds,height,loads', [(1, 0.5, [0.25, 0.75]), (2, 0.5, [0, 1]), (3, 0.625, [0, 1.25])])
+# Nodes 1 and 2 carry both faces, so each face's change is halved before the clamp, for its multiplier and its motion
+# alike (the plain sum over-shoots a node with several faces, which diverges on a mesh; scaling only the motion would
+# soften a compliant face). Both gradients at node 2 are +y with unit response. Round 1: changes 0.25 and 0.75 halved
+# to 0.125 and 0.375, node 2 rises 0.5 and both areas are 0.5. Round 2: face 0 wants -0.25, halved to -0.125, which
+# releases its whole multiplier; face 1 adds 0.125: no net motion. Round 3: face 0 is clamped at zero, face 1 adds
+# 0.125 again and node 2 rises to 0.625.
+@pytest.mark.parametrize('rounds,height,loads', [(1, 0.5, [0.125, 0.375]), (2, 0.5, [0, 0.5]),
+                                                 (3, 0.625, [0, 0.625])])
 def test_shared_edge_releases_multiplier(dtype, rounds, height, loads):
     case = _reference_case(dtype)
     case['position'][0, 2:] = [[1, 0, 0], [0, 0, 0]]
@@ -128,10 +132,12 @@ def _scalar(timestep, position, velocity, acceleration, inv_mass, reference_norm
     for env in range(len(position)):
         for _ in range(iterations):
             snapshot = result[env].copy()
-            # Each node moves by its summed loads over its count of enabled faces with a response, binding or
-            # not: the plain sum over-shoots a node with several faces, which diverges on a mesh.
+            # A face's change is scaled by the reciprocal of the largest count, among its nodes, of enabled faces
+            # with a response, binding or not, before the clamp: the plain sum over-shoots a node with several
+            # faces, which diverges on a mesh, and scaling only the motion would soften a compliant face.
             moves = np.zeros_like(snapshot)
             counts = np.zeros(len(snapshot))
+            rows = []
             for face, nodes in enumerate(triangles):
                 if not constraint_valid[env, face] or not valid[env, nodes].all():
                     continue
@@ -148,18 +154,21 @@ def _scalar(timestep, position, velocity, acceleration, inv_mass, reference_norm
                 response = sum(weight * (grad @ grad) for weight, grad in zip(weights, derivatives, strict=True))
                 if response == 0:
                     continue
+                counts[nodes] += 1
+                rows.append((face, nodes, area, derivatives, response))
+            for face, nodes, area, derivatives, response in rows:
                 old = multiplier[env, face]
                 soft = float(compliance[env, face]) / timestep**2
-                new = max(0, (response * old + min_area[env, face] - area) / (response + soft))
+                change = (min_area[env, face] - area - soft * old) / (response + soft) / counts[nodes].max()
+                new = max(0, old + change)
                 multiplier[env, face] = new
                 for node, grad in zip(nodes, derivatives, strict=True):
                     load = (new - old) * grad
-                    counts[node] += 1
                     if dynamic[env, node]:
                         moves[node] += float(inv_mass[env, node]) * load
                     else:
                         reaction[env, node] -= load / timestep**2
-            result[env] += moves / np.maximum(counts, 1)[:, None]
+            result[env] += moves
     speed = np.zeros_like(original)
     speed[dynamic] = (result[dynamic] - original[dynamic]) / timestep
     return predicted, result, speed, multiplier, reaction

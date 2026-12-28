@@ -123,7 +123,8 @@ def test_distance_device_scales_and_rejects_coincident_pair():
     assert_array_equal(bound.data['history_slot'], [[1, 0], [1, 0]])
     output = pbd_step_entry.build(bound).simulate(bound)
     assert_array_equal(output.data['claimed_slot'], [[1, 0], [-1, -1]])
-    assert_array_equal(output.data['initial_multiplier'], [[-.5, -.125], [0, 0]])
+    # Half the force-preserving [-.5, -.125], over the two claimed rows at node 1 (see pbd_frame_history).
+    assert_array_equal(output.data['initial_multiplier'], [[-.125, -.03125], [0, 0]])
     assert_array_equal(output.data['history_valid'], [[True, True], [False, False]])
 
 

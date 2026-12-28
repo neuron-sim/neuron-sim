@@ -5,7 +5,7 @@ from typing import NamedTuple
 import numpy as np
 
 from neuron_sim.pbd.core.pbd_distance.reference import pbd_distance
-from neuron_sim.pbd.core.pbd_gather_corrections import pbd_gather_corrections
+from neuron_sim.pbd.core.pbd_gather_corrections import pbd_gather_corrections, pbd_row_scale
 from neuron_sim.pbd.core.pbd_predict.reference import pbd_predict
 from neuron_sim.pbd.core.pbd_velocity_recovery.reference import pbd_velocity_recovery
 
@@ -23,10 +23,11 @@ def pbd_distance_step(timestep, position, velocity, acceleration, inv_mass, rest
     Acceleration is per particle, already mass-scaled: prediction uses unit
     inverse mass for moving particles only. Projection uses the true weights.
     Both endpoints must be valid (E, P) and the constraint enabled (E, C).
-    Each round commits the gathered sum divided by each particle's count of
-    solvable pairs (times the reciprocal of the count): a plain sum
-    over-shoots by up to a particle's pair count, a divergent iteration on a
-    tetrahedral mesh. Zero rounds keep the prediction; recovery always requires
+    Each round scales a pair's correction by the reciprocal of the larger
+    count of solvable pairs at its movable ends and commits the gathered sum: a
+    plain sum over-shoots by up to a particle's pair count, a divergent
+    iteration on a tetrahedral mesh; one scale per pair keeps its correction
+    momentum-balanced. Zero rounds keep the prediction; recovery always requires
     a finite positive timestep.
     """
     if not isinstance(iterations, (int, np.integer)) or isinstance(iterations, bool) or iterations < 0:
@@ -54,8 +55,9 @@ def pbd_distance_step(timestep, position, velocity, acceleration, inv_mass, rest
     weights = np.where(valid, inv_mass, 0)
     projected = prediction.predicted_position.copy()
     for _ in range(iterations):
-        corrections = pbd_distance(endpoints, projected, weights, rest_length, active)
-        total, count = pbd_gather_corrections(endpoints, weights, *corrections)
-        projected += total * np.reciprocal(np.maximum(count, 1).astype(projected.dtype))[..., None]
+        first, second, solvable = pbd_distance(endpoints, projected, weights, rest_length, active)
+        count = pbd_gather_corrections(endpoints, weights, first, second, solvable)[1]
+        share = pbd_row_scale(count[:, endpoints], projected.dtype)[..., None]
+        projected += pbd_gather_corrections(endpoints, weights, first * share, second * share, solvable)[0]
     recovered = pbd_velocity_recovery(dt, prediction.original_position, projected, inv_mass, valid)
     return DistanceStep(prediction.predicted_position, projected, recovered)

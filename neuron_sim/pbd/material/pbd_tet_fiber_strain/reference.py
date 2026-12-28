@@ -5,6 +5,7 @@ from typing import NamedTuple
 import numpy as np
 
 from neuron_sim.primitives.vector_math.reference import norm
+from neuron_sim.pbd.core.pbd_gather_corrections import pbd_row_scale
 from neuron_sim.pbd.core.pbd_predict.reference import pbd_predict
 from neuron_sim.pbd.core.pbd_velocity_recovery.reference import pbd_velocity_recovery
 
@@ -51,11 +52,13 @@ def run(timestep, position, velocity, acceleration, inv_mass, reference, tets, d
     measure zero. Stretch and its (E,T,D,4,3) gradient use final positions,
     even for disabled directions. Active means a nonzero accumulated impulse
     (positive for compression, negative for extension) after the last round.
-    Each direction of a tet is its own scalar solve; each Jacobi round sums
-    the incident corrections of a node and divides the sum by the number of
-    solved directions at the node (times the reciprocal of the count): a plain
-    sum over-shoots by up to a node's row count, a divergent iteration on a
-    tet mesh. Multipliers stay unaveraged.
+    Each direction of a tet is its own scalar solve; each Jacobi round scales a
+    direction's multiplier change by the reciprocal of the largest number of
+    solved directions at any node of its tet, then updates the multiplier and
+    moves the nodes by that same change: a plain sum over-shoots by up to a
+    node's row count, a divergent iteration on a tet mesh, while the scaled
+    change keeps multiplier and motion consistent, so a compliant direction
+    settles at its compliance.
     """
     if not isinstance(iterations, (int, np.integer)) or isinstance(iterations, bool) or iterations < 0:
         raise ValueError('expected a nonnegative integer iteration count')
@@ -99,14 +102,14 @@ def run(timestep, position, velocity, acceleration, inv_mass, reference, tets, d
         free = stretch - response * multiplier
         updated = np.zeros_like(multiplier)
         np.divide(np.clip(free, lower, upper) - free, response + alpha, out=updated, where=solve)
-        correction = weighted * (updated - multiplier)[..., None, None]
-        multiplier = updated
-        total = np.zeros_like(projected)
-        np.add.at(total, (slice(None), tets), correction.sum(axis=2))
         count = np.zeros(projected.shape[:-1], projected.dtype)
         np.add.at(count, (slice(None), tets), np.broadcast_to(solve.sum(axis=2, dtype=projected.dtype)[..., None],
                                                                (*solve.shape[:2], 4)))
-        total *= np.reciprocal(np.maximum(count, 1))[..., None]
+        delta = (updated - multiplier) * pbd_row_scale(count[:, tets], projected.dtype)[..., None]
+        correction = weighted * delta[..., None, None]
+        multiplier = multiplier + delta
+        total = np.zeros_like(projected)
+        np.add.at(total, (slice(None), tets), correction.sum(axis=2))
         np.add(projected, total, out=projected, where=total != 0)
         stretch, gradient = _measure(projected, tets, coefficients)
     recovered = pbd_velocity_recovery(dt, position, projected, inv_mass, valid)

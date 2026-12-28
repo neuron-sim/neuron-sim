@@ -15,7 +15,7 @@ OPERATOR = Operator(
     name="pbd_correction_gather",
     summary="Per-particle sums and counts of the endpoint corrections of solvable pairs, in constraint order.",
     reference=(),
-    kernel=("build", "BINDING", "emit", "emit_count", "emit_average", "pbd_correction_gather"),
+    kernel=("build", "BINDING", "emit", "emit_count", "emit_row_scale", "pbd_correction_gather"),
     static=(),
     host=(),
     device_entry="pbd_correction_gather",
@@ -69,7 +69,7 @@ def emit_count(cx, count, solved, rows):
     """Add each row's ``solved`` flag (R, 1) float tile to the ``count`` (P, 1) float tile of every node of the row.
 
     ``rows`` is the static (R, k) node table of the rows, in row order. The count of a node is then the number of
-    rows of one synchronous round that move it, which :func:`emit_average` divides its summed correction by.
+    rows of one synchronous round that move it; :func:`emit_row_scale` turns the counts into row scales.
     """
     for row, nodes in enumerate(rows):
         flag = solved.rows(row, 1)
@@ -78,21 +78,31 @@ def emit_count(cx, count, solved, rows):
             cx.issue('add', hits, hits, flag)
 
 
-def emit_average(cx, total, count):
-    """Scale each node's summed (P, 3) correction by the reciprocal of its (P, 1) float row count, one where zero.
+def emit_row_scale(cx, count, rows):
+    """Return the (R, 1) float tile ``1 / max(1, largest count among the row's nodes)`` of the static (R, k) ``rows``.
 
-    The product ``total * (1 / count)`` uses the correctly rounded reciprocal, which the NumPy references take as
-    ``total * np.reciprocal(np.maximum(count, 1))``; a count of one leaves the sum exact. ``count`` is left as is.
+    A synchronous (Jacobi) round multiplies each row's multiplier change by its scale before it updates the
+    multiplier and moves the nodes, so the applied correction and the multiplier stay consistent (XPBD compliance
+    keeps its meaning, each row's momentum balances) while the scales at a node sum to at most one (the round
+    converges). The NumPy references take ``pbd_row_scale(count[..., rows], dtype)``; the reciprocal is the
+    correctly rounded one. ``count`` is left as is.
     """
-    hits = cx.binary('copy', count)
+    rows = np.asarray(rows)
+    largest = cx.temp(len(rows), rows.shape[1])
+    for column, nodes in enumerate(rows.T):
+        for packed, body, length in conv._runs(nodes):
+            cx.issue('copy', largest.rows(packed, length).cols(column), count.rows(body, length))
+    cx.issue('neg', largest, largest)
+    hits = cx.temp(len(rows), 1)
+    cx.issue('min_cols', hits, largest)
+    cx.release(largest)
+    cx.issue('neg', hits, hits)
     none = cx.binary('le', hits, 0.)
     cx.issue('add', hits, hits, none)
     cx.release(none)
-    inverse = cx.binary('recip_exact', hits)
+    scale = cx.binary('recip_exact', hits)
     cx.release(hits)
-    for axis in range(3):
-        cx.issue('mul', total.cols(axis), total.cols(axis), inverse)
-    cx.release(inverse)
+    return scale
 
 
 def build(m, G=1):

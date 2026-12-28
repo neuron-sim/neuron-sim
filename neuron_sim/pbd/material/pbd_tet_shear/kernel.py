@@ -1,4 +1,4 @@
-"""Resident Jacobi XPBD shear, with one row per tetrahedron/material pair, averaged per node."""
+"""Resident Jacobi XPBD shear, one row per tetrahedron/material pair, each scaled by its nodes' row count."""
 
 from types import SimpleNamespace
 from typing import NamedTuple
@@ -9,7 +9,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
-from neuron_sim.pbd.core.pbd_correction_gather import emit_average, emit_count
+from neuron_sim.pbd.core.pbd_correction_gather import emit_count, emit_row_scale
 from neuron_sim.pbd.core.pbd_velocity_recovery import kernel as pbd_velocity_recovery
 from neuron_sim.primitives.vector_math.kernel import _release, _scale, emit_cross, emit_dot3, emit_mat_t_vec, emit_scale_add
 from neuron_sim.primitives.prim_recip import emit_div, emit_recip_or
@@ -161,6 +161,16 @@ def _project(cx, model, strain, gradients, weights, alpha):
     _release(cx, strain, zero, response, residual)
     delta = emit_div(cx, numerator, safe)
     _release(cx, numerator, safe)
+    # Every (element, pair) row with a response counts at the element's nodes, whatever its strain; a row's change
+    # is scaled by the reciprocal of the largest count among its nodes, for the multiplier and the motion alike.
+    nodes = np.repeat(model.tets, len(model.axis_pairs), axis=0)
+    rows = cx.binary('fill', cx.fields['inv_mass'], 0.)
+    emit_count(cx, rows, active, nodes)
+    cx.release(active)
+    factor = emit_row_scale(cx, rows, nodes)
+    cx.release(rows)
+    cx.issue('mul', delta, delta, factor)
+    cx.release(factor)
     cx.issue('add', multiplier, multiplier, delta)
     position = cx.fields['projected_position']
     total = cx.binary('fill', position, 0.)
@@ -180,11 +190,6 @@ def _project(cx, model, strain, gradients, weights, alpha):
             target = total.rows(node, 1)
             cx.issue('add', target, target, summed)
     _release(cx, *corrections)
-    rows = cx.binary('fill', cx.fields['inv_mass'], 0.)
-    emit_count(cx, rows, active, np.repeat(model.tets, count, axis=0))
-    cx.release(active)
-    emit_average(cx, total, rows)
-    cx.release(rows)
     updated = cx.binary('add', position, total)
     cx.issue('copy_if', position, updated, total)
     _release(cx, updated, total)

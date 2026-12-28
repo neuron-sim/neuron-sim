@@ -67,13 +67,13 @@ def test_uniaxial(dtype, axis, length):
     excess = max(abs(length - 1) - [0.125, 0.25][axis], 0)
     permanent = 1 + np.sign(length - 1) * excess * [0.5, 1][axis]
     alpha = [1, 2][axis]
-    # Each node moves by the mean of its face's three responsive mode rows (separate scalar solves); only the
-    # stretched mode has an error, so the node takes a third of its step: the plain sum over-shoots on a mesh.
+    # The face has three responsive mode rows (separate scalar solves) at every node, so each mode's change is
+    # scaled by a third, for the multiplier and the motion alike: the plain sum over-shoots on a mesh.
     impulse = move = 0
     for _ in range(data['iterations']):
-        step = (permanent - length - move - alpha * impulse) / (1 + alpha)
+        step = (permanent - length - move - alpha * impulse) / (1 + alpha) / 3
         impulse += step
-        move += step / 3
+        move += step
     expected = data['position'].astype(float)
     expected[0, axis + 1, axis] += move
     check(result.rest, [permanent, 1, 0] if axis == 0 else [1, permanent, 0])
@@ -92,10 +92,10 @@ def test_pure_shear(dtype, sign):
     data['inv_mass'][0] = [0, 2, 1]
     result = pbd_membrane_plasticity(**data)
     shear = sign * 0.475 / 4
-    impulse = (shear - sign * 0.6) / (3 * 0.64 + 0.5)
-    # Each node moves by the mean of its face's three responsive mode rows (separate scalar solves); only the
-    # cosine row has an error, so each node takes a third of its correction: the plain sum over-shoots on a mesh.
-    change = np.array([[0, 0, 0], [0, 1.6 * impulse, 0], [0.64 * impulse, -sign * 0.48 * impulse, 0]]) / 3
+    # The face has three responsive mode rows (separate scalar solves) at every node, so each mode's change is
+    # scaled by a third, for the multiplier and the motion alike: the plain sum over-shoots on a mesh.
+    impulse = (shear - sign * 0.6) / (3 * 0.64 + 0.5) / 3
+    change = np.array([[0, 0, 0], [0, 1.6 * impulse, 0], [0.64 * impulse, -sign * 0.48 * impulse, 0]])
     expected = data['position'] + change
     check(result.position, expected)
     check(result.velocity, (expected - data['position']) * 2)
@@ -123,10 +123,11 @@ def test_swapped_axes(dtype):
     swapped = pbd_membrane_plasticity(**data)
     check(normal.rest, [1.1875, 1, 0])
     check(swapped.rest, [1, 1.25, 0])
-    # Each node moves by the mean of its face's three responsive mode rows: a third of the stretched mode's step.
+    # Each mode's change is scaled by a third (three responsive mode rows at every node of the face), for the
+    # multiplier and the motion alike.
     check(normal.position[0, 1, 0], 1.5 - 0.3125 / 9)
     check(swapped.position[0, 1, 0], 1.5 - 0.0625 / 3)
-    check(swapped.multiplier, [0, -0.0625, 0])
+    check(swapped.multiplier, [0, -0.0625 / 3, 0])
 
 
 def test_unload_reload_reverse(dtype):
@@ -167,13 +168,14 @@ def test_shared_faces(dtype, count, rounds):
     second = np.where(enabled, predicted - 0.125, 1)
     left = np.zeros(count)
     right = np.zeros(count)
-    # Node 1 moves by the mean of the responsive mode rows of its faces: warp and cosine of each enabled face (the
-    # weft rows touch only fixed nodes); the plain sum over-shoots a node with several rows, which diverges on a mesh.
+    # Node 1 has the most responsive mode rows of each face: warp and cosine of each enabled face (the weft rows
+    # touch only fixed nodes), so each face's changes are scaled by the reciprocal of that count, for the
+    # multipliers and the motion alike; the plain sum over-shoots a node with several rows, which diverges on a mesh.
     rows = np.where(enabled, 4, 2)
     for _ in range(rounds):
-        step_left = (first - current - left) / 1.5
-        step_right = np.where(enabled, (second - current - 2 * right) / 2.5, 0)
-        current = current + 0.5 * (step_left + step_right) / rows
+        step_left = (first - current - left) / 1.5 / rows
+        step_right = np.where(enabled, (second - current - 2 * right) / 2.5, 0) / rows
+        current = current + 0.5 * (step_left + step_right)
         left, right = left + step_left, right + step_right
     check(result.predicted_position[:, 1, 0], predicted)
     check(result.position[:, 1, 0], current)
@@ -245,10 +247,11 @@ def test_oblique_projection(dtype):
     weights = np.diag([0.5, 1, 2])
     for index, gradient in enumerate(gradients):
         response = np.trace(gradient.T @ weights @ gradient)
-        impulse = -[0.5, 0.25, 0.25][index] / (response + [1, 2, 0.5][index])
+        # Each mode's change is scaled by a third (three responsive mode rows at every node of the face), for the
+        # multiplier and the motion alike.
+        impulse = -[0.5, 0.25, 0.25][index] / (response + [1, 2, 0.5][index]) / 3
         check(result.multiplier[0, 0, index], impulse)
-        # Each node moves by the mean of the face's three mode rows (separate scalar solves, all responsive).
-        expected += impulse * weights @ gradient / 3
+        expected += impulse * weights @ gradient
     check(result.position, expected)
     check(result.velocity, 2 * (expected - data['position'][0]))
     exact(result.dissipation, 0)

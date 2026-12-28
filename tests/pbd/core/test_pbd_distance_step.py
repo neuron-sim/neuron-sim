@@ -33,7 +33,7 @@ def _reference(timestep, position, velocity, acceleration, inv_mass, rest_length
     current = predicted.copy()
     for env in range(len(position)):
         for _ in range(iterations):
-            moved, hits = np.zeros_like(current[env]), np.zeros(len(current[env]))
+            moved, hits, rows = np.zeros_like(current[env]), np.zeros(len(current[env])), []
             for edge, (left, right) in enumerate(endpoints):
                 if not (constraint_valid[env, edge] and valid[env, left] and valid[env, right]):
                     continue
@@ -43,13 +43,17 @@ def _reference(timestep, position, velocity, acceleration, inv_mass, rest_length
                 if distance == 0 or first + second == 0:
                     continue
                 scale = (1 - float(rest_length[env, edge]) / distance) / (first + second)
+                hits[left] += first > 0
+                hits[right] += second > 0
+                rows.append((left, right, first, second, scale, delta))
+            # Each pair's correction is scaled by the reciprocal of the larger solvable-pair count of its movable
+            # ends, then summed: the plain sum over-shoots, and one scale per pair keeps its momentum balanced.
+            for left, right, first, second, scale, delta in rows:
+                scale /= max(hits[left], hits[right])
                 for axis, component in enumerate(delta):
                     moved[left, axis] += first * scale * component
                     moved[right, axis] -= second * scale * component
-                hits[left] += first > 0
-                hits[right] += second > 0
-            # each particle moves by the mean of its solvable pairs' corrections, not their sum
-            current[env] += moved / np.maximum(hits, 1)[:, None]
+            current[env] += moved
     recovered = np.zeros_like(current)
     for index in np.ndindex(position.shape):
         if valid[index[:2]] and inv_mass[index[:2]] > 0:
@@ -99,7 +103,9 @@ def test_chain_commits_each_round(dtype):
         inputs[name].fill(0)
     inputs['position'][0, :, 0] = [0, 4, 6]
     inputs['rest_length'].fill(1)
-    for rounds, target in enumerate(([0, 4, 6], [1.5, 3.5, 5.5], [2, 3.5, 5])):
+    # Both pairs share particle 1 (two pairs), so each pair's correction is halved: round one moves (0, 1) by
+    # +-1.5 / 2 and (1, 2) by +-0.5 / 2, round two by +-0.875 / 2 and +-0.625 / 2; the sum of positions stays 10.
+    for rounds, target in enumerate(([0, 4, 6], [0.75, 3.5, 5.75], [1.1875, 3.375, 5.4375])):
         inputs['iterations'] = rounds
         result = _check(inputs)
         np.testing.assert_array_equal(result.position[0, :, 0], target)
@@ -255,7 +261,7 @@ def exercise(kernel, launch, case, nenv):
     inputs = frame(case, nenv)
     first = check(kernel, launch, inputs, case)
     if case.startswith('chain'):
-        target = [1.5, 3.5, 5.5] if inputs['iterations'] == 1 else [2, 3.5, 5]
+        target = [0.75, 3.5, 5.75] if inputs['iterations'] == 1 else [1.1875, 3.375, 5.4375]
         np.testing.assert_array_equal(first.predicted_position[0, :, 0], [0, 4, 6])
         ratio = abs(first.position[0, :, 0] - target) / (np.abs(target) + 1)
         assert np.all(ratio <= 16 * np.finfo(np.float32).eps)

@@ -171,6 +171,10 @@ def test_edges(launch, mode, count):
     warm = mode == 'frame' and count != 5
     plan = replace(FRAME, mode=mode, warm_start=warm)
     inputs = edges(count, np.float32)
+    # The rigid row starts at its length. At rest 1.5 its first step snapped 1.5 in one 0.5 s step and the
+    # following swing left the half seed collapsing it at the third step to 1.4e-5 of its length, where its
+    # direction (so kernel against reference) is set by the last ulp: 3e-3 apart, 1537 bounds.
+    inputs['families']['distance'][1][:, 1] = 3
     if mode == 'batch':
         inputs['position'][:] = inputs['position'][0]
     inputs['acceleration'][:, 1, 2] = .5

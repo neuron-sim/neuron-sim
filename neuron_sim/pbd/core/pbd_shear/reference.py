@@ -5,6 +5,7 @@ from typing import NamedTuple
 import numpy as np
 
 from neuron_sim.primitives.vector_math.reference import norm
+from neuron_sim.pbd.core.pbd_gather_corrections import pbd_row_scale
 from neuron_sim.pbd.core.pbd_predict.reference import pbd_predict
 from neuron_sim.pbd.core.pbd_velocity_recovery.reference import pbd_velocity_recovery
 
@@ -49,10 +50,12 @@ def pbd_shear(timestep, position, velocity, acceleration, inv_mass, material, co
 
     Shared (F,3) indices correspond to (E,F,3,2) material coordinates.
     Compliance and enable bits are (E,F). Multipliers start at zero each
-    step. Each round sums the face corrections at a node and divides the sum
-    by the number of faces with a response at the node: a plain sum
-    over-shoots by up to a node's face count, a divergent iteration on a
-    triangle mesh. Multipliers stay unaveraged.
+    step. Each round scales a face's multiplier change by the reciprocal of
+    the largest number of faces with a response at any of its nodes, then
+    updates the multiplier and moves the nodes by that same change: a plain
+    sum over-shoots by up to a node's face count, a divergent iteration on a
+    triangle mesh, while the scaled change keeps multiplier and motion
+    consistent, so a compliant face settles at its compliance.
     """
     if not isinstance(iterations, (int, np.integer)) or isinstance(iterations, bool) or iterations < 0:
         raise ValueError('expected a nonnegative integer iteration count')
@@ -86,13 +89,13 @@ def pbd_shear(timestep, position, velocity, acceleration, inv_mass, material, co
         response = np.sum(weights * np.sum(gradients**2, axis=-1), axis=-1)
         delta = np.zeros_like(multiplier)
         np.divide(-(cosine + alpha * multiplier), response + alpha, out=delta, where=response > 0)
+        count = np.zeros(projected.shape[:-1], projected.dtype)
+        np.add.at(count, (slice(None), triangles), np.broadcast_to((response > 0)[..., None], response.shape + (3,)))
+        delta *= pbd_row_scale(count[:, triangles], delta.dtype)
         multiplier += delta
         corrections = (delta[..., None] * weights)[..., None] * gradients
         total = np.zeros_like(projected)
         np.add.at(total, (slice(None), triangles), corrections)
-        count = np.zeros(projected.shape[:-1], projected.dtype)
-        np.add.at(count, (slice(None), triangles), np.broadcast_to((response > 0)[..., None], response.shape + (3,)))
-        total *= np.reciprocal(np.maximum(count, 1))[..., None]
         np.add(projected, total, out=projected, where=total != 0)
     recovered = pbd_velocity_recovery(dt, prediction.original_position, projected, inv_mass, valid)
     return ShearStep(prediction.predicted_position, projected, recovered, multiplier)

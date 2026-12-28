@@ -104,6 +104,7 @@ def _replay(timestep, position, velocity, acceleration, inv_mass, reference, com
             snapshot = projected[env].copy()
             moves = np.zeros_like(snapshot)
             counts = np.zeros(len(snapshot))
+            rows = []
             for face, nodes in enumerate(triangles):
                 if not constraint_valid[env, face] or not valid[env, nodes].all():
                     continue
@@ -111,19 +112,24 @@ def _replay(timestep, position, velocity, acceleration, inv_mass, reference, com
                 local = reference[env, face].astype(float)
                 residual = _metric(points, local)
                 gradients = _differences(points, local)
-                alpha = compliance[env, face].astype(float) / timestep**2
                 response = np.zeros((2, 2))
                 for index, node in enumerate(nodes):
                     jacobian = gradients[:, index]
                     response += inv_mass[env, node] * (jacobian @ jacobian.T)
-                delta = np.linalg.solve(response + np.diag(alpha), -residual - alpha * multiplier[env, face])
-                multiplier[env, face] += delta
                 counts[nodes] += np.any(np.diag(response) > 0)
+                rows.append((face, nodes, residual, gradients, response))
+            # One joint solve per face; both components' changes are scaled by the reciprocal of the largest
+            # responsive-face count among the face's nodes, for the multipliers and the motion alike: the plain sum
+            # over-shoots a node with several faces, which diverges on a mesh, and scaling the motion alone would
+            # soften a compliant face.
+            for face, nodes, residual, gradients, response in rows:
+                alpha = compliance[env, face].astype(float) / timestep**2
+                delta = np.linalg.solve(response + np.diag(alpha), -residual - alpha * multiplier[env, face])
+                delta /= max(counts[nodes].max(), 1)
+                multiplier[env, face] += delta
                 for index, node in enumerate(nodes):
                     moves[node] += inv_mass[env, node] * (delta @ gradients[:, index])
-            # Each node moves by the mean of its responsive faces' corrections (one joint solve per face); the plain
-            # sum over-shoots a node with several faces, which diverges on a mesh.
-            projected[env] += moves / np.maximum(counts, 1)[:, None]
+            projected[env] += moves
     recovered = np.zeros_like(original)
     recovered[dynamic] = (projected[dynamic] - original[dynamic]) / timestep
     return predicted, projected, recovered, multiplier

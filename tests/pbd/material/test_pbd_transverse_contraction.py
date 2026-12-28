@@ -61,15 +61,17 @@ def _reference(data):
         current = projected[env]
         current[:] = predicted[env]
         for _ in range(data['iterations']):
-            # Each node moves by the mean of its solved tets' corrections (both rows of a tet are one joint solve):
-            # the plain sum over-shoots a node with several tets, which diverges on a mesh. Every enabled tet of
-            # these cases has a mobile, regular joint solve.
+            # Both rows of a tet are one joint solve; their changes are scaled by the reciprocal of the largest
+            # solved-tet count among the tet's nodes, for the multipliers, the moves and the reaction alike: the plain
+            # sum over-shoots a node with several tets, which diverges on a mesh, and scaling the move alone would
+            # soften a compliant row. Every enabled tet of these cases has a mobile, regular joint solve.
             load = np.zeros_like(current)
             counts = np.zeros(len(current))
-            for elem, nodes in enumerate(data['tets']):
-                if not data['constraint_valid'][env, elem] or not valid[nodes].all():
-                    continue
+            cells = [(elem, nodes) for elem, nodes in enumerate(data['tets'])
+                     if data['constraint_valid'][env, elem] and valid[nodes].all()]
+            for _, nodes in cells:
                 counts[nodes] += 1
+            for elem, nodes in cells:
                 axes = data['material_axes'][elem].astype(float) if 'material_axes' in data else np.eye(3)
                 residual, gradient = _numerical(data['reference'][nodes], current[nodes], axes,
                                                 data['contraction'][env, elem].astype(float))
@@ -78,11 +80,11 @@ def _reference(data):
                 for node, block in zip(nodes, gradient.transpose(1, 0, 2), strict=True):
                     matrix += weights[node] * (block @ block.T)
                 old = multiplier[env, elem]
-                delta = np.linalg.solve(matrix, -residual - alpha * old)
+                delta = np.linalg.solve(matrix, -residual - alpha * old) / counts[nodes].max()
                 old += delta
                 for row in range(2):
                     load[nodes] += delta[row] * gradient[row]
-            current[moving] += weights[moving, None] * load[moving] / counts[moving, None].clip(1)
+            current[moving] += weights[moving, None] * load[moving]
             reaction[env, ~moving] -= load[~moving] / dt**2
         speed[env, moving] = (current[moving] - original[env, moving]) / dt
     return predicted, projected, speed, multiplier, reaction

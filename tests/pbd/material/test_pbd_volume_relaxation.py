@@ -251,19 +251,24 @@ def test_shared_replay(dtype, environments, iterations, substeps):
         for _ in range(iterations):
             moves = np.zeros_like(projected)
             counts = np.zeros(projected.shape[:2])
+            responses = []
             for cell, nodes in enumerate(cells):
-                alpha = float(data['compliance'][0, cell]) / step**2
                 normal = gradient[:, cell]
                 weighted = normal * data['inv_mass'][:, nodes, None]
                 response = np.einsum('eij,eij->e', normal, weighted)
+                counts[:, nodes] += (enabled[:, cell] & (response > 0))[:, None]
+                responses.append((weighted, response))
+            # A cell's change is scaled by the reciprocal of the largest solved-cell count among its nodes, for the
+            # multiplier and the motion alike: the plain sum over-shoots a node with several rows, which diverges on
+            # a mesh, and scaling the motion alone would soften a compliant cell.
+            for cell, (nodes, (weighted, response)) in enumerate(zip(cells, responses, strict=True)):
+                alpha = float(data['compliance'][0, cell]) / step**2
                 updated = (material[:, cell] - volume[:, cell] + response * multiplier[:, cell]) / (response + alpha)
                 delta = np.where(enabled[:, cell], updated - multiplier[:, cell], 0.)
+                delta /= np.maximum(counts[:, nodes].max(axis=1), 1)
                 multiplier[:, cell] += delta
                 moves[:, nodes] += weighted * delta[:, None, None]
-                counts[:, nodes] += (enabled[:, cell] & (response > 0))[:, None]
-            # Each node moves by the mean of its solved rows' corrections; the plain sum over-shoots a node with
-            # several rows, which diverges on a mesh.
-            projected += moves / np.maximum(counts, 1)[..., None]
+            projected += moves
             volume, gradient = _determinants(projected[:, cells])
         velocity = (projected - position) / step
         position = projected

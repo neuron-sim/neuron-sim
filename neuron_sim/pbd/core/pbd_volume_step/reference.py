@@ -6,6 +6,7 @@ import numpy as np
 
 from neuron_sim.pbd.core.pbd_predict.reference import pbd_predict
 from neuron_sim.pbd.core.pbd_velocity_recovery.reference import pbd_velocity_recovery
+from neuron_sim.pbd.core.pbd_gather_corrections import pbd_row_scale
 from neuron_sim.pbd.core.pbd_volume.reference import pbd_volume
 
 
@@ -21,12 +22,13 @@ def pbd_volume_step(timestep, position, velocity, acceleration, inv_mass, endpoi
     """Advance (E, P, 3) nodes with (E, P) inverse masses and shared (C, 4) indices.
 
     Acceleration is per node, already mass-scaled. Rest volume, strength and
-    participation are (E, C). Each round sums the corrections of a node in
-    element order and divides the sum by the number of participating elements
-    with a response (positive weighted gradient norm) at the node, whatever
-    their error (times the reciprocal of the count), then moves the nodes
-    simultaneously: a plain sum over-shoots by up to a node's element count, a
-    divergent iteration on a tetrahedral mesh. Even at zero rounds,
+    participation are (E, C). Each round scales an element's strength by the
+    reciprocal of the largest number of participating elements with a response
+    (positive weighted gradient norm) at any of its nodes, whatever their error,
+    then moves the nodes simultaneously by the sum of the scaled corrections in
+    element order: a plain sum over-shoots by up to a node's element count, a
+    divergent iteration on a tetrahedral mesh, while one scale per element keeps
+    its momentum balance. Even at zero rounds,
     report final signed volume minus rest volume for every element and final
     solvability (participating with positive weighted gradient norm).
     """
@@ -50,12 +52,14 @@ def pbd_volume_step(timestep, position, velocity, acceleration, inv_mass, endpoi
 
     projected = prediction.predicted_position
     for _ in range(iterations):
-        *corners, _, solved = pbd_volume(endpoints, projected, inv_mass, rest_volume, strength, valid)
-        total = np.zeros_like(projected)
-        np.add.at(total, (slice(None), endpoints), np.stack(corners, axis=2))
+        *_, solved = pbd_volume(endpoints, projected, inv_mass, rest_volume, strength, valid)
         count = np.zeros(projected.shape[:-1], projected.dtype)
         np.add.at(count, (slice(None), endpoints), np.broadcast_to(solved[..., None], solved.shape + (4,)))
-        projected += total * np.reciprocal(np.maximum(count, 1))[..., None]
+        scaled = strength * pbd_row_scale(count[:, endpoints], strength.dtype)
+        *corners, _, _ = pbd_volume(endpoints, projected, inv_mass, rest_volume, scaled, valid)
+        total = np.zeros_like(projected)
+        np.add.at(total, (slice(None), endpoints), np.stack(corners, axis=2))
+        projected += total
 
     *_, volume, solvable = pbd_volume(endpoints, projected, inv_mass, rest_volume, strength, valid)
     recovered = pbd_velocity_recovery(dt, prediction.original_position, projected, inv_mass, particles)

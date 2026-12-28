@@ -119,16 +119,17 @@ def test_release_at_shared_node(dtype):
     data['min_ratio'][0, 1] = 0.5625
     data['inv_mass'][0] = [0, 0, 0, 1, 0]
     first = _run(data)
-    # Both cells bind at ratio 0.1875 with d(ratio)/dz = 0.5 and response 0.25: the moves 0.125 and 0.75 of node 3
-    # are averaged over its two rows (the plain sum over-shoots a node with several rows, which diverges on a
-    # mesh), 0.375 + 0.4375 = 0.8125. Multipliers are not averaged.
-    np.testing.assert_array_equal(first.multiplier, [[0.25, 1.5]])
+    # Both cells bind at ratio 0.1875 with d(ratio)/dz = 0.5 and response 0.25: changes 0.25 and 1.5. Nodes 0, 1 and
+    # 3 carry both cells, so each change is halved, for the multiplier and the motion alike (the plain sum over-shoots
+    # a node with several rows, which diverges on a mesh): 0.125 and 0.75, node 3 moves 0.0625 + 0.375 to 0.8125.
+    np.testing.assert_array_equal(first.multiplier, [[0.125, 0.75]])
     assert first.position[0, 3, 2] == 0.8125
     data['iterations'] = 2
     second = _run(data)
-    # Round 2 at ratio 0.40625: the first cell releases (0.25 -> 0, move -0.125) yet still counts, the second
-    # rises to 2.125 (move 0.3125); node 3 moves by their mean 0.09375 to 0.90625.
-    np.testing.assert_array_equal(second.multiplier, [[0, 2.125]])
+    # Round 2 at ratio 0.40625: the first cell wants -0.625, halved to -0.3125, and releases (0.125 -> 0, move
+    # -0.0625) yet still counts; the second wants 0.625, halved to 0.3125, and rises to 1.0625 (move 0.15625);
+    # node 3 moves 0.09375 to 0.90625.
+    np.testing.assert_array_equal(second.multiplier, [[0, 1.0625]])
     assert second.position[0, 3, 2] == 0.90625
 
 
@@ -165,6 +166,7 @@ def _replay(data, env):
     for iteration in range(data['iterations'] + 1):
         total = np.zeros_like(current)
         counts = np.zeros(len(current))
+        rows = []
         for cell, nodes in enumerate(cells):
             matrix = np.column_stack((np.ones(4), current[nodes]))
             ratios[cell] = np.linalg.det(matrix) / rest[cell]
@@ -177,15 +179,19 @@ def _replay(data, env):
             solve[cell] = data['constraint_valid'][env, cell] and response > 0
             if not solve[cell] or iteration == data['iterations']:
                 continue
+            counts[nodes] += 1
+            rows.append((cell, nodes, weighted, response))
+        # A cell's change is scaled by the reciprocal of the largest solved-row count among its nodes (binding or
+        # not) before the clamp, for the multiplier and the motion alike: the plain sum over-shoots a node with
+        # several rows, which diverges on a mesh, and scaling only the motion would soften a compliant cell.
+        for cell, nodes, weighted, response in rows:
             alpha = float(data['compliance'][env, cell]) / step**2
             gap = ratios[cell] - data['min_ratio'][env, cell]
-            updated = max(0, (response * multipliers[cell] - gap) / (response + alpha))
+            change = -(gap + alpha * multipliers[cell]) / (response + alpha) / counts[nodes].max()
+            updated = max(0, multipliers[cell] + change)
             total[nodes] += weighted * (updated - multipliers[cell])
-            counts[nodes] += 1
             multipliers[cell] = updated
-        # Each node moves by the mean of its solved rows' corrections (binding or not); the plain sum over-shoots
-        # a node with several rows, which diverges on a mesh.
-        current += total / np.maximum(counts, 1)[:, None]
+        current += total
     return predicted, current, (current - start) / step, multipliers, ratios, solve
 
 
@@ -349,9 +355,9 @@ def test_projection(level, case, count, rounds, tmp_path, monkeypatch):
     _check(actual, expected, data)
     predicted, position, velocity, multiplier, ratio, solvable = actual
     if case in ('first', 'release'):
-        # Node 3 moves by the mean of its two rows' moves (see test_release_at_shared_node): the plain sum
-        # over-shoots a node with several rows, which diverges on a mesh.
-        np.testing.assert_array_equal(expected.multiplier, [[.25, 1.5]] if rounds == 1 else [[0, 2.125]])
+        # Both cells' changes are halved, for the multipliers and node 3 alike (see test_release_at_shared_node):
+        # the plain sum over-shoots a node with several rows, which diverges on a mesh.
+        np.testing.assert_array_equal(expected.multiplier, [[.125, .75]] if rounds == 1 else [[0, 1.0625]])
         assert expected.position[0, 3, 2] == (.8125 if rounds == 1 else .90625)
         assert multiplier[0, 0] > 0 if rounds == 1 else multiplier[0, 0] == 0
     if case == 'flip':

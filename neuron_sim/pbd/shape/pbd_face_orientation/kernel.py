@@ -1,4 +1,4 @@
-"""Resident Jacobi projection of unilateral signed triangle areas, averaged per node."""
+"""Resident Jacobi projection of unilateral signed triangle areas, each face scaled by its nodes' face count."""
 
 from types import SimpleNamespace
 from typing import NamedTuple
@@ -9,7 +9,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
-from neuron_sim.pbd.core.pbd_correction_gather import emit_average, emit_count
+from neuron_sim.pbd.core.pbd_correction_gather import emit_count, emit_row_scale
 from neuron_sim.pbd.core.pbd_velocity_recovery import kernel as pbd_velocity_recovery
 from neuron_sim.primitives.vector_math.kernel import emit_cross, emit_dot3
 from neuron_sim.primitives.prim_recip import emit_div, emit_recip
@@ -109,7 +109,7 @@ def _geometry(cx, position, triangles, normal):
     return area, gradients
 
 
-def _project(cx, area, gradients, masses, lower, alpha):
+def _project(cx, triangles, weights, area, gradients, masses, lower, alpha):
     multiplier = cx.fields['multiplier']
     response = cx.binary('fill', area, 0.)
     for gradient, mass in zip(gradients, masses, strict=True):
@@ -132,23 +132,29 @@ def _project(cx, area, gradients, masses, lower, alpha):
     delta = emit_div(cx, numerator, safe)
     cx.release(numerator)
     cx.release(safe)
+    # Every face with a response counts, binding or not; a face's change is scaled by the reciprocal of the largest
+    # count among its nodes before the clamp, for the multiplier, the reaction and the motion alike.
+    count = cx.binary('fill', weights, 0.)
+    emit_count(cx, count, responsive, triangles)
+    cx.release(responsive)
+    scale = emit_row_scale(cx, count, triangles)
+    cx.release(count)
+    cx.issue('mul', delta, delta, scale)
+    cx.release(scale)
     floor = cx.binary('neg', multiplier)
     clipped = cx.binary('greater', floor, delta)
     cx.issue('copy_if', delta, floor, clipped)
     cx.release(clipped)
     cx.release(floor)
     cx.issue('add', multiplier, multiplier, delta)
-    return delta, responsive
+    return delta
 
 
 def _round(cx, triangles, weights, fixed, masses, normal, lower, alpha):
     position, reaction = cx.fields['position'], cx.fields['reaction']
     area, gradients = _geometry(cx, position, triangles, normal)
-    delta, responsive = _project(cx, area, gradients, masses, lower, alpha)
+    delta = _project(cx, triangles, weights, area, gradients, masses, lower, alpha)
     cx.release(area)
-    count = cx.binary('fill', weights, 0.)
-    emit_count(cx, count, responsive, triangles)
-    cx.release(responsive)
     for gradient in gradients:
         _scale(cx, gradient, delta)
     cx.release(delta)
@@ -164,8 +170,6 @@ def _round(cx, triangles, weights, fixed, masses, normal, lower, alpha):
         cx.issue('copy_if', reaction.cols(axis), support.cols(axis), fixed)
     cx.release(support)
     _scale(cx, load, weights)
-    emit_average(cx, load, count)
-    cx.release(count)
     moved = cx.binary('add', position, load)
     nonzero = cx.binary('abs', load)
     cx.issue('copy_if', position, moved, nonzero)

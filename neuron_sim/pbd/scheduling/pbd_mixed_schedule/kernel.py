@@ -8,6 +8,7 @@ import numpy as np
 from neuron_sim.runtime import conv
 from neuron_sim.pbd.core.pbd_angle_step import kernel as pbd_angle_step
 from neuron_sim.pbd.core.pbd_area_step import kernel as pbd_area_step
+from neuron_sim.pbd.core.pbd_correction_gather import emit_count, emit_row_scale
 from neuron_sim.pbd.core.pbd_distance import kernel as pbd_distance
 from neuron_sim.pbd.core.pbd_mixed_step import kernel as pbd_mixed_step
 from neuron_sim.primitives.vector_math.kernel import emit_dot3
@@ -49,7 +50,8 @@ def _geometry(cx, family, nodes, active, rest):
     return gap, gradients
 
 
-def _project(cx, group, family, nodes, active, weights, rest, alpha, previous, change, total, count):
+def _solve(cx, group, family, nodes, active, weights, rest, alpha, previous):
+    """Return the solved-row flags, the unscaled multiplier change and the gradients (zero on unsolved rows)."""
     hits = cx.binary('ge', group, family)
     upper = cx.binary('lt', group, family + 1)
     cx.issue('mul', hits, hits, upper)
@@ -81,9 +83,6 @@ def _project(cx, group, family, nodes, active, weights, rest, alpha, previous, c
     delta = emit_div(cx, gap, safe, seed=pbd_area_step._vector_recip, steps=0)
     cx.release(gap)
     cx.release(safe)
-    cx.issue('fill', change, change, 0.)
-    cx.issue('copy_if', change, delta, enabled)
-    cx.release(delta)
     # Zero the gradients of rows that are not solved: a NaN gradient times a
     # zero change is still NaN and would reach every endpoint, fixed ones too.
     masked = cx.binary('fill', gradients[0], 0.)
@@ -93,11 +92,26 @@ def _project(cx, group, family, nodes, active, weights, rest, alpha, previous, c
         cx.issue('copy', gradient, masked)
         cx.issue('fill', masked, masked, 0.)
     cx.release(masked)
-    for row, endpoints in enumerate(nodes):
-        solved = enabled.rows(row, 1)
-        for index in endpoints:
-            hits = count.rows(int(index), 1)
-            cx.issue('add', hits, hits, solved)
+    return enabled, delta, gradients
+
+
+def _count(cx, group, family, nodes, active, weights, rest, alpha, previous, count):
+    """Add the family's solved rows to the (P, 1) ``count`` of every node of the row."""
+    enabled, delta, gradients = _solve(cx, group, family, nodes, active, weights, rest, alpha, previous)
+    emit_count(cx, count, enabled, nodes)
+    for tile in (enabled, delta, *gradients):
+        cx.release(tile)
+
+
+def _project(cx, group, family, nodes, active, weights, rest, alpha, previous, change, total, count):
+    """Scale each solved row's change by its nodes' row count (``count`` of the whole group), then scatter it."""
+    enabled, delta, gradients = _solve(cx, group, family, nodes, active, weights, rest, alpha, previous)
+    share = emit_row_scale(cx, count, nodes)
+    cx.issue('mul', delta, delta, share)
+    cx.release(share)
+    cx.issue('fill', change, change, 0.)
+    cx.issue('copy_if', change, delta, enabled)
+    cx.release(delta)
     cx.release(enabled)
     for weight, gradient in zip(weights, gradients, strict=True):
         share = cx.binary('mul', change, weight)
@@ -109,18 +123,6 @@ def _project(cx, group, family, nodes, active, weights, rest, alpha, previous, c
             cx.issue('add', dest, dest, gradient.rows(row, 1))
     for gradient in gradients:
         cx.release(gradient)
-
-
-def _average(cx, total, hits):
-    """Divide each node's summed correction by its solved row count (one where none), as
-    ``total * (1 / count)`` with the correctly rounded reciprocal the reference takes."""
-    none = cx.binary('le', hits, 0.)
-    cx.issue('add', hits, hits, none)
-    cx.release(none)
-    inverse = cx.binary('recip_exact', hits)
-    for axis in range(3):
-        cx.issue('mul', total.cols(axis), total.cols(axis), inverse)
-    cx.release(inverse)
 
 
 def _sweep(cx, topology, rounds, groups, mass):
@@ -146,18 +148,28 @@ def _sweep(cx, topology, rounds, groups, mass):
         families.append((family, nodes, start, active, weights, fields['rest'].rows(start, size)))
         start += size
     cx.release(present)
+    zero = cx.binary('fill', mass, 0.)
+    dynamic = cx.binary('greater', mass, zero)
+    cx.release(zero)
     for sweep in range(rounds):
         for index in range(groups):
             group = cx.binary('copy', fields['schedule'].rows(sweep * groups + index, 1))
             total = cx.binary('fill', position, 0.)
             hits = cx.binary('fill', mass, 0.)
             change = cx.temp(count, 1)
+            # Two passes over the group's rows from one snapshot: count the solved rows at each movable node, then
+            # scale each row's change by the reciprocal of the largest count among its nodes (geometry recomputed
+            # rather than held, so the working set stays one family's).
+            for family, nodes, start, active, weights, rest in families:
+                size = len(nodes)
+                _count(cx, group, family, nodes, active, weights, rest, alpha.rows(start, size),
+                       multiplier.rows(start, size), hits)
+            cx.issue('mul', hits, hits, dynamic)
             for family, nodes, start, active, weights, rest in families:
                 size = len(nodes)
                 _project(cx, group, family, nodes, active, weights, rest, alpha.rows(start, size),
                          multiplier.rows(start, size), change.rows(start, size), total, hits)
             cx.issue('add', multiplier, multiplier, change)
-            _average(cx, total, hits)
             cx.release(hits)
             updated = cx.binary('add', position, total)
             cx.issue('copy_if', position, updated, total)
@@ -171,6 +183,7 @@ def _sweep(cx, topology, rounds, groups, mass):
     for _, _, _, active, weights, _ in families:
         for tile in (active, *weights):
             cx.release(tile)
+    cx.release(dynamic)
     cx.release(alpha)
 
 

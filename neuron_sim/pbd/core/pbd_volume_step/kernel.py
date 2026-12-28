@@ -1,4 +1,4 @@
-"""Fused Jacobi volume step on resident particle and tetrahedron tiles, averaged per node."""
+"""Fused Jacobi volume step on resident particle and tetrahedron tiles, each element scaled by its nodes' count."""
 
 import nki
 import nki.isa as nisa
@@ -6,7 +6,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
-from neuron_sim.pbd.core.pbd_correction_gather import emit_average, emit_count
+from neuron_sim.pbd.core.pbd_correction_gather import emit_count, emit_row_scale
 from neuron_sim.pbd.core.pbd_volume import kernel as pbd_volume
 from neuron_sim.primitives.vector_math.kernel import emit_dot3
 from neuron_sim.primitives.prim_recip import emit_div, emit_recip
@@ -48,12 +48,18 @@ def _project(cx, nodes, iterations):
             break
         safe = cx.select(active, norm, 1.)
         cx.release(norm)
-        error = cx.binary('sub', fields['rest_volume'], fields['residual'])
-        cx.issue('mul', error, error, fields['strength'])
-        numerator = cx.select(active, error, 0.)
-        cx.release(error)
+        # Each element's strength is scaled by the reciprocal of the largest responsive-element count among its
+        # nodes (the reference's strength * scale): a plain sum over-shoots by up to a node's element count.
         count = cx.binary('fill', fields['inv_mass'], 0.)
         emit_count(cx, count, active, nodes)
+        share = emit_row_scale(cx, count, nodes)
+        cx.release(count)
+        cx.issue('mul', share, share, fields['strength'])
+        error = cx.binary('sub', fields['rest_volume'], fields['residual'])
+        cx.issue('mul', error, error, share)
+        cx.release(share)
+        numerator = cx.select(active, error, 0.)
+        cx.release(error)
         cx.release(active)
         scale = emit_div(cx, numerator, safe, seed=_vector_seed, steps=0)
         cx.release(numerator)
@@ -71,8 +77,6 @@ def _project(cx, nodes, iterations):
                 cx.issue('add', target, target, move.rows(cell, 1))
         for gradient in gradients:
             cx.release(gradient)
-        emit_average(cx, total, count)
-        cx.release(count)
         cx.issue('add', position, position, total)
         cx.release(total)
     cx.fields = fields

@@ -51,6 +51,13 @@ def _expected(edges, fields, state, before):
             ratio = float(edges['timestep']) / before['distance_old_timestep'][match, 0, 0].astype(float)
             seed[match, slot] = (before['distance_old_multiplier'][match, old, 0] * ratio**2
                                  * before['distance_old_compliance'][match, old, 0] / edges['compliance'][match, slot])
+    # Half the force-preserving seed, over the most claimed rows at a movable node of the row (the seed moves
+    # every row at once; see pbd_frame_history).
+    hits = np.zeros(edges['inv_mass'].shape)
+    for slot, pair in enumerate(edges['endpoints']):
+        hits[:, pair] += (claims[:, slot] >= 0)[:, None]
+    hits *= edges['valid'] & (edges['inv_mass'] > 0)
+    seed *= .5 / np.maximum(hits[:, edges['endpoints']].max(axis=-1), 1)
     distance = list(ref.distance(dict(edges, position=state['position'], velocity=state['velocity']), seed))[-1]
     result = ref.exchange(dict(fields, predicted_position=distance['position']))
     previous = np.zeros((count, 2, 3), np.float32)

@@ -47,6 +47,7 @@ def _scalar_step(data):
         for _ in range(data['iterations']):
             change = np.zeros_like(current)
             counts = np.zeros(len(current))
+            rows = []
             for element, nodes in enumerate(data['tets']):
                 if not data['constraint_valid'][env, element] or not data['valid'][env, nodes].all():
                     continue
@@ -59,16 +60,18 @@ def _scalar_step(data):
                     response = sum(masses[node] * (grad @ grad) for node, grad in zip(nodes, gradients, strict=True))
                     if response == 0:
                         continue
-                    index = (env, element, slot)
-                    alpha = float(data['compliance'][index]) / dt**2
-                    increment = (-strain - alpha * multipliers[index]) / (response + alpha)
-                    multipliers[index] += increment
-                    for node, grad in zip(nodes, gradients, strict=True):
-                        change[node] += masses[node] * increment * grad
-                        counts[node] += 1
-            # Each node moves by the mean of its solved rows' corrections, one row per (element, pair); the plain
-            # sum over-shoots a node with several rows, which diverges on a mesh.
-            current += change / np.maximum(counts, 1)[:, None]
+                    counts[nodes] += 1
+                    rows.append(((env, element, slot), nodes, strain, gradients, response))
+            # One row per (element, pair). A row's change is scaled by the reciprocal of the largest row count among
+            # its nodes, for the multiplier and the motion alike: the plain sum over-shoots a node with several rows,
+            # which diverges on a mesh, and scaling the motion alone would soften a compliant row.
+            for index, nodes, strain, gradients, response in rows:
+                alpha = float(data['compliance'][index]) / dt**2
+                increment = (-strain - alpha * multipliers[index]) / (response + alpha) / counts[nodes].max()
+                multipliers[index] += increment
+                for node, grad in zip(nodes, gradients, strict=True):
+                    change[node] += masses[node] * increment * grad
+            current += change
         for node, mass in enumerate(masses):
             if mass > 0 and data['valid'][env, node]:
                 recovered[env, node] = (current[node] - original[env, node]) / dt
@@ -146,11 +149,12 @@ def test_material_order(dtype, left, right, slot):
     data['compliance'][:] = [0, 0.0625, 0.1875]
     expected = data['position'].copy()
     multiplier = np.zeros_like(data['compliance'])
-    multiplier[0, 0, slot] = (-1, -0.5, -0.25)[slot]
-    # The moving node also has a response in the one other pair that uses axis `right` (its strain is zero), so it
-    # moves by the mean of the two rows, half the bound row's move: the plain sum over-shoots a node with several
-    # rows, which diverges on a mesh.
-    expected[0, right + 1, left] += multiplier[0, 0, slot] / 4
+    # The moving node also has a response in the one other pair that uses axis `right` (its strain is zero), so every
+    # node of the element counts two rows and the bound row's change, (-1, -0.5, -0.25)[slot] unscaled, is halved
+    # for the multiplier and the move alike: the plain sum over-shoots a node with several rows, which diverges on a
+    # mesh, and halving the move alone would soften a compliant row.
+    multiplier[0, 0, slot] = (-0.5, -0.25, -0.125)[slot]
+    expected[0, right + 1, left] += multiplier[0, 0, slot] / 2
     result = pbd_tet_shear(**data)
     np.testing.assert_array_equal(result.multiplier, multiplier, strict=True)
     np.testing.assert_array_equal(result.position, expected, strict=True)

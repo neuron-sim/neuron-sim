@@ -6,7 +6,7 @@ import numpy as np
 
 from neuron_sim.pbd.core.pbd_angle_step.reference import _angle_gradients
 from neuron_sim.pbd.core.pbd_distance.reference import pbd_distance
-from neuron_sim.pbd.core.pbd_gather_corrections import pbd_gather_corrections
+from neuron_sim.pbd.core.pbd_gather_corrections import pbd_gather_corrections, pbd_row_scale
 from neuron_sim.pbd.core.pbd_predict.reference import pbd_predict
 from neuron_sim.pbd.core.pbd_velocity_recovery.reference import pbd_velocity_recovery
 from neuron_sim.pbd.core.pbd_volume.reference import pbd_volume
@@ -39,9 +39,11 @@ def pbd_mixed_step(timestep, position, velocity, acceleration, inv_mass, valid,
 
     Each round commits distance, signed volume, then cosine bending (vertex
     second). Within a family, corrections come from a common snapshot; each
-    node sums the corrections of its solved rows of that family and multiplies
-    the sum by the reciprocal of their number: a plain sum over-shoots by up to
-    a node's row count, a divergent iteration on a mesh. Shared endpoints have
+    row's step is scaled by the reciprocal of the largest number of solved rows
+    of that family at any of its nodes, and nodes move by the sum of the scaled
+    corrections: a plain sum over-shoots by up to a node's row count, a
+    divergent iteration on a mesh; one scale per row keeps its correction
+    momentum-balanced. Shared endpoints have
     widths 2, 4 and 3; each family's parameters and enable bits are (E, C),
     possibly C=0. All indexed particles must be valid to contribute.
     """
@@ -72,33 +74,36 @@ def pbd_mixed_step(timestep, position, velocity, acceleration, inv_mass, valid,
     target = rest_cosine[bends]
     projected = prediction.predicted_position.copy()
     for _ in range(iterations):
-        corrections = pbd_distance(distance_endpoints, projected, weights, rest_length, pairs)
-        total, count = pbd_gather_corrections(distance_endpoints, weights, *corrections)
-        projected += total * np.reciprocal(np.maximum(count, 1).astype(dtype))[..., None]
+        first, second, solvable = pbd_distance(distance_endpoints, projected, weights, rest_length, pairs)
+        count = pbd_gather_corrections(distance_endpoints, weights, first, second, solvable)[1]
+        share = pbd_row_scale(count[:, distance_endpoints], dtype)[..., None]
+        projected += pbd_gather_corrections(distance_endpoints, weights, first * share, second * share, solvable)[0]
 
         *corners, _, solvable = pbd_volume(volume_endpoints, projected, weights, rest_volume, strength, cells)
         # Disabled, unsolved and fixed corners add 0 * gradient: leave them out, so a NaN corner moves only
         # the movable nodes of its own solvable tetrahedra (none, since NaN makes a tetrahedron unsolvable).
-        corners = np.where(solvable[..., None, None] & volume_movable, np.stack(corners, axis=2), 0)
-        total.fill(0)
-        np.add.at(total, (slice(None), volume_endpoints), corners)
         count = np.zeros(projected.shape[:-1], dtype)
         np.add.at(count, (slice(None), volume_endpoints), np.broadcast_to(solvable[..., None], solvable.shape + (4,)))
-        projected += total * np.reciprocal(np.maximum(count, 1))[..., None]
+        share = pbd_row_scale(count[:, volume_endpoints], dtype)[..., None, None]
+        corners = np.where(solvable[..., None, None] & volume_movable, np.stack(corners, axis=2) * share, 0)
+        total = np.zeros_like(projected)
+        np.add.at(total, (slice(None), volume_endpoints), corners)
+        projected += total
 
         cosine, gradients, nonzero = _angle_gradients(projected[nodes])
         denominator = np.sum(bend_weights * np.sum(gradients**2, axis=-1), axis=-1)
         scale = np.zeros_like(cosine)
         solved = nonzero & (denominator > 0)
         np.divide(target - cosine, denominator, out=scale, where=solved)
+        count = np.zeros(projected.shape[:-1], dtype)
+        np.add.at(count, nodes, np.broadcast_to(solved[:, None], solved.shape + (3,)))
+        scale *= pbd_row_scale(count[nodes], dtype)
         total.fill(0)
         # Unsolved rows and fixed nodes add nothing: a NaN gradient times a zero scale is NaN and would
         # reach every node of the triple (as the volume sweep above).
         keep = solved[:, None, None] & bend_movable
         np.add.at(total, nodes, np.where(keep, (scale[:, None] * bend_weights)[..., None] * gradients, 0))
-        count = np.zeros(projected.shape[:-1], dtype)
-        np.add.at(count, nodes, np.broadcast_to(solved[:, None], solved.shape + (3,)))
-        projected += total * np.reciprocal(np.maximum(count, 1))[..., None]
+        projected += total
 
     recovered = pbd_velocity_recovery(dt, prediction.original_position, projected, inv_mass, valid)
     return MixedStep(prediction.predicted_position, projected, recovered)

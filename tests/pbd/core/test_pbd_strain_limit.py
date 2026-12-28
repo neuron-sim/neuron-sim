@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from neuron_sim.pbd.core.pbd_distance.reference import pbd_distance
-from neuron_sim.pbd.core.pbd_gather_corrections import pbd_gather_corrections
+from neuron_sim.pbd.core.pbd_gather_corrections import pbd_gather_corrections, pbd_row_scale
 from neuron_sim.pbd.core.pbd_strain_limit.reference import pbd_strain_limit
 from neuron_sim.pbd.core.pbd_velocity_recovery.reference import pbd_velocity_recovery
 from tests.support import compiled
@@ -84,10 +84,12 @@ def _reference(timestep, position, velocity, acceleration, inv_mass, rest_length
                     forecast[index] += step * (float(velocity[index]) + step * float(acceleration[index]))
         points = forecast[env].tolist()
         for _ in range(iterations):
-            # Each node moves by its summed corrections over its count of enabled edges with a response, binding
-            # or not: the plain sum over-shoots a node with several edges, which diverges on a mesh.
+            # Each edge's correction is scaled by the reciprocal of the largest count of enabled edges with a
+            # response, binding or not, at either end: the plain sum over-shoots a node with several edges, which
+            # diverges on a mesh.
             moves = [[0., 0., 0.] for _ in points]
             counts = [0] * len(points)
+            rows = []
             for edge, (left, right) in enumerate(endpoints):
                 slot = env, edge
                 if not (constraint_valid[slot] and valid[env, left] and valid[env, right]):
@@ -96,17 +98,19 @@ def _reference(timestep, position, velocity, acceleration, inv_mass, rest_length
                 total = weights[left] + weights[right]
                 if not length or not total:
                     continue
-                rest = float(rest_length[slot])
-                bound = min(max(length, rest - rest * float(compression[slot])), rest + rest * float(stretch[slot]))
                 for node in (left, right):
                     counts[node] += 1
-                scale = (1 - bound / length) / total
+                rows.append((slot, left, right, length, total))
+            for slot, left, right, length, total in rows:
+                rest = float(rest_length[slot])
+                bound = min(max(length, rest - rest * float(compression[slot])), rest + rest * float(stretch[slot]))
+                scale = (1 - bound / length) / total / max(counts[left], counts[right])
                 for axis in range(3):
                     change = (points[right][axis] - points[left][axis]) * scale
                     moves[left][axis] += weights[left] * change
                     moves[right][axis] -= weights[right] * change
-            points = [[value + move / max(count, 1) for value, move in zip(point, shift, strict=True)]
-                      for point, shift, count in zip(points, moves, counts, strict=True)]
+            points = [[value + move for value, move in zip(point, shift, strict=True)]
+                      for point, shift in zip(points, moves, strict=True)]
         final[env] = points
         for node, weight in enumerate(weights):
             if valid[env, node] and weight:
@@ -281,7 +285,15 @@ def _check(run, kernel, data, pairs, rounds):
         near += np.count_nonzero(enabled & ((abs(length - lower) < LIMIT * (lower + 1)) |
                                             (abs(length - upper) < LIMIT * (upper + 1))))
         moves = pbd_distance(pairs, current, weights, np.where(low, lower, upper), enabled & (low | high))
-        total, count = pbd_gather_corrections(pairs, weights, *moves)
+        # Each edge's correction is scaled by the reciprocal of the largest count of enabled edges with a response,
+        # binding or not, at either particle: the plain sum over-shoots a particle with several edges, which
+        # diverges on a mesh.
+        live = enabled & (length > 0) & (weights[:, pairs].sum(axis=2) > 0)
+        count = np.zeros(weights.shape, np.float32)
+        np.add.at(count, (slice(None), pairs), np.broadcast_to(live[..., None], live.shape + (2,)))
+        share = pbd_row_scale(count[:, pairs], np.float32)[..., None]
+        moves = moves[0] * share, moves[1] * share, moves[2]
+        total, _ = pbd_gather_corrections(pairs, weights, *moves)
         bits = result[3][:, step * len(pairs):(step + 1) * len(pairs)]
         np.testing.assert_array_equal(bits, np.stack((low, high), axis=2) & moves[2][..., None])
         delta = result[4][:, step * current.shape[1]:(step + 1) * current.shape[1]]
@@ -289,12 +301,6 @@ def _check(run, kernel, data, pairs, rounds):
         for edge, pair in enumerate(pairs):
             for particle, move in zip(pair, moves[:2], strict=True):
                 scale[:, particle] += abs(move[:, edge])
-        # Each particle moves by its summed corrections over its count of enabled edges with a response, binding
-        # or not: the plain sum over-shoots a particle with several edges, which diverges on a mesh.
-        live = enabled & (length > 0) & (weights[:, pairs].sum(axis=2) > 0)
-        count = np.zeros(weights.shape, np.float32)
-        np.add.at(count, (slice(None), pairs), np.broadcast_to(live[..., None], live.shape + (2,)))
-        total *= np.reciprocal(np.maximum(count, 1))[..., None]
         _kernel_compare(delta, total, scale, step + 1)
         np.testing.assert_array_equal(delta[count == 0].view('u4'), total[count == 0].view('u4'))
         np.add(current, total, out=current, where=total != 0)

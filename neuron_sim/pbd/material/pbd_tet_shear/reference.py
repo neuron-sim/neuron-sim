@@ -4,6 +4,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from neuron_sim.pbd.core.pbd_gather_corrections import pbd_row_scale
 from neuron_sim.pbd.core.pbd_predict.reference import pbd_predict
 from neuron_sim.pbd.core.pbd_velocity_recovery.reference import pbd_velocity_recovery
 
@@ -44,11 +45,13 @@ def pbd_tet_shear(timestep, position, velocity, acceleration, inv_mass, referenc
 
     Each pair selects two distinct material axes numbered 0..2. Compliance and
     step-local multipliers are (E,T,A); particle and element masks are (E,P)
-    and (E,T). Each round sums all pair and element corrections synchronously
-    and divides each node's sum by the number of (element, pair) rows with a
-    positive response at the node, whatever their strain (times the reciprocal
-    of the count): a plain sum over-shoots by up to a node's row count, a
-    divergent iteration on a tetrahedral mesh. Multipliers stay unaveraged.
+    and (E,T). Each round solves all (element, pair) rows synchronously and
+    scales a row's multiplier change by the reciprocal of the largest number of
+    rows with a positive response, whatever their strain, at any node of its
+    element, then updates the multiplier and moves the nodes by that same
+    change: a plain sum over-shoots by up to a node's row count, a divergent
+    iteration on a tetrahedral mesh, while the scaled change keeps multiplier
+    and motion consistent, so a compliant row settles at its compliance.
     """
     if isinstance(iterations, bool) or not isinstance(iterations, (int, np.integer)) or iterations < 0:
         raise ValueError('expected a nonnegative integer iteration count')
@@ -88,14 +91,14 @@ def pbd_tet_shear(timestep, position, velocity, acceleration, inv_mass, referenc
         response = (weights * (gradients**2).sum(axis=-1)).sum(axis=-1)
         delta = np.zeros_like(multiplier)
         np.divide(-(strain + alpha * multiplier), response + alpha, out=delta, where=response > 0)
+        count = np.zeros(projected.shape[:-1], projected.dtype)
+        solved = (response > 0).sum(axis=2).astype(projected.dtype)
+        np.add.at(count, (slice(None), tets), np.broadcast_to(solved[..., None], solved.shape + (4,)))
+        delta *= pbd_row_scale(count[:, tets], delta.dtype)[..., None]
         multiplier += delta
         corrections = (delta[..., None] * weights)[..., None] * gradients
         total = np.zeros_like(projected)
         np.add.at(total, (slice(None), tets), corrections.sum(axis=2))
-        count = np.zeros(projected.shape[:-1], projected.dtype)
-        solved = (response > 0).sum(axis=2).astype(projected.dtype)
-        np.add.at(count, (slice(None), tets), np.broadcast_to(solved[..., None], solved.shape + (4,)))
-        total *= np.reciprocal(np.maximum(count, 1))[..., None]
         np.add(projected, total, out=projected, where=total != 0)
     recovered = pbd_velocity_recovery(dt, prediction.original_position, projected, inv_mass, valid)
     return TetShearStep(prediction.predicted_position, projected, recovered, multiplier)

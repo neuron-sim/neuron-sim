@@ -120,21 +120,25 @@ def dense(data, row, seed):
         incidence[slot, [data['particle'][slot], *(2 + data['face_nodes'][slot])]] = 1
     gram = jacobian @ np.diag(mass) @ jacobian.T
     alpha = data['compliance'][row].astype(float)[:, None] / step**2
-    # Each node moves by the mean of its solved links' corrections (a link counts at its particle and at every
-    # face node): the plain sum over-shoots a node with several links, which diverges on a mesh.
+    # A link counts at its particle and at every face node. Each round scales a link's change by the reciprocal of
+    # the largest solved-link count among its nodes, for the multiplier and the motion alike (the plain sum
+    # over-shoots a node with several links, which diverges on a mesh); the seed moves all links at once and
+    # takes the same fraction.
     counts = np.maximum(incidence[np.diag(gram) > 0].sum(axis=0), 1)
+    scale = 1 / np.maximum((incidence * counts).max(axis=1), 1)
+    seed = seed * scale[:, None]
     total = seed.astype(float)
-    final = prediction + mass[:, None] * (jacobian.T @ total) / counts[:, None]
+    final = prediction + mass[:, None] * (jacobian.T @ total)
     changes = []
     for _ in range(data['iterations']):
-        change = -(jacobian @ final + alpha * total) / (np.diag(gram)[:, None] + alpha)
+        change = -(jacobian @ final + alpha * total) / (np.diag(gram)[:, None] + alpha) * scale[:, None]
         changes.append(change)
         total += change
-        final += mass[:, None] * (jacobian.T @ change) / counts[:, None]
+        final += mass[:, None] * (jacobian.T @ change)
     load = jacobian.T @ total
     support = np.where(mass[:, None] == 0, -load / step**2, 0)
     anchor = -jacobian[:, 2:] @ final[2:]
-    return (prediction, final, (final - start) / step, support, anchor, np.diag(gram), changes, total)
+    return (prediction, final, (final - start) / step, support, anchor, np.diag(gram), changes, total, seed)
 
 
 def compare(data, result, seed):
@@ -147,12 +151,12 @@ def compare(data, result, seed):
         check(pair[0], reference[:, :2], dtype)
         check(pair[1], reference[:, 2:], dtype)
     for actual, reference in zip((result.anchor, result.response, result.delta_multiplier, result.multiplier),
-                                 expected[4:], strict=True):
+                                 expected[4:8], strict=True):
         check(actual, reference, dtype)
-    check(result.initial_multiplier, seed, dtype)
-    check(result.history.multiplier, expected[-1], dtype)
+    check(result.initial_multiplier, expected[8], dtype)
+    check(result.history.multiplier, expected[7], dtype)
     np.testing.assert_array_equal(result.history.valid, data['constraint_valid'])
-    return expected[-1]
+    return expected[7]
 
 
 @pytest.mark.parametrize('count,rounds,shared', [(1, 1, False), (7, 2, True), (129, 5, False)])
@@ -203,7 +207,7 @@ def test_history(dtype):
     slots = np.tile([1, 0], (7, 1))
     slots[1:5, 0] = -1
     np.testing.assert_array_equal(second.claimed_slot, slots)
-    seed = 2 * previous[:, ::-1]
+    seed = previous[:, ::-1]           # half the force-preserving 2 * previous (compliance doubled), before scaling
     seed[1:5, 0] = 0
     compare(data, second, seed)
     data['history'] = second.history

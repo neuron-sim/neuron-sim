@@ -78,7 +78,15 @@ def _check(actual, expected):
             scale = abs(target + rest) + abs(rest)
             rounds = np.arange(1, target.shape[1] + 1)[None, :, None]
         if name.endswith(('_multiplier', '_residual')):
-            np.testing.assert_array_equal(value[target == 0].view('u4'), target[target == 0].view('u4'))
+            zero = target == 0
+            if name.endswith('_residual'):
+                # Masked rows report exactly zero; an active row's residual is a rounded length or angle that the
+                # reference may round to zero where the kernel's last-ulp different positions give one ulp.
+                family = name.removesuffix('_residual')
+                nodes = expected.plan.endpoints(family)
+                active = reference[family + '_valid'] & reference['valid'][:, nodes].all(axis=-1)
+                zero &= ~active[:, None, :]
+            np.testing.assert_array_equal(value[zero].view('u4'), target[zero].view('u4'))
         bound = 16 * np.finfo(np.float32).eps * rounds * (1 + scale)
         ratio = (abs(value.astype(float) - target) / bound).max(initial=0.)
         assert ratio <= 1, (name, ratio)

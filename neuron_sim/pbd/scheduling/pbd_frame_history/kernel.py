@@ -10,6 +10,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
+from neuron_sim.pbd.core.pbd_correction_gather import emit_count, emit_row_scale
 from neuron_sim.pbd.core.pbd_distance.kernel import _normalize
 from neuron_sim.primitives.prim_recip import emit_div
 from neuron_sim.types import Binding
@@ -119,9 +120,12 @@ def _project(cx, edge, pair, dynamic, scale, dt2, old_count, sweep):
         cx.issue('mul', active, active, cx.binary('greater', value, zero))
     total = fields['multiplier'].rows(edge, 1)
     compliance = cx.select(active, fields['compliance'].rows(edge, 1), 0.)
+    if sweep == 'claim':
+        _claim(cx, edge, old_count, active, scale, cx.binary('greater', compliance, zero))
+        return
     if sweep == 0:
-        change = _claim(cx, edge, old_count, active, scale, cx.binary('greater', compliance, zero))
-        active = cx.binary('ge', fields['claimed_slot'].rows(edge, 1), 0.)
+        cx.issue('mul', active, active, cx.binary('ge', fields['claimed_slot'].rows(edge, 1), 0.))
+        change = cx.select(active, fields['initial_multiplier'].rows(edge, 1), 0.)
     else:
         cx.issue('copy', fields['history_valid'].rows(edge, 1), active)
         alpha = emit_div(cx, compliance, dt2)
@@ -163,6 +167,21 @@ def emit(cx, model, constants):
     if old_count and iterations:
         ratio = emit_div(cx, step, fields['old_timestep'])
         scale = cx.binary('mul', ratio, ratio)
+        cx.issue('scale', scale, scale, 0.5)          # half the force-preserving seed, as the reference
+        # Claims at the prediction, then each seed times one over the largest number of claimed rows at its
+        # movable nodes (the seed moves them all at once), as the reference.
+        for edge, pair in enumerate(pairs):
+            with _scratch(cx):
+                _project(cx, edge, pair, dynamic, scale, dt2, old_count, 'claim')
+        if pairs:
+            with _scratch(cx):
+                claimed = cx.binary('ge', fields['claimed_slot'], 0.)
+                count = cx.binary('fill', mass, 0.)
+                emit_count(cx, count, claimed, pairs)
+                cx.issue('mul', count, count, dynamic)
+                share = emit_row_scale(cx, count, np.array(pairs))
+                seed = fields['initial_multiplier']
+                cx.issue('mul', seed, seed, share)
     for sweep in range(0 if scale is not None else 1, iterations + 1):
         for edge, pair in enumerate(pairs):
             with _scratch(cx):

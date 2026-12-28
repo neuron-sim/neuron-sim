@@ -54,6 +54,16 @@ def _reference(timestep, position, velocity, acceleration, inv_mass, valid, endp
         keys = [(ids[index], frozenset(pair), rest_length[env, index], compliance[env, index] == 0)
                 for index, pair in enumerate(endpoints)]
         tension = [scalar(0)] * len(keys)
+        # Claims at the prediction; each seed then takes one over the largest number of claimed rows at its
+        # movable nodes (the seed moves them all at once).
+        hits = np.zeros(len(points))
+        for index, (first, second) in enumerate(endpoints):
+            if (iterations and warm_start and previous and keys[index] in previous[env]
+                    and constraint_valid[env, index] and valid[env, first] and valid[env, second]
+                    and mass[first] + mass[second] and np.linalg.norm(points[second] - points[first])):
+                claimed[env, index] = previous[env][keys[index]][0]
+                hits[[first, second]] += 1
+        hits[mass == 0] = 0
         for sweep in range(iterations + 1):
             for index, (first, second) in enumerate(endpoints):
                 if not (constraint_valid[env, index] and valid[env, first] and valid[env, second]):
@@ -66,13 +76,13 @@ def _reference(timestep, position, velocity, acceleration, inv_mass, valid, endp
                     continue
                 softness = compliance[env, index]
                 if not sweep:
-                    if not (iterations and warm_start and previous and keys[index] in previous[env]):
+                    if claimed[env, index] < 0:
                         continue
                     slot, old_dt, old_softness, force = previous[env][keys[index]]
-                    claimed[env, index] = slot
-                    pull = force * ((timestep / old_dt) ** 2)
+                    pull = force * ((timestep / old_dt) ** 2 * 0.5)       # half the force-preserving seed
                     if softness:
                         pull *= old_softness / softness
+                    pull *= scalar(1) / scalar(max(hits[first], hits[second], 1))
                     seed[env, index] = -pull
                 else:
                     enabled[env, index] = True
@@ -127,7 +137,7 @@ def test_constant_load(dtype):
         data['timestep'] = dtype(dt)
         step, previous = _reference_advance(data, previous)
         assert step.claimed_slot.item() == (0 if frame else -1)
-        assert step.initial_multiplier.item() == (-dt**2 if frame else 0)
+        assert step.initial_multiplier.item() == (-dt**2 / 2 if frame else 0)
         assert step.history.multiplier.item() == -dt**2
         assert step.predicted_position[0, 1, 0] == 1.25 + dt**2
         assert step.position[0, 1, 0] == 1.25
@@ -166,7 +176,8 @@ def test_shared_three_frames(dtype, count, rounds):
             assert not np.array_equal(step.position, cold.position)
             assert step.claimed_slot[0].tolist() == ([1, 0, -1, -1] if frame == 1 else [-1, 3, 0])
         if frame == 1:
-            assert step.initial_multiplier[0, 1] == old.multiplier[0, 0] * dtype(0.125)
+            # half of the force-preserving (1/4)², over the two claimed rows at node 1
+            assert step.initial_multiplier[0, 1] == old.multiplier[0, 0] * dtype(0.03125)
 
 
 @pytest.mark.parametrize('change', ['id', 'pair', 'rest', 'rigid', 'disabled', 'invalid', 'fixed', 'coincident',
@@ -233,7 +244,8 @@ def test_parallel_edges(dtype, duplicate):
     data['endpoints'] = data['endpoints'][:, ::-1]
     second, _ = _reference_advance(data, previous)
     assert second.claimed_slot.tolist() == [[1, 0]]
-    np.testing.assert_array_equal(second.initial_multiplier, first.history.multiplier[:, ::-1], strict=True)
+    # Half the force-preserving seed, over the two claimed rows at each node.
+    np.testing.assert_array_equal(second.initial_multiplier, first.history.multiplier[:, ::-1] / 4, strict=True)
 
 
 @pytest.fixture(params=[pytest.param('level1', marks=pytest.mark.simulator),
@@ -335,7 +347,7 @@ def test_equilibrium(launches):
     first = _kernel_advance(data, launches)
     actual, _ = _kernel_advance(data, launches, first)
     assert actual.claimed_slot.item() == 0
-    assert abs(actual.initial_multiplier.item() + .25) <= 16 * np.finfo(np.float32).eps
+    assert abs(actual.initial_multiplier.item() + .125) <= 16 * np.finfo(np.float32).eps   # half the held -0.25
 
 
 def test_three_frames(launches):

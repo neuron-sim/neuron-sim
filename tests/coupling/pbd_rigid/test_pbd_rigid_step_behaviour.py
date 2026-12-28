@@ -91,6 +91,14 @@ def _verify(record):
     current = actual['nodes']
     distance = dict(edges, position=nodes['position'], velocity=nodes['velocity'])
     seed = nodes['history_multiplier'].astype(float)
+    # Half the force-preserving seed, over the most claimed rows at a movable node of the row (the seed moves
+    # every row at once; see pbd_frame_history).
+    claimed = nodes['history_valid'].astype(bool) & edges['constraint_valid']
+    hits = np.zeros(edges['inv_mass'].shape)
+    for slot, pair in enumerate(edges['endpoints']):
+        hits[:, pair] += claimed[:, slot, None]
+    hits *= edges['valid'] & (edges['inv_mass'] > 0)
+    seed *= .5 / np.maximum(hits[:, edges['endpoints']].max(axis=-1), 1)
     previous_round, distance_ref = list(ref.distance(distance, seed))[-2:]
     live = distance_ref['valid']
     change = current['distance_multiplier'].astype(float) - previous_round['multiplier']

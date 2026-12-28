@@ -237,8 +237,10 @@ def test_frame_reorder_soft_conversion_and_disabled_gap():
     second = frame(inputs, plan, first.history)
     output = ports.commit(state, second)
     assert_array_equal(output.data['claimed_slot'], [[1, 0], [-1, 0]])
-    assert_array_equal(output.data['initial_multiplier'][:, 1], first.history.multiplier[:, 0] / 8)
-    assert output.data['initial_multiplier'][0, 0] == first.history.multiplier[0, 1] / 4
+    # Half the force-preserving seed (/ 8 soft, / 4 rigid), over the claimed rows at node 1: two in the first
+    # environment, one in the second (see pbd_frame_history).
+    assert_array_equal(output.data['initial_multiplier'][:, 1], first.history.multiplier[:, 0] / [32, 16])
+    assert output.data['initial_multiplier'][0, 0] == first.history.multiplier[0, 1] / 16
     values[3][:] = True
     inputs.update(position=second.position, velocity=second.velocity)
     third = frame(inputs, plan, second.history)

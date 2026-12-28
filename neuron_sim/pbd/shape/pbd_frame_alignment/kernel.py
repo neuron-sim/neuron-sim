@@ -1,4 +1,4 @@
-"""Resident Jacobi projection of weighted material frames, averaged per node."""
+"""Resident Jacobi projection of weighted material frames, each group scaled by its nodes' group count."""
 
 import nki
 import nki.isa as nisa
@@ -6,7 +6,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
-from neuron_sim.pbd.core.pbd_correction_gather import emit_average, emit_count
+from neuron_sim.pbd.core.pbd_correction_gather import emit_count, emit_row_scale
 from neuron_sim.primitives.vector_math.kernel import _join, emit_cross, emit_dot3, emit_scale_add
 from neuron_sim.pbd.shape.pbd_cluster_targets.kernel import _choose, _scratch
 from neuron_sim.pbd.boundary.pbd_orientation_anchor.kernel import _predict, _scale
@@ -156,7 +156,13 @@ def _solve(cx, axes, slope, tilt, masses, locks, rotation):
 
 
 def _commit(cx, nodes, moves, moving, solved):
+    """Scale each group's jointly solved displacement by the reciprocal of the largest solved-group count among its
+    nodes, then move every node by the sum of its groups' scaled displacements."""
     position = cx.fields['position']
+    count = cx.binary('fill', cx.fields['inv_mass'], 0.)
+    emit_count(cx, count, solved, nodes)
+    factor = emit_row_scale(cx, count, nodes)
+    moves = [_scale(cx, move, factor) for move in moves]
     total = cx.binary('fill', position, 0.)
     for index, move in enumerate(moves):
         block = cx.fields['correction'].cols(3 * index, 3)
@@ -165,10 +171,6 @@ def _commit(cx, nodes, moves, moving, solved):
         for index, particle in enumerate(indices):
             part = total.rows(int(particle), 1)
             cx.issue('add', part, part, moves[index].rows(group, 1))
-    count = cx.binary('fill', cx.fields['inv_mass'], 0.)
-    emit_count(cx, count, solved, nodes)
-    emit_average(cx, total, count)
-    cx.release(count)
     updated = cx.binary('add', position, total)
     nonzero = cx.binary('greater', cx.binary('abs', total), cx.binary('fill', total, 0.))
     for col in range(3):

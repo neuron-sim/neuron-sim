@@ -6,6 +6,7 @@ import numpy as np
 
 from neuron_sim.pbd.core.pbd_angle_step.reference import _angle_gradients
 from neuron_sim.pbd.core.pbd_area_step.reference import _area_gradients
+from neuron_sim.pbd.core.pbd_gather_corrections import pbd_row_scale
 from neuron_sim.pbd.core.pbd_mixed_step.reference import _active
 from neuron_sim.pbd.core.pbd_predict.reference import pbd_predict
 from neuron_sim.pbd.core.pbd_velocity_recovery.reference import pbd_velocity_recovery
@@ -48,12 +49,15 @@ def pbd_mixed_schedule(timestep, position, velocity, acceleration, inv_mass, val
     has shared (C,2/3/3) indices and (E,C) targets, compliance and enable bits.
     Targets are length, cosine (middle vertex) and unsigned area respectively.
     schedule[round][group] contains distinct family names. Groups commit in
-    order; within one group sum all corrections in distance, angle, area then
-    row order, then divide each node's sum by the number of solved rows of the
-    group that move it (times the reciprocal of that count). A plain sum
-    over-shoots wherever a node has several rows (factor up to its row count),
-    which on a cloth mesh is a divergent iteration. Empty groups and omitted
-    families are legal.
+    order; within one group every row is solved from one snapshot, its
+    multiplier change is scaled by the reciprocal of the largest number of
+    solved rows of the group at any of its movable nodes, the multiplier takes
+    the scaled change and the nodes move by the sum of the scaled corrections in
+    distance, angle, area then row order. A plain sum over-shoots wherever a
+    node has several rows (factor up to its row count), which on a cloth mesh is
+    a divergent iteration; scaling the change itself, not each node's sum,
+    keeps multiplier and motion consistent, so a compliant row settles at its
+    compliance. Empty groups and omitted families are legal.
 
     Multipliers (E,C) start at zero each step. Residuals (E,round,C) measure
     geometry minus target after all commits, even for fixed constraints. Masked
@@ -94,6 +98,7 @@ def pbd_mixed_schedule(timestep, position, velocity, acceleration, inv_mass, val
                 continue
             total.fill(0)
             count.fill(0)
+            solved = {}
             for name in families:
                 if name not in members:
                     continue
@@ -103,13 +108,16 @@ def pbd_mixed_schedule(timestep, position, velocity, acceleration, inv_mass, val
                 change = np.zeros_like(gap)
                 np.divide(-gap - alpha * multiplier[name][slots], response + alpha,
                           out=change, where=response > 0)
+                np.add.at(count, nodes, np.where((response > 0)[:, None] & (weights > 0), 1, 0).astype(dtype))
+                solved[name] = change, gradient, response > 0
+            for name, (change, gradient, positive) in solved.items():
+                nodes, weights, _, _, slots = rows[name]
+                change *= pbd_row_scale(count[nodes], dtype)
                 multiplier[name][slots] += change
                 # Unsolved rows add nothing: a NaN gradient times a zero change
                 # is NaN and would move every endpoint, fixed ones included.
                 contribution = (change[:, None] * weights)[..., None] * gradient
-                np.add.at(total, nodes, np.where((response > 0)[:, None, None], contribution, 0))
-                np.add.at(count, nodes, np.where((response > 0)[:, None] & (weights > 0), 1, 0).astype(dtype))
-            total *= np.reciprocal(np.maximum(count, 1))[..., None]
+                np.add.at(total, nodes, np.where(positive[:, None, None], contribution, 0))
             np.add(projected, total, out=projected, where=total != 0)
         for name, (nodes, _, target, _, (env, slot)) in rows.items():
             residual[name][env, sweep, slot] = _geometry(name, projected[nodes], target)[0]

@@ -77,6 +77,7 @@ def _reference(data):
         for _ in range(data['iterations']):
             load = np.zeros_like(current)
             counts = np.zeros(len(current))
+            blocks = []
             for elem, nodes in enumerate(data['tets']):
                 if not data['constraint_valid'][env, elem] or not valid[nodes].all():
                     continue
@@ -87,13 +88,18 @@ def _reference(data):
                 old = multipliers[env, elem]
                 new = _solve(matrix, strain, data['lower'][env, elem], data['upper'][env, elem],
                              data['compliance'][env, elem].astype(float) / dt**2, old)
-                for axis in range(3):
-                    load[nodes] += (new[axis] - old[axis]) * gradient[axis]
                 counts[nodes] += np.any(np.diag(matrix) > 0)
-                old[:] = new
-            # Each node moves by the mean of the loads of its enabled tets with a response, binding or not; the
-            # plain sum over-shoots a node with several tets, which diverges on a mesh.
-            current[moving] += weights[moving, None] * load[moving] / np.maximum(counts[moving], 1)[:, None]
+                blocks.append((nodes, gradient, old, new))
+            # Each tet's block change is scaled by the reciprocal of the largest count of enabled tets with a
+            # response (binding or not) among its nodes, for the multipliers and the loads alike: the plain sum
+            # over-shoots a node with several tets, which diverges on a mesh, and scaling only the motion would
+            # soften a compliant block.
+            for nodes, gradient, old, new in blocks:
+                change = (new - old) / max(counts[nodes].max(), 1)
+                for axis in range(3):
+                    load[nodes] += change[axis] * gradient[axis]
+                old += change
+            current[moving] += weights[moving, None] * load[moving]
             reaction[env, ~moving] -= load[~moving] / dt**2
         speed[env, moving] = (current[moving] - original[env, moving]) / dt
     return predicted, projected, speed, multipliers, reaction
@@ -223,16 +229,17 @@ def test_release_previous_multiplier(dtype):
     data['inv_mass'][0, 0] = 0
     data['constraint_valid'][:] = True
     data['lower'][:] = -0.4
-    # Each node moves by the mean of its tets' loads, so two equal bounds no longer over-shoot into the
-    # interior: the looser upper bound of tet 0 binds in the first round and is released in the second, once the
-    # mean move toward tet 1's tighter bound clears it.
+    # Both tets share their free nodes (count 2), so each block takes half its change: the looser upper bound of
+    # tet 0 binds in the first round and is released in the second, once the move toward tet 1's tighter bound
+    # clears it; the release is a half step back toward zero, so the multiplier halves, exactly, keeping its side.
     data['upper'][0, 0] = 0.5
     data['iterations'] = 1
     first = _reference_check(data)
     assert first.multiplier[0, 0, 0] < 0 and first.multiplier[0, 1, 0] < 0
     data['iterations'] = 2
     result = _reference_check(data)
-    assert not result.multiplier[0, 0].any() and result.multiplier[0, 1, 0] < 0
+    np.testing.assert_array_equal(result.multiplier[0, 0], first.multiplier[0, 0] / 2)
+    assert result.multiplier[0, 1, 0] < 0
     assert result.position[0, 1, 0] > 1
 
 
@@ -425,7 +432,12 @@ def _kernel_check(name, data, result):
     elif name == 'switch':
         np.testing.assert_array_equal(np.sign(result.multiplier[:, 0, 0]), [1, 0, -1, 0, 1, 0, -1])
     elif name == 'release':
-        assert not result.multiplier[0, 0].any() and result.multiplier[0, 1, 0] < 0 and result.position[0, 1, 0] > 1
+        # Released in round two: a half step (both tets share their free nodes) back toward zero halves the
+        # first round's multiplier (the reference's, within the kernel bound above), which keeps its side.
+        first = numpy_ref.pbd_principal_limits(**dict(data, iterations=1)).multiplier[0, 0, 0].astype(float)
+        assert first < 0 and not result.multiplier[0, 0, 1:].any()
+        assert abs(result.multiplier[0, 0, 0] - first / 2) <= (1 + abs(first / 2)) * 2.**-19
+        assert result.multiplier[0, 1, 0] < 0 and result.position[0, 1, 0] > 1
     elif name == 'rank':
         np.testing.assert_array_equal(result.no_response[:, 0], [False, True, False, False, False, False, False])
         assert np.all(result.multiplier[2:, 0, :2] != 0)
@@ -449,6 +461,64 @@ def test_nki(name):
         assert launched.call_count == (len(data['position']) + 127) // 128
     assert all(data[key].tobytes() == value for key, value in before.items())
     _kernel_check(name, data, result)
+
+
+def _lattice(cells=(6, 3, 2), spacing=0.25):
+    """Voxel lattice split into six positive tetrahedra per voxel: reference (P,3) and tets (T,4)."""
+    index = np.arange(np.prod(np.add(cells, 1))).reshape(np.add(cells, 1))
+    grid = np.stack(np.meshgrid(*(np.arange(n + 1) for n in cells), indexing='ij'), -1).reshape(-1, 3)
+    reference = (grid * spacing).astype(np.float32)
+    tets = []
+    for i, j, k in np.ndindex(*cells):
+        corner = [index[i + (bit & 1), j + (bit >> 1 & 1), k + (bit >> 2 & 1)] for bit in range(8)]
+        for first, second in ((1, 3), (1, 5), (2, 3), (2, 6), (4, 5), (4, 6)):
+            tets.append((corner[0], corner[first], corner[second], corner[7]))
+    tets = np.array(tets, np.int32)
+    points = reference[tets].astype(float)
+    volume = np.einsum('ij,ij->i', np.cross(points[:, 1] - points[:, 0], points[:, 2] - points[:, 0]),
+                       points[:, 3] - points[:, 0])
+    tets[volume < 0] = tets[volume < 0][:, [0, 2, 1, 3]]
+    return reference, tets
+
+
+def _mesh_case(elements, count=3, rounds=2):
+    reference, tets = _lattice()
+    tets = tets[:elements]
+    rng = np.random.default_rng(31)
+    position = (reference + rng.uniform(-0.04, 0.04, (count, *reference.shape))).astype(np.float32)
+    mass = np.ones(position.shape[:2], np.float32)
+    mass[:, reference[:, 0] == 0] = 0
+    shape = (count, len(tets), 3)
+    upper = np.full(shape, 0.02, np.float32)
+    compliance = np.zeros(shape, np.float32)
+    compliance[1::2] = 1e-3
+    return dict(timestep=0.5, position=position, velocity=np.zeros_like(position),
+                acceleration=np.zeros_like(position), inv_mass=mass, reference=reference, lower=-upper,
+                upper=upper, compliance=compliance, tets=tets, valid=np.ones_like(mass, bool),
+                constraint_valid=np.ones(shape[:2], bool), iterations=rounds)
+
+
+@pytest.mark.simulator
+def test_chunked_capacity():
+    """200 tetrahedra do not fit one partition's SBUF at once; build solves each round's blocks in chunks."""
+    pytest.importorskip('nki')
+    from neuron_sim.runtime import conv
+    from neuron_sim.pbd.material.pbd_principal_limits import kernel
+    data = _mesh_case(200)
+    particles = len(data['reference'])
+    with pytest.raises(conv.CapacityError):
+        kernel._emit(data['tets'], particles, data['iterations'], 1, None)
+    assert kernel.build(data['tets'], particles, data['iterations']).sbuf_peak <= conv.CAPACITY
+
+
+@pytest.mark.simulator
+def test_nki_chunked_mesh():
+    """A 200-tet lattice solved in chunks against the reference; bounds bind and blocks share nodes."""
+    from neuron_sim.pbd.material.pbd_principal_limits import kernel
+    data = _mesh_case(200)
+    result = kernel.pbd_principal_limits(**data)
+    _kernel_check('chunked', data, result)
+    assert (result.multiplier != 0).mean() > 0.25 and not result.no_response.any()
 
 
 @pytest.mark.simulator

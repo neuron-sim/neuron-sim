@@ -1,4 +1,4 @@
-"""Fused PBD prediction, Jacobi cosine projections averaged per node and velocity recovery."""
+"""Fused PBD prediction, Jacobi cosine projections (each row scaled by its nodes' row count) and velocity recovery."""
 
 import nki
 import nki.isa as nisa
@@ -6,7 +6,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
-from neuron_sim.pbd.core.pbd_correction_gather import emit_average, emit_count
+from neuron_sim.pbd.core.pbd_correction_gather import emit_count, emit_row_scale
 from neuron_sim.primitives.vector_math.kernel import emit_cross, emit_dot3
 from neuron_sim.primitives.prim_recip import emit_div
 from neuron_sim.primitives.prim_rsqrt import emit_rsqrt
@@ -65,9 +65,10 @@ def _gradients(cx, projected, triples, mask):
 
 
 def _project(cx, projected, triples, enabled, weights, mask):
-    """One synchronous round that moves each node by the mean of its solved rows' corrections.
+    """One synchronous round; each row's step is scaled by the reciprocal of the largest solved-row count at its nodes.
 
-    A plain sum over-shoots by up to a node's row count, a divergent iteration on a mesh. pbd_mixed_step reuses
+    A plain sum over-shoots by up to a node's row count, a divergent iteration on a mesh; one scale per row keeps
+    its correction momentum-balanced. pbd_mixed_step reuses
     this round for its bend rows.
     """
     cosine, gradients = _gradients(cx, projected, triples, mask)
@@ -100,6 +101,10 @@ def _project(cx, projected, triples, enabled, weights, mask):
     scale = emit_div(cx, error, safe, seed=_reciprocal, steps=0)
     cx.release(error)
     cx.release(safe)
+    share = emit_row_scale(cx, count, triples)
+    cx.release(count)
+    cx.issue('mul', scale, scale, share)
+    cx.release(share)
     total = cx.binary('fill', projected, 0.)
     for gradient, weight in zip(gradients, weights, strict=True):
         share = cx.binary('mul', scale, weight)
@@ -112,8 +117,6 @@ def _project(cx, projected, triples, enabled, weights, mask):
             cx.issue('add', part, part, gradient.rows(slot, 1))
     for gradient in gradients:
         cx.release(gradient)
-    emit_average(cx, total, count)
-    cx.release(count)
     cx.issue('add', total, projected, total)
     for axis in range(3):
         cx.issue('copy_if', projected.cols(axis), total.cols(axis), enabled)

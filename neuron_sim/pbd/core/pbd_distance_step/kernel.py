@@ -1,4 +1,4 @@
-"""Fused float32 PBD step with a static Jacobi projection schedule, averaged per particle."""
+"""Fused float32 PBD step with a static Jacobi projection schedule, each pair scaled by its ends' pair count."""
 
 import nki
 import nki.isa as nisa
@@ -7,6 +7,7 @@ import numpy as np
 
 from neuron_sim.runtime import conv
 from neuron_sim.pbd.core import pbd_correction_gather
+from neuron_sim.pbd.core.pbd_correction_gather import emit_count, emit_row_scale
 from neuron_sim.pbd.core.pbd_distance import kernel as pbd_distance
 from neuron_sim.pbd.core.pbd_predict import kernel as pbd_predict
 from neuron_sim.primitives.prim_recip import emit_div
@@ -15,20 +16,6 @@ from neuron_sim.types import Binding
 BINDING = Binding('pbd_distance_step',
                   ('timestep', 'position', 'velocity', 'acceleration', 'inv_mass', 'valid',
                    'rest_length', 'constraint_valid'), ('predicted_position', 'position', 'velocity'))
-
-
-def _average(cx, total, count):
-    """Divide each particle's gathered sum by its pair count (one where none), as ``total * (1 / count)`` with
-    the correctly rounded reciprocal the reference takes."""
-    hits = cx.binary('copy', count)
-    none = cx.binary('le', hits, 0.)
-    cx.issue('add', hits, hits, none)
-    cx.release(none)
-    inverse = cx.binary('recip_exact', hits)
-    cx.release(hits)
-    for axis in range(3):
-        cx.issue('mul', total.cols(axis), total.cols(axis), inverse)
-    cx.release(inverse)
 
 
 def _project(cx, particles, pairs, iterations, weights):
@@ -46,17 +33,34 @@ def _project(cx, particles, pairs, iterations, weights):
     first, second = cx.temp(edges, 3), cx.temp(edges, 3)
     solvable = cx.temp(edges, 1, nl.int32)
     total, count = cx.temp(particles, 3), cx.temp(particles, 1, nl.int32)
+    zero = cx.binary('fill', weights, 0.)
+    movable = cx.binary('greater', weights, zero)
+    cx.release(zero)
+    ones = cx.temp(edges, 1)
+    cx.issue('fill', ones, ones, 1.)
     position = fields['position']
     for _ in range(iterations):
         cx.fields = dict(xpos=position, invmass=weights, rest_length=fields['rest_length'], valid=active,
                          move_first=first, move_second=second, solvable=solvable)
         pbd_distance.emit(cx, pairs, ())
+        # The gather's count: solvable pairs at each movable end. Each pair's correction is scaled by the
+        # reciprocal of the larger count of its ends, as the reference's pbd_row_scale.
+        solved = cx.select(solvable, ones, 0.)
+        hits = cx.binary('fill', weights, 0.)
+        emit_count(cx, hits, solved, pairs)
+        cx.release(solved)
+        cx.issue('mul', hits, hits, movable)
+        share = emit_row_scale(cx, hits, pairs)
+        cx.release(hits)
+        for move in (first, second):
+            for axis in range(3):
+                cx.issue('mul', move.cols(axis), move.cols(axis), share)
+        cx.release(share)
         cx.fields = dict(invmass=weights, first=first, second=second, solvable=solvable, total=total, count=count)
         pbd_correction_gather.emit(cx, (particles, pairs), ())
-        _average(cx, total, count)
         cx.issue('add', position, position, total)
     cx.fields = fields
-    for tile in (active, first, second, solvable, total, count):
+    for tile in (active, first, second, solvable, total, count, movable, ones):
         cx.release(tile)
 
 

@@ -1,4 +1,4 @@
-"""Resident two-row XPBD projection in a runtime tetrahedral material frame, averaged per node."""
+"""Resident two-row XPBD projection in a runtime tetrahedral material frame, each tet scaled by its nodes' tet count."""
 
 from types import SimpleNamespace
 from typing import NamedTuple
@@ -9,7 +9,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
-from neuron_sim.pbd.core.pbd_correction_gather import emit_average, emit_count
+from neuron_sim.pbd.core.pbd_correction_gather import emit_count, emit_row_scale
 from neuron_sim.primitives.vector_math import kernel as _math
 from neuron_sim.pbd.scheduling.pbd_frame_history.kernel import _scratch
 from neuron_sim.primitives.prim_recip import emit_recip
@@ -124,7 +124,7 @@ def _response(cx, weighted, gradient):
     return result
 
 
-def _solve(cx, gradients, weights, enabled, defined, coefficients, alpha):
+def _solve(cx, gradients, weights, enabled, defined, coefficients, alpha, nodes, mass):
     strain = cx.fields['strain']
     multiplier = cx.fields['multiplier']
     diagonal, rhs, mobile = [], [], []
@@ -159,9 +159,16 @@ def _solve(cx, gradients, weights, enabled, defined, coefficients, alpha):
         flag = cx.fields['no_response'].cols(row)
         cx.issue('copy_if', flag, cx.fields['constraint_valid'], skipped)
         delta.append(cx.select(solved, value, 0.))
+    # The two rows are one joint solve: a tet counts once at its nodes when either row is solved, and both rows'
+    # changes are scaled by the reciprocal of the largest count among its nodes, for the multipliers, the moves and
+    # the reaction alike.
+    count = cx.binary('fill', mass, 0.)
+    emit_count(cx, count, cx.binary('gt', rows, .5), nodes)
+    scale = emit_row_scale(cx, count, nodes)
+    for row in range(2):
+        cx.issue('mul', delta[row], delta[row], scale)
         cx.issue('add', multiplier.cols(row), multiplier.cols(row), delta[row])
-    # The two rows are one joint solve: a tet counts once at its nodes when either row is solved.
-    return delta, cx.binary('gt', rows, .5)
+    return delta
 
 
 def _round(cx, nodes, slopes, bases, enabled, coefficients, alpha, mass, fixed, weights):
@@ -172,9 +179,7 @@ def _round(cx, nodes, slopes, bases, enabled, coefficients, alpha, mass, fixed, 
         for row in range(2):
             transverse = _math._scale(cx, bases[row + 1][corner], units[row + 1])
             gradients[row].append(_math.emit_scale_add(cx, transverse, coefficients.cols(row), axial))
-    delta, solved = _solve(cx, gradients, weights, enabled, defined, coefficients, alpha)
-    count = cx.binary('fill', mass, 0.)
-    emit_count(cx, count, solved, nodes)
+    delta = _solve(cx, gradients, weights, enabled, defined, coefficients, alpha, nodes, mass)
     position, reaction = cx.fields['projected_position'], cx.fields['reaction']
     load = cx.binary('fill', position, 0.)
     moves = [_math.emit_scale_add(cx, _math._scale(cx, delta[0], first), delta[1], second)
@@ -184,7 +189,6 @@ def _round(cx, nodes, slopes, bases, enabled, coefficients, alpha, mass, fixed, 
             target = load.rows(int(node), 1)
             cx.issue('add', target, target, move.rows(cell, 1))
     change = _math._scale(cx, mass, load)
-    emit_average(cx, change, count)
     updated = cx.binary('add', position, change)
     cx.issue('copy_if', position, updated, cx.binary('mask_bits', change, 0x7fffffff))
     cx.issue('sub', reaction, reaction, _mask(cx, fixed, load))

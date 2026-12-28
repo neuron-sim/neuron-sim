@@ -1,4 +1,4 @@
-"""Fixed-cap, lane-local regional XPBD scheduling and Jacobi projection, averaged per node."""
+"""Fixed-cap, lane-local regional XPBD scheduling and Jacobi projection, each edge scaled by its ends' edge count."""
 
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -10,7 +10,7 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
-from neuron_sim.pbd.core.pbd_correction_gather import emit_average, emit_count
+from neuron_sim.pbd.core.pbd_correction_gather import emit_count, emit_row_scale
 from neuron_sim.primitives.prim_recip import emit_recip
 from neuron_sim.primitives.prim_rsqrt import emit_rsqrt
 from neuron_sim.types import Binding
@@ -144,10 +144,16 @@ def _choose(cx, model, membership, residual, counts, used, scan):
 def _commit(cx, model, masses, delta, change, take):
     position = cx.fields['position']
     multiplier = cx.fields['multiplier']
-    cx.issue('add', multiplier, multiplier, change)
-    total = cx.binary('fill', position, 0.)
+    # Each scanned edge's change is scaled by the reciprocal of the largest scanned-edge count at either end, for
+    # the multiplier and the motion alike.
     count = cx.binary('fill', cx.fields['inv_mass'], 0.)
     emit_count(cx, count, take, model.endpoints)
+    scale = emit_row_scale(cx, count, model.endpoints)
+    cx.release(count)
+    cx.issue('mul', change, change, scale)
+    cx.release(scale)
+    cx.issue('add', multiplier, multiplier, change)
+    total = cx.binary('fill', position, 0.)
     for axis in range(3):
         cx.issue('mul', delta.cols(axis), delta.cols(axis), change)
     for side, mass in enumerate(masses):
@@ -158,8 +164,6 @@ def _commit(cx, model, masses, delta, change, take):
             cx.issue('neg', shift, shift)
         conv.scatter_add_static(cx, total, model.endpoints[:, side], shift)
         cx.release(shift)
-    emit_average(cx, total, count)
-    cx.release(count)
     cx.issue('add', position, position, total)
 
 

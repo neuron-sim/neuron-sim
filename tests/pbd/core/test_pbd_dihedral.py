@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from neuron_sim.pbd.core.pbd_gather_corrections import pbd_row_scale
 from neuron_sim.pbd.core.pbd_dihedral.reference import _dihedral_corrections, _dihedral_gradients, pbd_dihedral
 
 
@@ -128,26 +129,28 @@ def _replay(case, rounds):
         np.testing.assert_array_equal(result.velocity[~moving], 0)
         if count == rounds:
             break
-        # Each node moves by the mean of its solved hinges' corrections; the plain sum over-shoots a node with
-        # several hinges, which diverges on a mesh.
+        # Each hinge's correction is scaled by the reciprocal of the largest solved-hinge count among its nodes and
+        # the nodes move by the sum: the plain sum over-shoots a node with several hinges, which diverges on a mesh.
         total = np.zeros_like(current)
         counts = np.zeros(current.shape[:-1])
-        errors, corrections = [], []
+        errors, corrections, rows = [], [], []
         for row, hinge in zip(env, slot, strict=True):
             indices = hinges[hinge]
             error, correction, solved = _scalar(current[row, indices], mass[row, indices],
                                                 case['rest_angle'][row, hinge])
             errors.append(error)
             corrections.append(correction)
+            rows.append((row, indices, correction))
+            counts[row, indices] += solved
+        for row, indices, correction in rows:
             for node, delta in zip(indices, correction, strict=True):
-                total[row, node] += delta
-                counts[row, node] += solved
+                total[row, node] += delta / max(counts[row, indices].max(), 1)
         residual, delta, _ = _dihedral_corrections(result.position[nodes], case['inv_mass'][nodes],
                                                    case['rest_angle'][env, slot])
         assert residual.dtype == delta.dtype == dtype
         _check(residual, errors)
         _check(delta, corrections)
-        current += total / np.maximum(counts, 1)[..., None]
+        current += total
 
 
 @pytest.mark.parametrize('count,rounds', [(1, 1), (7, 2), (129, 4)])
@@ -183,9 +186,9 @@ def test_flat_shared_edge(dtype):
     case['inv_mass'][0] = [1, 0, 0, 0, 0]
     case['rest_angle'][0] = [0.5, -0.1875]
     result = pbd_dihedral(**case)
-    # Node 0 gets (0, 0, 1/2) from the first hinge and (0, 0, -1/4) from the second; each node moves by the mean
-    # of its solved hinges' corrections (the plain sum over-shoots a node with several hinges, which diverges on
-    # a mesh), so it moves by half their sum.
+    # Node 0 gets (0, 0, 1/2) from the first hinge and (0, 0, -1/4) from the second; both hinges share nodes 0, 1
+    # and 2 (two solved hinges each), so each hinge is scaled by 1/2 (the plain sum over-shoots a node with several
+    # hinges, which diverges on a mesh) and node 0 moves by half their sum.
     np.testing.assert_array_equal(result.position[0, 0], [0, 0, 0.125])
     np.testing.assert_array_equal(result.velocity[0, 0], [0, 0, 0.5])
 
@@ -323,8 +326,13 @@ def _reference(case):
         angle[rows, slots], gradients, active[rows, slots] = _dihedral_gradients(points)
         response = np.sum(weights * np.sum(gradients * gradients, axis=-1), axis=-1)
         solvable[rows, slots] = response > 0
+        # The diagnostic is the applied correction: each hinge scaled by the reciprocal of the largest solved-hinge
+        # count among its nodes.
+        _, _, solved = _dihedral_corrections(points, weights, case['rest_angle'][rows, slots])
+        count = np.zeros(case['valid'].shape, np.float32)
+        np.add.at(count, nodes, np.broadcast_to(solved[:, None], solved.shape + (4,)).astype(np.float32))
         error[rows, slots], correction[rows, slots], _ = _dihedral_corrections(
-            points, weights, case['rest_angle'][rows, slots])
+            points, weights, case['rest_angle'][rows, slots], pbd_row_scale(count[nodes], np.float32))
     return (*result, angle, error, correction, active, solvable)
 
 

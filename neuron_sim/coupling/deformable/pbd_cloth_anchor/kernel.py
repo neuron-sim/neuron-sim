@@ -1,4 +1,4 @@
-"""Resident Jacobi XPBD with per-environment material triangle addresses, averaged per node."""
+"""Resident Jacobi XPBD with per-environment material triangle addresses, each link scaled by its nodes' link count."""
 
 from collections import namedtuple
 from functools import lru_cache
@@ -10,7 +10,6 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv
-from neuron_sim.pbd.core.pbd_correction_gather import emit_average
 from neuron_sim.primitives.vector_math.kernel import _join, _scale, emit_cross, emit_dot3
 from neuron_sim.primitives.prim_recip import emit_recip
 from neuron_sim.coupling.deformable.pbd_cloth_anchor.static import BINDING
@@ -116,6 +115,7 @@ def _inherit(cx, solved, soft, rounds):
         return claimed, seed
     ratio = op('mul', fields['timestep'], _inverse(cx, fields['old_timestep']))
     square = op('mul', ratio, ratio)
+    cx.issue('scale', square, square, 0.5)              # half the force-preserving seed, as the reference
     hard = op('le', soft, 0.)
     inverse = _inverse(cx, cx.select(hard, op('fill', soft, 1.), soft))
     for slot in range(fields['old_valid'].shape[0]):
@@ -172,22 +172,30 @@ def emit(cx, model, constants=()):
     response = cx.select(active, op('add', _transfer(cx, particle, free.mass), fabric_mass), 0.)
     solved = op('greater', response, op('fill', response, 0.)) if model.iterations else op('fill', response, 0.)
     claimed, initial = _inherit(cx, solved, soft, model.iterations)
-    multiplier = op('copy', initial)
     inv_square = _inverse(cx, op('mul', step, step))
     alpha = op('mul_rows', soft, inv_square)
     inverse = _inverse(cx, cx.select(solved, op('add', response, alpha), 1.))
     sides = ((free, particle), (cloth, op('neg', material)))
     # Solved links at their particle and at each face node (addresses are per environment, so the counts are
-    # one-hot sums like the corrections); positions move by the mean correction.
+    # one-hot sums like the corrections). A round scales each link's change by the reciprocal of the largest count
+    # among its nodes, for the multiplier and the motion alike. The seed (half the last multiplier) moves all links
+    # at once, so it takes the same fraction.
     free.count = _transfer(cx, particle, solved, True)
     cloth.count = _transfer(cx, corners[0], solved, True)
     for corner in corners[1:]:
         cx.issue('add', cloth.count, cloth.count, _transfer(cx, corner, solved, True))
+    largest = _transfer(cx, particle, free.count)
+    for corner in corners:
+        candidate = _transfer(cx, corner, cloth.count)
+        cx.issue('copy_if', largest, candidate, op('greater', candidate, largest))
+    cx.issue('add', largest, largest, op('le', largest, 0.))
+    row_scale = op('recip_exact', largest)
+    initial = _scale(cx, row_scale, initial)
+    multiplier = op('copy', initial)
 
     def apply(change):
         for side, gradient in sides:
             total = _transfer(cx, gradient, change, True)
-            emit_average(cx, total, side.count)
             updated = op('add', side.current, _scale(cx, side.mass, total))
             side.current = _select(cx, side.moving, updated, side.current)
 
@@ -200,7 +208,7 @@ def emit(cx, model, constants=()):
     for sweep in range(model.iterations):
         gap = op('sub', _transfer(cx, particle, free.current), _transfer(cx, material, cloth.current))
         residual = op('add', gap, _scale(cx, alpha, multiplier))
-        change = _select(cx, solved, _scale(cx, inverse, op('neg', residual)))
+        change = _scale(cx, row_scale, _select(cx, solved, _scale(cx, inverse, op('neg', residual))))
         cx.issue('copy', increments.rows(sweep * links, links), change)
         cx.issue('add', multiplier, multiplier, change)
         apply(change)

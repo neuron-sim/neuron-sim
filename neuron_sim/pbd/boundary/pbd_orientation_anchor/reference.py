@@ -4,6 +4,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from neuron_sim.pbd.core.pbd_gather_corrections import pbd_row_scale
 from neuron_sim.pbd.core.pbd_predict.reference import pbd_predict
 from neuron_sim.pbd.core.pbd_velocity_recovery.reference import pbd_velocity_recovery
 
@@ -50,10 +51,12 @@ def pbd_orientation_anchor(timestep, position, velocity, acceleration, inv_mass,
 
     Shared nodes (C,N) and barycentric weights (E,C,3,N) define three ordered
     material points. Target directions (E,C,3) need not be normalized. Each
-    round moves a node by its summed simultaneous corrections times the
-    reciprocal of its count of solved groups (a plain sum over-shoots by up to
-    a node's group count, a divergent iteration on a mesh); multipliers, the
-    per-group correction and the reaction keep the full change. Reaction is on
+    round scales a group's multiplier change by the reciprocal of the largest
+    count of solved groups at any of its nodes, then updates the multiplier,
+    the per-group correction and the reaction and moves the nodes by the sum
+    of that same change (a plain sum over-shoots by up to a node's group count,
+    a divergent iteration on a mesh; one scale per group keeps multiplier and
+    motion consistent, so compliance keeps its meaning). Reaction is on
     the target, including the loads supported by fixed nodes, evaluated before
     each projection.
     At antipodes turn about the longer outgoing edge (first on ties).
@@ -105,6 +108,9 @@ def pbd_orientation_anchor(timestep, position, velocity, acceleration, inv_mass,
         change = np.zeros_like(angle)
         solved = response > 0
         np.divide(-angle - alpha * multiplier[rows], response + alpha, out=change, where=solved)
+        count = np.zeros(projected.shape[:-1], dtype)
+        np.add.at(count, slots, np.broadcast_to(solved[:, None], indices.shape))
+        change *= pbd_row_scale(count[slots], dtype)
         multiplier[rows] += change
         impulse = gradient * change[:, None, None]
         torque[rows] -= np.cross(points - points[:, :1], impulse).sum(axis=1)
@@ -112,9 +118,6 @@ def pbd_orientation_anchor(timestep, position, velocity, acceleration, inv_mass,
         correction[rows] += delta
         total = np.zeros_like(projected)
         np.add.at(total, slots, delta)
-        count = np.zeros(projected.shape[:-1], dtype)
-        np.add.at(count, slots, np.broadcast_to(solved[:, None], indices.shape))
-        total *= np.reciprocal(np.maximum(count, 1))[..., None]
         projected[prediction.dynamic] += total[prediction.dynamic]
     recovered = pbd_velocity_recovery(dt, position, projected, inv_mass, valid)
     return OrientationAnchor(predicted, projected, recovered, multiplier, correction, torque / (dt * dt))

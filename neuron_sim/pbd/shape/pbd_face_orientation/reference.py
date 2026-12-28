@@ -5,6 +5,7 @@ from typing import NamedTuple
 import numpy as np
 
 from neuron_sim.primitives.vector_math.reference import norm
+from neuron_sim.pbd.core.pbd_gather_corrections import pbd_row_scale
 from neuron_sim.pbd.core.pbd_predict.reference import pbd_predict
 from neuron_sim.pbd.core.pbd_velocity_recovery.reference import pbd_velocity_recovery
 
@@ -31,12 +32,13 @@ def pbd_face_orientation(timestep, position, velocity, acceleration, inv_mass, r
 
     The caller supplies moving (E,F,3) normals each step. Directions are held
     constant during Jacobi rounds; zero normals disable projection. Bounds,
-    compliance and enable bits are (E,F). Each round sums the incident loads
-    of a node and moves it by its inverse mass times that sum divided by the
-    number of enabled faces with a response at the node, binding or not (times
-    the reciprocal of the count): a plain sum over-shoots by up to a node's face
-    count, a divergent iteration on a mesh. Multipliers and the reaction keep
-    the full loads. Reaction is the support force balancing the accumulated
+    compliance and enable bits are (E,F). Each round scales a face's multiplier
+    change by the reciprocal of the largest number of enabled faces with a
+    response at any of its nodes, binding or not, before the clamp at zero, then
+    updates the multiplier, the reaction and the nodes by that same change: a
+    plain sum over-shoots by up to a node's face count, a divergent iteration on
+    a mesh, while the scaled change keeps multiplier and motion consistent, so a
+    compliant face settles at its compliance. Reaction is the support force balancing the accumulated
     constraint load at each fixed node.
     """
     if not isinstance(iterations, (int, np.integer)) or isinstance(iterations, bool) or iterations < 0:
@@ -77,14 +79,14 @@ def pbd_face_orientation(timestep, position, velocity, acceleration, inv_mass, r
         response = np.sum(face_weights * np.sum(gradients**2, axis=-1), axis=-1)
         delta = np.zeros_like(multiplier)
         np.divide(lower - area - alpha * multiplier, response + alpha, out=delta, where=response > 0)
+        count = np.zeros(weights.shape, position.dtype)
+        np.add.at(count, (slice(None), triangles), np.broadcast_to((response > 0)[..., None], response.shape + (3,)))
+        delta *= pbd_row_scale(count[:, triangles], delta.dtype)
         delta = np.maximum(delta, -multiplier)
         multiplier += delta
         load = np.zeros_like(position)
         np.add.at(load, (slice(None), triangles), delta[..., None, None] * gradients)
-        count = np.zeros(weights.shape, position.dtype)
-        np.add.at(count, (slice(None), triangles), np.broadcast_to((response > 0)[..., None], response.shape + (3,)))
         change = weights[..., None] * load
-        change *= np.reciprocal(np.maximum(count, 1))[..., None]
         np.add(projected, change, out=projected, where=change != 0)
         reaction[prediction.fixed] -= load[prediction.fixed]
     recovered = pbd_velocity_recovery(dt, prediction.original_position, projected, inv_mass, valid)

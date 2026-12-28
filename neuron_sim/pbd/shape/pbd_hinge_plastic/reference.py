@@ -5,6 +5,7 @@ from typing import NamedTuple
 import numpy as np
 
 from neuron_sim.pbd.core.pbd_dihedral.reference import _dihedral_gradients
+from neuron_sim.pbd.core.pbd_gather_corrections import pbd_row_scale
 from neuron_sim.pbd.core.pbd_predict.reference import pbd_predict
 from neuron_sim.pbd.core.pbd_velocity_recovery.reference import pbd_velocity_recovery
 
@@ -49,10 +50,18 @@ def pbd_hinge_plastic(timestep, position, velocity, acceleration, inv_mass, rest
     of the previous angle, starting at rest_angle. Transfer the predicted
     excess outside [yield_min,yield_max] once per substep, even at zero
     sweeps. Jacobi sweeps share this target and accumulate multipliers.
-    Each sweep moves a node by the sum of its hinges' corrections times the
-    reciprocal of the number of solved hinges at the node (multipliers are not
-    averaged): a plain sum over-shoots by up to a node's hinge count, a
-    divergent iteration on a mesh.
+    Each sweep scales a hinge's multiplier change by the reciprocal of the
+    largest number of solved hinges at any of its nodes, then accumulates the
+    multiplier and moves the nodes by that same change: a plain sum over-shoots
+    by up to a node's hinge count, a divergent iteration on a mesh, while the
+    scaled change keeps multiplier and motion consistent, so a compliant hinge
+    settles at its compliance.
+    Hinges hold no lengths. Without stretch rows a pinned sheet falls freely
+    under gravity, and nodes the projection sets moving keep going: on a
+    10 x 10 sheet held at two corners and no gravity, triangles shrank below
+    a thousandth of their rest area and their hinges, undefined there, blew
+    up after 170 steps. That is the missing stretch stiffness, not the projection;
+    run hinges with stretch rows.
     All diagnostics describe the last substep; history stores final angles.
 
     Material arrays and constraint_valid are (E,H). Integer IDs broadcast
@@ -120,12 +129,12 @@ def pbd_hinge_plastic(timestep, position, velocity, acceleration, inv_mass, rest
             residual = current - target[active] + alpha * accumulated
             change = np.zeros_like(current)
             np.divide(-residual, response + alpha, out=change, where=solve)
+            count = np.zeros(projected.shape[:-1], projected.dtype)
+            np.add.at(count, nodes, np.broadcast_to(solve[:, None], weights.shape))
+            change *= pbd_row_scale(count[nodes], change.dtype)
             accumulated += change
             total = np.zeros_like(projected)
             np.add.at(total, nodes, (weights * change[:, None])[..., None] * gradient)
-            count = np.zeros(projected.shape[:-1], projected.dtype)
-            np.add.at(count, nodes, np.broadcast_to(solve[:, None], weights.shape))
-            total *= np.reciprocal(np.maximum(count, 1))[..., None]
             np.add(projected, total, out=projected, where=total != 0)
             current, gradient, response, solve = _geometry(projected[nodes], weights, current)
             solve &= usable
