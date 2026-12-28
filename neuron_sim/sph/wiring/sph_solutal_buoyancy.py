@@ -8,6 +8,8 @@ writes ``concentration`` and ``vel``; the operator's positions are not written, 
 particles.
 """
 
+from functools import partial
+
 import numpy as np
 
 from neuron_sim import ops
@@ -30,7 +32,7 @@ def entry(sim, vel, concentration, dt, channel, diffusivity, reference_concentra
         by_particle(value, shape, dtype) for value in (reference_concentration, solutal_coefficient))
     gravity = np.broadcast_to(np.asarray(gravity, dtype), (len(pos), 3))
     rest = fields['material_params'][..., 0]
-    buoyancy = ops.reference('sph_solutal_buoyancy')
+    buoyancy = partial(ops.run, 'sph_solutal_buoyancy', device=sim._device)
 
     def call(rows, radius):
         result = buoyancy(pos[rows], vel[rows], fields['mass'][rows], fields['valid'][rows], fields['density'][rows],

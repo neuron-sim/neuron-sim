@@ -18,7 +18,6 @@ from neuron_sim.cloth.wiring import _glue
 def run(sim, count, node_id, faces, water, temperature, dry_mass, dry_heat_capacity, water_specific_heat,
         conductance):
     model, _ = _glue.cloth(sim)
-    wicking = ops.reference('cloth_moisture_enthalpy')
     dt = _glue.timestep(sim)
     vertices = len(model.reference)
     water, updated = np.array(water), np.array(temperature)
@@ -27,10 +26,11 @@ def run(sim, count, node_id, faces, water, temperature, dry_mass, dry_heat_capac
         if not _glue.finite(water[row, :live], updated[row, :live]):
             continue
         edges = _glue.slot_edges(faces[row])
-        result = wicking(edges, water[row:row + 1, :live], updated[row:row + 1, :live],
-                         _glue.by_node(dry_mass, node_id[row], live, vertices),
-                         _glue.by_node(dry_heat_capacity, node_id[row], live, vertices), water_specific_heat,
-                         _glue.by_edge(conductance, model, node_id[row], edges), dt)
+        result = ops.run(
+            'cloth_moisture_enthalpy', edges, water[row:row + 1, :live], updated[row:row + 1, :live],
+            _glue.by_node(dry_mass, node_id[row], live, vertices),
+            _glue.by_node(dry_heat_capacity, node_id[row], live, vertices), water_specific_heat,
+            _glue.by_edge(conductance, model, node_id[row], edges), dt, device=sim._device)
         water[row, :live] = result.water_mass[0]
         updated[row, :live] = result.temperature[0]
     return {'water': water, 'temperature': updated}

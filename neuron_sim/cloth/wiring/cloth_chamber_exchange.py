@@ -16,13 +16,13 @@ from neuron_sim.cloth.wiring import _glue
 
 def run(sim, count, face_id, faces, position, gas, total, sides, openings, conductance, external_pressure):
     model, _ = _glue.cloth(sim)
-    exchange = ops.reference('cloth_chamber_exchange')
     dt = _glue.timestep(sim)
     gas = np.array(gas)
     for row in range(len(count)):
         live, order = count[row], face_id[row]
-        result = exchange(position[row:row + 1, :live], faces[row], _glue.by_id(sides, order, model.nface),
-                          gas[row], openings, conductance, dt, external_pressure)
+        result = ops.run(
+            'cloth_chamber_exchange', position[row:row + 1, :live], faces[row], _glue.by_id(sides, order, model.nface),
+            gas[row], openings, conductance, dt, external_pressure, device=sim._device)
         gas[row] = result.gas[0]
         total = _glue.add_force(total, row, live, result.node_force)
     return {'gas': gas, 'total': total}

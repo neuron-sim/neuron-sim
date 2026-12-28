@@ -6,7 +6,8 @@ timestep. ``sim.solver('cloth')`` reads the declared fields, writes the optional
 Trainium, writes positions and resets environments.
 
 What can be switched on (``cpu`` and ``simulator`` devices, where the wired step runs on the host; the glue is in
-``neuron_sim/cloth/wiring``). On ``trainium`` the terms that only add force to ``cloth_applied_force`` or write the
+``neuron_sim/cloth/wiring``). The operators of the terms and variants run on the Sim's device: on ``cpu`` their
+NumPy references, on ``simulator`` and ``trainium`` their kernels. On ``trainium`` the terms that only add force to ``cloth_applied_force`` or write the
 optional fields run too (the load terms, the thermal terms, the chamber and seam terms that write optional fields
 only): the resident cloth program takes the added force and carries the optional fields, both allocated only when a
 selected term needs them. The step variants and the terms that write the cloth state the step owns are refused
@@ -156,7 +157,8 @@ OPERATORS = {
     'cloth_bend_damping': Stage(
         'before', reads={'position': 'state.position', 'velocity': 'state.velocity', 'hinges': 'state.hinges',
                          'hinge_id': 'state.hinge_id', 'active': 'state.active', 'fixed': 'state.fixed',
-                         'count': 'state.count', 'total': 'state.cloth_applied_force', 'damping': 'const.damping'},
+                         'count': 'state.count', 'total': 'state.cloth_applied_force', 'damping': 'const.damping',
+                         'device': 'device'},
         writes={'total': 'state.cloth_applied_force'}, constants=('damping',), entry=cloth_bend_damping.run),
     'cloth_chamber_energy': Stage(
         'before', reads={'sim': 'sim', 'count': 'state.count', 'face_id': 'state.face_id', 'faces': 'state.faces',
@@ -217,7 +219,7 @@ OPERATORS = {
                          'fixed': 'state.fixed', 'count': 'state.count', 'total': 'state.cloth_applied_force',
                          'level_minus': 'const.level_minus', 'level_plus': 'const.level_plus',
                          'density_minus': 'const.density_minus', 'density_plus': 'const.density_plus',
-                         'gravity': 'const.gravity'},
+                         'gravity': 'const.gravity', 'device': 'device'},
         writes={'total': 'state.cloth_applied_force'},
         constants=('level_minus', 'level_plus', 'density_minus', 'density_plus', 'gravity'),
         entry=cloth_hydrostatic.run),
@@ -267,7 +269,7 @@ OPERATORS = {
                          'total': 'state.cloth_applied_force', 'pressure_minus': 'const.pressure_minus',
                          'pressure_plus': 'const.pressure_plus', 'flow_minus': 'const.flow_minus',
                          'flow_plus': 'const.flow_plus', 'porosity': 'const.porosity',
-                         'impedance': 'const.impedance'},
+                         'impedance': 'const.impedance', 'device': 'device'},
         writes={'total': 'state.cloth_applied_force'},
         constants=('pressure_minus', 'pressure_plus', 'flow_minus', 'flow_plus', 'porosity', 'impedance'),
         entry=cloth_permeability.run),
@@ -288,7 +290,8 @@ OPERATORS = {
     'cloth_pressure': Stage(
         'before', reads={'position': 'state.position', 'faces': 'state.faces', 'count': 'state.count',
                          'total': 'state.cloth_applied_force', 'reference_volume': 'const.reference_volume',
-                         'coefficient': 'const.coefficient', 'external_pressure': 'const.external_pressure'},
+                         'coefficient': 'const.coefficient', 'external_pressure': 'const.external_pressure',
+                         'device': 'device'},
         writes={'total': 'state.cloth_applied_force'},
         constants=('reference_volume', 'coefficient', 'external_pressure'), entry=cloth_pressure.run),
     'cloth_prestress': Stage('step', option='membrane', value='prestress', entry=cloth_prestress.step),
@@ -519,8 +522,11 @@ class Options:
     term that adds force (to ``cloth_applied_force``) runs there in the wired step too, and on trainium in the
     resident cloth program, which then carries that field; the optional fields of the terms (temperatures,
     water, gas and the like) are carried in the resident batch on trainium, allocated only when a selected term
-    needs them. The terms themselves run their operators on the host on every device. ``cloth_restart``, ``cloth_shard_layout`` and ``scene_cloth_chambers`` are tools
-    (``sim.tool``), not options. The operators of ``OPERATORS`` marked standalone are not part of the
+    needs them. The terms and the variants run their operators on the Sim's device: on cpu the NumPy references,
+    on the simulator and trainium the kernels (``cloth_seam_vent`` built per slot topology and launched port by
+    port; ``membrane='tension_field'`` runs its reference on every device, as no kernel returns the stress that
+    the tension-field kernel takes). ``cloth_restart``, ``cloth_shard_layout`` and ``scene_cloth_chambers`` are
+    tools (``sim.tool``), not options. The operators of ``OPERATORS`` marked standalone are not part of the
     step; call them by name through ``ns.ops``.
     """
 
@@ -594,7 +600,8 @@ class Options:
         advance = step_cloth.extension(model, **parameters)
         rows = _resolve(self.terms)
         _refuse_repeated(rows)
-        wiring = _glue.wire(self, model, snapshot, rows, OPERATORS, timestep=advance.material[1]['dt'])
+        wiring = _glue.wire(self, model, snapshot, rows, OPERATORS, timestep=advance.material[1]['dt'],
+                            device=sim._device)
         _check_timestep(wiring.selection, rows, advance.material[1]['dt'])
         if wiring.selection and sim._device == 'trn':
             selected = [f'{field}={getattr(self, field)!r}' for field in wiring.selection]

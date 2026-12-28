@@ -20,9 +20,11 @@ def step(mesh, wiring, data, result, fields, row):
     values = {key: _glue.by_id(value, order, mesh.nhinge)
               for key, value in wiring.parameters_of('cloth_thermal_bend').items()}
     live = (slice(row, row + 1), slice(None, count))
-    bend = ops.reference('cloth_thermal_bend')(
+    bend = ops.run(
+        'cloth_thermal_bend',
         _glue.node_uv(mesh, wiring.uv, data.node_id[row], count, data.faces[row], data.face_id[row]),
         data.position[live], data.hinges[row], fields['cloth_temperature'][live],
         fields['cloth_temperature_back'][live], values['thickness'], values['alpha_warp'], values['alpha_weft'],
-        rest_angle=result.rest_angle[row:row + 1], stiffness=values['stiffness'], active=data.active[row:row + 1])
+        rest_angle=result.rest_angle[row:row + 1], stiffness=values['stiffness'], active=data.active[row:row + 1],
+        device=wiring.device)
     result.bending_force[row] = bend.force[0]

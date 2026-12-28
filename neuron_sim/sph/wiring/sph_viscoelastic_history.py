@@ -10,6 +10,8 @@ Constants, each a scalar or ``(E, N)``: ``modulus`` (Pa) and ``relaxation_time``
 ``conformation``, ``history_material`` and ``vel``.
 """
 
+from functools import partial
+
 import numpy as np
 
 from neuron_sim import ops
@@ -31,7 +33,7 @@ def entry(sim, conformation, history_material, dt, modulus, relaxation_time):
     pos = fields['pos']
     shape, dtype = pos.shape[:2], pos.dtype
     modulus, relaxation_time = (by_particle(value, shape, dtype) for value in (modulus, relaxation_time))
-    history = ops.reference('sph_viscoelastic_history')
+    history = partial(ops.run, 'sph_viscoelastic_history', device=sim._device)
 
     def call(rows, radius):
         pair, flags = fields['pair'][rows], fields['pair_valid'][rows]

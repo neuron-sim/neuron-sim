@@ -15,7 +15,7 @@ def step(mesh, wiring, data, result, fields, row):
     count, order = data.count[row], data.face_id[row]
     values = {key: _glue.by_id(value, order, mesh.nface)
               for key, value in wiring.parameters_of('cloth_prestress').items()}
-    membrane = ops.reference('cloth_prestress')(
-        _glue.face_uv(mesh, wiring.uv, order), data.position[row:row + 1, :count], data.faces[row], **values,
-        fixed=data.fixed[row:row + 1, :count])
+    membrane = ops.run(
+        'cloth_prestress', _glue.face_uv(mesh, wiring.uv, order), data.position[row:row + 1, :count], data.faces[row],
+        **values, fixed=data.fixed[row:row + 1, :count], device=wiring.device)
     result.triangle_force[row] = membrane.face_force[0]

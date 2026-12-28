@@ -14,6 +14,8 @@ SPH solver) with that variant; heat and species transport across the box is ``sp
 ``neighbor_lists`` turns the undirected pairs of a frame into directed per-particle lists.
 """
 
+from functools import partial
+
 import numpy as np
 
 from neuron_sim import ops
@@ -49,7 +51,7 @@ def frame(sim):
     if stray.any():
         pos = np.where(stray[..., None], np.asarray(config.origin, pos.dtype), pos)
         mass = np.where(stray, mass.dtype.type(0), mass)
-    step = ops.reference('sph_fluid_step')
+    step = partial(ops.run, 'sph_fluid_step', device=sim._device)
     params = state['material_params']
     fluid = {}
     for radius in np.unique(state['support']):

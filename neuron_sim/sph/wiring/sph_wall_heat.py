@@ -11,6 +11,8 @@ Constants: ``heat_capacity`` (total J/K of a particle, scalar or ``(E, N)``), ``
 ``temperature``, ``wall_temperature`` and ``wall_external_heat``.
 """
 
+from functools import partial
+
 import numpy as np
 
 from neuron_sim import ops
@@ -53,7 +55,7 @@ def entry(sim, boundary_pos, boundary_mass, boundary_valid, wall_id, boundary_pa
     shape = wall_temperature.shape
     capacity, conductivity = walls(wall_capacity, shape, dtype), walls(wall_conductivity, shape, dtype)
     mode, wall_valid = walls(wall_mode, shape), np.ones(shape, bool)
-    exchange = ops.reference('sph_wall_heat')
+    exchange = partial(ops.run, 'sph_wall_heat', device=sim._device)
 
     def call(rows, radius):
         return exchange(pos[rows], fields['temperature'][rows], heat_capacity[rows], volume[rows],

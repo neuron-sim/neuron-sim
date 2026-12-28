@@ -64,7 +64,8 @@ def entry(sim, device, *, bindings, weights, compliance, point_valid=True):
                            out=np.zeros_like(momentum, dtype=dtype), where=mass[..., None] > 0)
         valid = fed['particle_valid'][rows]
         node, weight, mask = _joined.mpm_stencil(fed['particle_position'][rows], valid, origin, spacing, shape)
-        particle[rows] += _joined.mpm_gather(change, node, weight, mask, valid, np.zeros_like(particle[rows]))
+        particle[rows] += _joined.mpm_gather(change, node, weight, mask, valid, np.zeros_like(particle[rows]),
+                                             device)
         velocity[rows] = np.where(dynamic[rows, :, None], _joined.output(result, 'velocity'), velocity[rows])
     particle = _joined.keep(particle, frame['particle_velocity'], bad)
     sim.solver('mpm').write(particle_velocity=particle)

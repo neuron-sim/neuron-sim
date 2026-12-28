@@ -30,17 +30,16 @@ _COOLING = 'cooling exceeds stored energy'
 def run(sim, count, face_id, faces, previous, position, gas, energy, total, sides, openings, heat, conductance,
         external_pressure, external_temperature, gas_constant, cv):
     model, _ = _glue.cloth(sim)
-    chamber = ops.reference('cloth_chamber_energy')
     dt = _glue.timestep(sim)
     gas, energy = np.array(gas), np.array(energy)
     kept = np.array(position)
     for row in range(len(count)):
         live, order = count[row], face_id[row]
         try:
-            result = chamber(previous[row:row + 1, :live], position[row:row + 1, :live], faces[row],
-                             _glue.by_id(sides, order, model.nface), gas[row], energy[row], heat, openings,
-                             conductance, dt, external_pressure, external_temperature, gas_constant=gas_constant,
-                             cv=cv)
+            result = ops.run(
+                'cloth_chamber_energy', previous[row:row + 1, :live], position[row:row + 1, :live], faces[row],
+                _glue.by_id(sides, order, model.nface), gas[row], energy[row], heat, openings, conductance, dt,
+                external_pressure, external_temperature, gas_constant=gas_constant, cv=cv, device=sim._device)
         except ValueError as error:
             if str(error) != _COOLING:
                 raise

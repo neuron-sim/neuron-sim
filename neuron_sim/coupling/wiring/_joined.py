@@ -306,15 +306,41 @@ def mpm_grid(frame, rows, origin, spacing, shape):
     return mass.reshape(len(rows), -1), momentum.reshape(len(rows), -1, 3)
 
 
-def mpm_gather(grid_velocity, node, weight, mask, valid, velocity):
+def mpm_gather(grid_velocity, node, weight, mask, valid, velocity, device):
     """Particle velocities gathered from ``grid_velocity`` by the MPM grid-particle transfer; a particle
-    without a stencil weight on the grid keeps its ``velocity``."""
-    gathered = ops.reference('mpm_grid_to_particle')(grid_velocity, node, weight, valid, mask)
+    without a stencil weight on the grid keeps its ``velocity``.
+
+    The transfer runs on ``device`` (the Sim's): on ``'reference'`` the NumPy reference of
+    ``mpm_grid_to_particle``, on ``'sim'`` and ``'trn'`` its kernel, which has no array-level entry: it is built for
+    the grid's node count and the stencil's sizes and launched port by port (:func:`_launch_gather`).
+    """
+    if device == 'reference':
+        gathered = ops.reference('mpm_grid_to_particle')(grid_velocity, node, weight, valid, mask)
+    else:
+        gathered = _launch_gather(grid_velocity, node, weight, valid, mask, device)
     supported = valid & (mask & (weight > 0)).any(axis=-1)
     return np.where(supported[..., None], gathered, velocity)
 
 
-def fluid_density(fluid, smoothing_length):
+def _launch_gather(grid_velocity, node_index, weight, particle_valid, neighbor_valid, device):
+    """``mpm_grid_to_particle`` on ``device``: its kernel built for (node, particle, neighbor) sizes and launched with
+    ``ops.launch`` on the ports the kernel reads; (env, particle, 3) in the dtype of ``grid_velocity``."""
+    from neuron_sim.ops import adapters
+
+    grid_velocity = np.asarray(grid_velocity)
+    nenv, nparticle, nneighbor = np.shape(weight)
+    if not nenv or not nparticle:
+        return np.zeros((nenv, nparticle, 3), grid_velocity.dtype)
+    kernel = ops.build('mpm_grid_to_particle', nnode=int(grid_velocity.shape[1]), nparticle=int(nparticle),
+                       nneighbor=int(nneighbor))
+    ports = dict(grid_velocity=grid_velocity, node_index=node_index, weight=weight, particle_valid=particle_valid,
+                 neighbor_valid=neighbor_valid)
+    reads, _ = adapters.port_names(kernel)
+    result = ops.launch(kernel, device=device, **{name: ports[name] for name in reads})['particle_velocity']
+    return result.reshape(nenv, nparticle, 3).astype(grid_velocity.dtype)
+
+
+def fluid_density(fluid, smoothing_length, device):
     """The fluid density the SPH terms of joined links take, (env, particle) in the dtype of ``fluid['pos']``.
 
     ``fluid`` holds the SPH ``pos``, ``mass``, ``density`` and ``valid``. A row takes the stored density of its
@@ -340,7 +366,7 @@ def fluid_density(fluid, smoothing_length):
     density = density.copy()
     present = valid & placed
     density[stale] = _carried.fluid_density(np.where((valid & ~placed)[..., None], 0, pos)[stale].astype(dtype, copy=False),
-                                            mass[stale], present[stale], smoothing_length)
+                                            mass[stale], present[stale], smoothing_length, device=device)
     return density
 
 

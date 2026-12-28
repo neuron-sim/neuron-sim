@@ -10,6 +10,8 @@ writes ``temperature``, ``concentration``, ``vel`` and the ledgers ``cumulative_
 ``cumulative_exchange``; the operator's positions are not written, the step moves the particles.
 """
 
+from functools import partial
+
 import numpy as np
 
 from neuron_sim import ops
@@ -38,7 +40,7 @@ def entry(sim, vel, temperature, concentration, cumulative_heat, cumulative_exch
         materials)
     gravity = np.broadcast_to(np.asarray(gravity, dtype), (len(pos), 3))
     rest = fields['material_params'][..., 0]
-    diffusion = ops.reference('sph_double_diffusion')
+    diffusion = partial(ops.run, 'sph_double_diffusion', device=sim._device)
 
     def call(rows, radius):
         result = diffusion(pos[rows], vel[rows], fields['mass'][rows], fields['valid'][rows], temperature[rows],

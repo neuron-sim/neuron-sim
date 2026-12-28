@@ -61,9 +61,9 @@ def entry(sim, dt, specific_heat, latent_heat, ambient_temperature, relative_hum
     area = sph_surface_exchange.evaluate(sim, fields, fields['temperature'], capacity, ambient_temperature, 0, 0,
                                          dt)['area']
     use = fields['active'] & np.isfinite(fields['vel']).all(axis=-1)
-    result = ops.reference('sph_surface_evaporation')(
-        fields['vel'], fields['mass'], fields['temperature'], use, area, specific_heat, latent_heat,
-        ambient_temperature, relative_humidity, evaporation_coefficient, dt)
+    result = ops.run(
+        'sph_surface_evaporation', fields['vel'], fields['mass'], fields['temperature'], use, area, specific_heat,
+        latent_heat, ambient_temperature, relative_humidity, evaporation_coefficient, dt, device=sim._device)
     left = fields['valid'] & ~use
     if left.any():
         for name in ('mass', 'temperature'):

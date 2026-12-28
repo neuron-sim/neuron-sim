@@ -21,9 +21,9 @@ def step(mesh, wiring, data, result, fields, row):
     count, order = data.count[row], data.face_id[row]
     values = {key: _glue.by_face(value, order, mesh.nface, RANK[key])
               for key, value in wiring.parameters_of('cloth_thermal_relaxation').items()}
-    membrane = ops.reference('cloth_thermal_relaxation')(
-        _glue.face_uv(mesh, wiring.uv, order), data.position[row:row + 1, :count], data.faces[row],
-        fields['cloth_temperature'][row:row + 1, :count], **values, dt=_glue.timestep(wiring.timestep),
-        history=fields[HISTORY][row:row + 1])
+    membrane = ops.run(
+        'cloth_thermal_relaxation', _glue.face_uv(mesh, wiring.uv, order), data.position[row:row + 1, :count],
+        data.faces[row], fields['cloth_temperature'][row:row + 1, :count], **values, dt=_glue.timestep(wiring.timestep),
+        history=fields[HISTORY][row:row + 1], device=wiring.device)
     result.triangle_force[row] = membrane.face_force[0]
     fields[HISTORY][row] = membrane.history[0]

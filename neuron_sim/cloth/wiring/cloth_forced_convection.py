@@ -16,7 +16,6 @@ from neuron_sim.cloth.wiring import _glue
 def run(sim, count, face_id, faces, position, velocity, temperature, heat_capacity, wind, ambient, still_coeff,
         speed_coeff):
     model, _ = _glue.cloth(sim)
-    convection = ops.reference('cloth_forced_convection')
     dt = _glue.timestep(sim)
     updated = np.array(temperature)
     for row in range(len(count)):
@@ -25,8 +24,9 @@ def run(sim, count, face_id, faces, position, velocity, temperature, heat_capaci
             continue
         air = _glue.by_face(wind, order, model.nface, rank=1)
         sides = [_glue.by_side(value, order, model.nface) for value in (ambient, still_coeff, speed_coeff)]
-        result = convection(position[row:row + 1, :live], velocity[row:row + 1, :live], faces[row],
-                            updated[row:row + 1, :live], heat_capacity[row:row + 1, :live],
-                            air[:, None] if air.ndim == 2 else air, *sides, dt)
+        result = ops.run(
+            'cloth_forced_convection', position[row:row + 1, :live], velocity[row:row + 1, :live], faces[row],
+            updated[row:row + 1, :live], heat_capacity[row:row + 1, :live], air[:, None] if air.ndim == 2 else air,
+            *sides, dt, device=sim._device)
         updated[row, :live] = result.temperature[0]
     return {'temperature': updated}

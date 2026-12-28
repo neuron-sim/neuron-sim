@@ -1,15 +1,19 @@
 """Glue of ``sph_compression_loss``: artificial viscosity on approaching pairs, before each SPH step.
 
 Evaluates the current frame (``_frame.frame``) and, per group of environments that share a
-support radius (``_groups.by_support``), calls the NumPy reference of ``sph_compression_loss``
-with the support as the kernel radius and the frame's pairs and densities. Its force kicks the
-velocity through the reference of ``sph_particle_step`` (velocity output only); the step then
+support radius (``_groups.by_support``), runs ``sph_compression_loss`` on the Sim's device (its
+kernel on ``"simulator"`` and ``"trainium"``) with the support as the kernel radius and the frame's
+pairs and densities. Its force kicks the
+velocity through the NumPy reference of ``sph_particle_step`` (velocity output only; that operator
+has no kernel entry of its own, its device form is part of the fused step kernels); the step then
 advances positions with the kicked velocity. ``alpha`` and ``beta`` keep the operator's
 defaults. The heat it dissipates, the specific heating ``internal_energy_rate`` (W/kg) times
 ``mass`` and ``dt``, raises the temperature of each valid particle by that energy over the
 constant ``heat_capacity`` (total J/K of a particle, as for ``sph_viscous_heat``). The row writes
 ``vel`` and ``temperature``; ``internal_energy_rate`` is also returned.
 """
+
+from functools import partial
 
 import numpy as np
 
@@ -32,7 +36,7 @@ def entry(sim, dt, sound_speed, heat_capacity):
     capacity = by_particle(heat_capacity, shape, dtype)
     if not (np.isfinite(capacity).all() and (capacity > 0).all()):
         raise ValueError('sph_compression_loss: heat_capacity must be finite and positive')
-    loss = ops.reference('sph_compression_loss')
+    loss = partial(ops.run, 'sph_compression_loss', device=sim._device)
     advance = ops.reference('sph_particle_step')
 
     def group(rows, radius):

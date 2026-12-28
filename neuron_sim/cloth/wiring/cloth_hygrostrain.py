@@ -27,7 +27,7 @@ def step(mesh, wiring, data, result, fields, row):
     count, order = data.count[row], data.face_id[row]
     values = {key: _glue.by_face(value, order, mesh.nface)
               for key, value in wiring.parameters_of('cloth_hygrostrain').items() if key != 'dry_mass'}
-    membrane = ops.reference('cloth_hygrostrain')(
-        _glue.face_uv(mesh, wiring.uv, order), data.position[row:row + 1, :count], data.faces[row],
-        moisture(mesh, wiring, fields, row, order, 'cloth_hygrostrain'), **values)
+    membrane = ops.run(
+        'cloth_hygrostrain', _glue.face_uv(mesh, wiring.uv, order), data.position[row:row + 1, :count], data.faces[row],
+        moisture(mesh, wiring, fields, row, order, 'cloth_hygrostrain'), **values, device=wiring.device)
     result.triangle_force[row] = membrane.face_force[0]

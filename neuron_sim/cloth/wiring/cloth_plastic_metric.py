@@ -16,8 +16,8 @@ def step(mesh, wiring, data, result, fields, row):
     count, order = data.count[row], data.face_id[row]
     values = {key: _glue.by_id(value, order, mesh.nface)
               for key, value in wiring.parameters_of('cloth_plastic_metric').items()}
-    membrane = ops.reference('cloth_plastic_metric')(
-        _glue.face_uv(mesh, wiring.uv, order), data.position[row:row + 1, :count], data.faces[row], **values,
-        plastic_stretch=data.plastic_stretch[row:row + 1])
+    membrane = ops.run(
+        'cloth_plastic_metric', _glue.face_uv(mesh, wiring.uv, order), data.position[row:row + 1, :count],
+        data.faces[row], **values, plastic_stretch=data.plastic_stretch[row:row + 1], device=wiring.device)
     result.triangle_force[row] = membrane.face_force[0]
     result.plastic_stretch[row] = membrane.plastic_stretch[0]

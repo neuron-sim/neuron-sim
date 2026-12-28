@@ -35,9 +35,10 @@ def step(mesh, wiring, data, result, fields, row):
               for key, value in wiring.parameters_of('cloth_cyclic_damage').items()}
     history = ops.reference('cloth_cyclic_damage', 'CyclicHistory')(
         *(getattr(data, name)[row:row + 1] for name in HISTORY))
-    membrane = ops.reference('cloth_cyclic_damage')(
-        _glue.face_uv(mesh, wiring.uv, order), data.position[row:row + 1, :count], data.faces[row],
-        values.pop('warp'), values.pop('weft'), values.pop('shear'), values.pop('rate'), history, **values)
+    membrane = ops.run(
+        'cloth_cyclic_damage', _glue.face_uv(mesh, wiring.uv, order), data.position[row:row + 1, :count],
+        data.faces[row], values.pop('warp'), values.pop('weft'), values.pop('shear'), values.pop('rate'), history,
+        **values, device=wiring.device)
     result.triangle_force[row] = membrane.face_force[0]
     for name, value in zip(HISTORY, membrane.history, strict=True):
         getattr(result, name)[row] = value[0]

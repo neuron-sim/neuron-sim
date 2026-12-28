@@ -40,8 +40,9 @@ def step(mesh, wiring, data, fields, row, sliding, edges):
     moving = np.asarray(sliding.sliding, bool)
     if not _glue.finite(temperature[row, :count], coordinate, sliding.point_velocity[moving], force[moving]):
         return
-    heat = ops.reference('cloth_seam_friction_heat')(
-        sliding.point_velocity, force, np.stack(pairs, axis=1), np.stack(coordinate, axis=1),
-        temperature[row:row + 1, :count], fields['cloth_heat_capacity'][row:row + 1, :count],
-        values.pop('effusivity'), _glue.timestep(wiring.timestep), sliding=sliding.sliding, **values)
+    heat = ops.run(
+        'cloth_seam_friction_heat', sliding.point_velocity, force, np.stack(pairs, axis=1),
+        np.stack(coordinate, axis=1), temperature[row:row + 1, :count],
+        fields['cloth_heat_capacity'][row:row + 1, :count], values.pop('effusivity'), _glue.timestep(wiring.timestep),
+        sliding=sliding.sliding, **values, device=wiring.device)
     temperature[row, :count] = heat.temperature[0]

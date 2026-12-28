@@ -18,6 +18,8 @@ The remap pairs sources and targets without minimum images, so the tool raises
 ``NotImplementedError`` under ``Options(advance='periodic')``; use ``sph_periodic_remap`` there.
 """
 
+from functools import partial
+
 import numpy as np
 
 from neuron_sim import ops
@@ -56,7 +58,7 @@ def entry(sim, target_pos, target_valid, heat_capacity, concentration=None):
     target_pos = np.broadcast_to(np.asarray(target_pos, pos.dtype), (*target_valid.shape, 3))
     capacity = np.broadcast_to(np.asarray(heat_capacity, pos.dtype), (nenv, nparticle))
     species = _species(solver, nenv, nparticle, pos.dtype, concentration)
-    remap = ops.reference('sph_cloud_remap')
+    remap = partial(ops.run, 'sph_cloud_remap', device=sim._device)
     return by_support(state['support'], lambda rows, radius: remap(
         pos[rows], state['vel'][rows], state['mass'][rows], state['temperature'][rows], capacity[rows], species[rows],
         active[rows], target_pos[rows], target_valid[rows], radius))

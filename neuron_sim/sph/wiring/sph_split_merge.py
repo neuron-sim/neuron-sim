@@ -111,8 +111,8 @@ def entry(sim, request, request_valid, split_count=2):
     if box is not None:
         state['crossings'] = solver.read('crossings')['crossings']
         inputs['pos'] = _nearest_images(state, request, request_valid, box)
-    result = ops.reference('sph_split_merge')(*(inputs[name] for name in FIELDS), request, request_valid,
-                                              split_count=split_count)
+    result = ops.run('sph_split_merge', *(inputs[name] for name in FIELDS), request, request_valid,
+                     split_count=split_count, device=sim._device)
     written = {}
     if box is not None:
         result['pos'], written['crossings'] = _wrapped(state, result, request, split_count, box)

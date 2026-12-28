@@ -7,6 +7,8 @@ writes ``temperature``. ``evaluate`` is also the free-surface area of ``sph_surf
 the surface weight of ``sph_component_tracking``.
 """
 
+from functools import partial
+
 import numpy as np
 
 from neuron_sim import ops
@@ -47,7 +49,7 @@ def evaluate(sim, fields, temperature, heat_capacity, ambient_temperature, conve
         pair_valid = np.concatenate((pair_valid, walls['boundary_pair_valid']), axis=1)
     ambient, coefficient, emission, dt = (by_environment(value, nenv, dtype) for value in
                                           (ambient_temperature, convection_coefficient, emissivity, dt))
-    exchange = ops.reference('sph_surface_exchange')
+    exchange = partial(ops.run, 'sph_surface_exchange', device=sim._device)
 
     def call(rows, radius):
         return exchange(columns['pos'][rows], columns['mass'][rows], columns['density'][rows],

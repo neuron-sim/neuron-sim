@@ -23,7 +23,7 @@ def entry(sim, device, *, triangles, sample_face, barycentric, surface_density, 
     dtype = fluid['pos'].dtype
     fixed = cloth['fixed'] | ~_joined.cloth_present(cloth) | (cloth['mass'] <= 0)
     result = ops.run('sph_cloth_pressure', pos=fluid['pos'], vel=fluid['vel'], mass=fluid['mass'],
-                     fluid_density=_joined.fluid_density(fluid, smoothing_length), valid=fluid['valid'],
+                     fluid_density=_joined.fluid_density(fluid, smoothing_length, device), valid=fluid['valid'],
                      node_pos=cloth['position'].astype(dtype),
                      node_vel=cloth['velocity'].astype(dtype),
                      node_mass=np.where(fixed, 0, cloth['mass']).astype(dtype), fixed=fixed,

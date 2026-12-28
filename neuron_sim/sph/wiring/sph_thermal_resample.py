@@ -33,7 +33,7 @@ from neuron_sim.sph.wiring.sph_split_merge import FIELDS, carried
 __all__ = ['entry']
 
 
-def _enthalpy(solver, state, result, request, request_valid, current, split_count, carried_enthalpy):
+def _enthalpy(solver, state, result, request, request_valid, current, split_count, carried_enthalpy, device):
     """``carried_enthalpy`` with each split product's enthalpy rebuilt from the parent's neighbors.
 
     The operator runs on the enthalpy per unit mass (``temperature``) with the mass as the heat
@@ -44,9 +44,10 @@ def _enthalpy(solver, state, result, request, request_valid, current, split_coun
     mass, valid = state['mass'], state['valid']
     specific = np.divide(enthalpy, mass, out=np.zeros_like(mass), where=valid & (mass > 0))
     inputs = {**state, 'temperature': specific}
-    rebuilt = ops.reference('sph_thermal_resample')(
-        *(inputs[name] for name in FIELDS), request, request_valid, np.where(valid, mass, 1),
-        np.zeros((*mass.shape, 1), mass.dtype), current['pair'], current['pair_valid'], split_count=split_count)
+    rebuilt = ops.run(
+        'sph_thermal_resample', *(inputs[name] for name in FIELDS), request, request_valid, np.where(valid, mass, 1),
+        np.zeros((*mass.shape, 1), mass.dtype), current['pair'], current['pair_valid'], split_count=split_count,
+        device=device)
     origin, _, share = _carry.lineage(state['particle_id'], valid, state['next_id'], request, result['status'],
                                       result['particle_id'], result['valid'], split_count)
     product = result['valid'] & (origin >= 0) & (share < 1)
@@ -71,16 +72,16 @@ def entry(sim, request, request_valid, heat_capacity, concentration=None, split_
     if species.ndim == 2:
         species = species[..., None]
     capacity = np.broadcast_to(np.asarray(heat_capacity, pos.dtype), (nenv, nparticle))
-    result = ops.reference('sph_thermal_resample')(
-        *(state[name] for name in FIELDS), request, request_valid, capacity, species,
-        current['pair'], current['pair_valid'], split_count=split_count)
+    result = ops.run(
+        'sph_thermal_resample', *(state[name] for name in FIELDS), request, request_valid, capacity, species,
+        current['pair'], current['pair_valid'], split_count=split_count, device=sim._device)
     fresh = result['valid'] & (result['particle_id'] != state['particle_id'])
     terms = carried(solver, state, result, request, split_count, skip=('concentration',) if declared else ())
     if declared:
         terms['concentration'] = result['concentration'].reshape(shape).astype(pos.dtype)
     if 'enthalpy' in terms:
         terms['enthalpy'] = _enthalpy(solver, state, result, request, request_valid, current, split_count,
-                                      terms['enthalpy'])
+                                      terms['enthalpy'], sim._device)
     solver.write(**{name: result[name] for name in FIELDS}, generation=np.where(fresh, 0, state['generation']),
                  **terms)
     return result

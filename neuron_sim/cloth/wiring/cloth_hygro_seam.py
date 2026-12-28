@@ -40,10 +40,10 @@ def step(mesh, wiring, data, result, fields, row):
     face = {key: _glue.by_face(values.pop(key), order, mesh.nface) for key in FACE}
     seams = seam_rows(values.pop('seams'), data.node_id[row], count, order)
     values.pop('dry_mass')
-    hygro = ops.reference('cloth_hygro_seam')(
-        _glue.face_uv(mesh, wiring.uv, order), data.position[row:row + 1, :count], data.faces[row], seams,
-        moisture(mesh, wiring, fields, row, order, 'cloth_hygro_seam'), **face, **values,
-        fixed=data.fixed[row:row + 1, :count])
+    hygro = ops.run(
+        'cloth_hygro_seam', _glue.face_uv(mesh, wiring.uv, order), data.position[row:row + 1, :count], data.faces[row],
+        seams, moisture(mesh, wiring, fields, row, order, 'cloth_hygro_seam'), **face, **values,
+        fixed=data.fixed[row:row + 1, :count], device=wiring.device)
     result.triangle_force[row] = hygro.face_force[0]
     nodes, _ = edge_frames(data.faces[row], seams)
     np.add.at(result.external_force[row, :count], nodes, hygro.seam_force[0])

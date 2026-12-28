@@ -23,19 +23,18 @@ FACE = ('density', 'alpha_warp', 'alpha_weft', 'warp', 'weft', 'shear')
 def run(sim, count, node_id, face_id, faces, position, fixed, water, damage, total, pairs, density, capacity,
         conductance, damage_rate, alpha_warp, alpha_weft, warp, weft, shear):
     model, _ = _glue.cloth(sim)
-    seam_water = ops.reference('cloth_seam_water')
     dt = _glue.timestep(sim)
     water, damage = np.array(water), np.array(damage)
     values = dict(density=density, alpha_warp=alpha_warp, alpha_weft=alpha_weft, warp=warp, weft=weft, shear=shear)
     for row in range(len(count)):
         live, order = count[row], face_id[row]
         face = {key: _glue.by_face(values[key], order, model.nface) for key in FACE}
-        result = seam_water(
-            _glue.face_uv(model, _glue.uv(sim), order), position[row:row + 1, :live], faces[row],
+        result = ops.run(
+            'cloth_seam_water', _glue.face_uv(model, _glue.uv(sim), order), position[row:row + 1, :live], faces[row],
             _glue.node_slots(node_id[row], live, pairs, 'pairs', 'terms'), face['density'],
-            _glue.by_node(capacity, node_id[row], live, len(model.reference)), water[row:row + 1, :live],
-            conductance, dt, face['alpha_warp'], face['alpha_weft'], face['warp'], face['weft'], face['shear'],
-            damage=damage[row:row + 1], damage_rate=damage_rate, fixed=fixed[row:row + 1, :live])
+            _glue.by_node(capacity, node_id[row], live, len(model.reference)), water[row:row + 1, :live], conductance,
+            dt, face['alpha_warp'], face['alpha_weft'], face['warp'], face['weft'], face['shear'],
+            damage=damage[row:row + 1], damage_rate=damage_rate, fixed=fixed[row:row + 1, :live], device=sim._device)
         water[row, :live] = result.water[0]
         damage[row] = result.damage[0]
         total = _glue.add_force(total, row, live, result.node_force)

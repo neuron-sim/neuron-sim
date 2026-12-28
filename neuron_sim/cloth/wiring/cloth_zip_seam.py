@@ -18,14 +18,14 @@ from neuron_sim.cloth.wiring import _glue
 
 def run(sim, count, node_id, position, velocity, fixed, closure, progress, total, lines, lengths, samples, bounds,
         stiffness, damping):
-    zipper = ops.reference('cloth_zip_seam')
     closure = np.array(closure)
     for row in range(len(count)):
         live = count[row]
         slots = tuple(_glue.node_slots(node_id[row], live, np.asarray(line), 'lines', 'terms') for line in lines)
-        result = zipper(position[row:row + 1, :live], velocity[row:row + 1, :live], slots, lengths, samples, bounds,
-                        progress[row], stiffness, damping, previous_closure=closure[row:row + 1],
-                        fixed=fixed[row:row + 1, :live])
+        result = ops.run(
+            'cloth_zip_seam', position[row:row + 1, :live], velocity[row:row + 1, :live], slots, lengths, samples,
+            bounds, progress[row], stiffness, damping, previous_closure=closure[row:row + 1],
+            fixed=fixed[row:row + 1, :live], device=sim._device)
         closure[row] = result.closure[0]
         total = _glue.add_force(total, row, live, result.node_force)
     return {'closure': closure, 'total': total}

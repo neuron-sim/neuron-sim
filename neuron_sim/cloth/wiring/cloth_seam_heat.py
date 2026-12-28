@@ -15,15 +15,15 @@ from neuron_sim.cloth.wiring import _glue
 
 def run(sim, count, seam_id, seam_edges, seam_active, temperature, heat_capacity, length, resistance):
     model, _ = _glue.cloth(sim)
-    conduction = ops.reference('cloth_seam_heat')
     dt = _glue.timestep(sim)
     updated = np.array(temperature)
     for row in range(len(count)):
         live, seams = count[row], seam_id[row]
         if not _glue.finite(updated[row, :live]):
             continue
-        result = conduction(updated[row:row + 1, :live], heat_capacity[row:row + 1, :live], seam_edges[row],
-                            model.binding.coordinate[seams], _glue.by_id(length, seams, model.nseam),
-                            _glue.by_id(resistance, seams, model.nseam), dt, active=seam_active[row:row + 1])
+        result = ops.run(
+            'cloth_seam_heat', updated[row:row + 1, :live], heat_capacity[row:row + 1, :live], seam_edges[row],
+            model.binding.coordinate[seams], _glue.by_id(length, seams, model.nseam),
+            _glue.by_id(resistance, seams, model.nseam), dt, active=seam_active[row:row + 1], device=sim._device)
         updated[row, :live] = result.temperature[0]
     return {'temperature': updated}

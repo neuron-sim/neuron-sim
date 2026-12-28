@@ -26,6 +26,6 @@ def entry(sim, history=None, surface_weight=None):
     if surface_weight is None:
         surface_weight = sph_surface_exchange.evaluate(sim, fields, 0, 1, 0, 0, 0, np.zeros(nenv, dtype))['exposed']
     particle_id = sim.solver('sph').read('particle_id')['particle_id']
-    return ops.reference('sph_component_tracking')(
-        pos, fields['vel'], fields['mass'], surface_weight, particle_id, fields['active'], fields['pair'],
-        fields['pair_valid'], history=history)
+    return ops.run(
+        'sph_component_tracking', pos, fields['vel'], fields['mass'], surface_weight, particle_id, fields['active'],
+        fields['pair'], fields['pair_valid'], history=history, device=sim._device)

@@ -43,7 +43,8 @@ def entry(sim, device, *, faces, face_index, barycentric, friction, distance):
                          dtype.type(sim._model.opt.timestep), device=device)
         change = np.divide(np.asarray(_joined.output(result, 'grid_impulse'), dtype), mass[..., None],
                            out=np.zeros_like(momentum, dtype=dtype), where=mass[..., None] > 0)
-        particle[rows] += _joined.mpm_gather(change, node, weight, mask, valid, np.zeros_like(particle[rows]))
+        particle[rows] += _joined.mpm_gather(change, node, weight, mask, valid, np.zeros_like(particle[rows]),
+                                             device)
         velocity[rows] = _joined.output(result, 'fem_velocity')
     sim.solver('mpm').write(particle_velocity=particle)
     sim.solver('fem').write(velocity=velocity.astype(solid['velocity'].dtype))

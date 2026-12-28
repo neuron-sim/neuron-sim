@@ -6,6 +6,8 @@ Acts with ``Options(advance='periodic')`` and needs ``concentration``. Constants
 ``cumulative_exchange``.
 """
 
+from functools import partial
+
 import numpy as np
 
 from neuron_sim import ops
@@ -30,8 +32,8 @@ def entry(sim, temperature, concentration, cumulative_exchange, dt, conductivity
     conductivity = by_particle(conductivity, pos.shape[:2], pos.dtype)
     heat_capacity = by_particle(heat_capacity, pos.shape[:2], pos.dtype)
     box = (config.origin, config.box_size, config.periodic)
-    evaluate = ops.reference('sph_periodic_step')
-    transport = ops.reference('sph_periodic_transport')
+    evaluate = partial(ops.run, 'sph_periodic_step', device=sim._device)
+    transport = partial(ops.run, 'sph_periodic_transport', device=sim._device)
 
     def call(rows, radius):
         params = state['material_params'][rows]

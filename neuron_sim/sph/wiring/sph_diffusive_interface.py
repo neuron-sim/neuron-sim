@@ -7,6 +7,8 @@ One species channel diffuses; the capillary impulse follows from the diffused fr
 0 or 1 for valid particles. The row writes ``vel`` and ``concentration``.
 """
 
+from functools import partial
+
 from neuron_sim import ops
 from neuron_sim.sph.wiring._frame import frame
 from neuron_sim.sph.wiring._groups import by_environment, by_support
@@ -26,7 +28,7 @@ def entry(sim, vel, temperature, concentration, dt, channel, diffusivity, tensio
     nenv, dtype = len(pos), pos.dtype
     tension, temperature_slope, concentration_slope = (
         by_environment(value, nenv, dtype) for value in (tension, temperature_slope, concentration_slope))
-    capillary = ops.reference('sph_diffusive_interface')
+    capillary = partial(ops.run, 'sph_diffusive_interface', device=sim._device)
 
     def call(rows, radius):
         result = capillary(pos[rows], vel[rows], fields['mass'][rows], fields['density'][rows],

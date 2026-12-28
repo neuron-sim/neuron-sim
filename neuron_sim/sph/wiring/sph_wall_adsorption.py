@@ -6,6 +6,8 @@ samples within the support radius; each sample belongs to the wall its ``wall_id
 writes ``concentration`` and ``wall_inventory``.
 """
 
+from functools import partial
+
 import numpy as np
 
 from neuron_sim import ops
@@ -24,7 +26,7 @@ def entry(sim, concentration, boundary_pos, boundary_valid, wall_id, wall_invent
     fields = sim.solver('sph').read('pos', 'mass', 'valid', 'support')
     pos = fields['pos']
     capacity = np.broadcast_to(np.asarray(capacity, pos.dtype), wall_inventory.shape)
-    adsorption = ops.reference('sph_wall_adsorption')
+    adsorption = partial(ops.run, 'sph_wall_adsorption', device=sim._device)
 
     def call(rows, radius):
         result = adsorption(pos[rows], fields['mass'][rows], concentration[rows][..., channel], fields['valid'][rows],

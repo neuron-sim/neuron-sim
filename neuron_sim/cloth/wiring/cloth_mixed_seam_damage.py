@@ -22,7 +22,7 @@ def step(mesh, wiring, data, fields, row, position, velocity, damage, active):
     order = data.seam_id[row]
     values = {key: _glue.by_face(value, order, mesh.nseam, _RANK.get(key, 0))
               for key, value in wiring.parameters_of('cloth_mixed_seam_damage').items()}
-    mixed = ops.reference('cloth_mixed_seam_damage')(
-        position, _glue.seam_frames(mesh, data.faces[row], data.face_id[row], order), 0., **values, damage=damage,
-        active=active)
+    mixed = ops.run(
+        'cloth_mixed_seam_damage', position, _glue.seam_frames(mesh, data.faces[row], data.face_id[row], order), 0.,
+        **values, damage=damage, active=active, device=wiring.device)
     return ClothSeamDamage(mixed.force, mixed.damage, mixed.failed, mixed.force, mixed.node_force)

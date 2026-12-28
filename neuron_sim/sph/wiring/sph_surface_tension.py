@@ -2,10 +2,12 @@
 
 Evaluates the current frame (``_frame.frame``), turns its pairs into directed neighbor lists
 (``_frame.neighbor_lists``) and, per group of environments that share a support radius
-(``_groups.by_support``), calls the NumPy reference of ``sph_surface_tension`` with the support
-as the kernel radius. Only the velocity it returns is written; the step advances positions with
+(``_groups.by_support``), runs ``sph_surface_tension`` on the Sim's device (its kernel on
+``"simulator"`` and ``"trainium"``) with the support as the kernel radius. Only the velocity it returns is written; the step advances positions with
 it.
 """
+
+from functools import partial
 
 from neuron_sim import ops
 from neuron_sim.sph.wiring._frame import frame, neighbor_lists
@@ -21,7 +23,7 @@ def entry(sim, dt, surface_tension):
     """
     fields = frame(sim)
     ids, flags = neighbor_lists(fields['pair'], fields['pair_valid'], fields['valid'].shape[1])
-    tension = ops.reference('sph_surface_tension')
+    tension = partial(ops.run, 'sph_surface_tension', device=sim._device)
 
     def group(rows, radius):
         result = tension(fields['pos'][rows], fields['vel'][rows], fields['mass'][rows], fields['density'][rows],

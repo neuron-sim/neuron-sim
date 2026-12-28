@@ -42,5 +42,5 @@ def entry(sim, dt, max_substeps=None):
     viscosity = sim.solver('sph').options.config.viscosity
     kinematic = np.divide(dtype.type(viscosity), fields['density'], out=np.zeros(shape, dtype),
                           where=active & (fields['density'] > 0))
-    return ops.reference('sph_step_budget')(length, np.where(active, sound_speed, 0), relative_speed, acceleration,
-                                            kinematic, active, dt, max_substeps)
+    return ops.run('sph_step_budget', length, np.where(active, sound_speed, 0), relative_speed, acceleration,
+                   kinematic, active, dt, max_substeps, device=sim._device)

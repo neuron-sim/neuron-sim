@@ -17,18 +17,17 @@ from neuron_sim.cloth.wiring import _glue
 
 def run(sim, count, face_id, faces, position, water, temperature, heat_capacity, humidity, transfer, latent_heat):
     model, _ = _glue.cloth(sim)
-    evaporation = ops.reference('cloth_evaporation')
     dt = _glue.timestep(sim)
     water, updated = np.array(water), np.array(temperature)
     for row in range(len(count)):
         live, order = count[row], face_id[row]
         if not _glue.finite(position[row, :live], water[row, :live], updated[row, :live]):
             continue
-        result = evaporation(position[row:row + 1, :live], faces[row], water[row:row + 1, :live],
-                             updated[row:row + 1, :live], heat_capacity[row:row + 1, :live],
-                             _glue.by_face(humidity, order, model.nface, rank=1),
-                             _glue.by_face(transfer, order, model.nface, rank=1),
-                             latent_heat, dt)
+        result = ops.run(
+            'cloth_evaporation', position[row:row + 1, :live], faces[row], water[row:row + 1, :live],
+            updated[row:row + 1, :live], heat_capacity[row:row + 1, :live],
+            _glue.by_face(humidity, order, model.nface, rank=1), _glue.by_face(transfer, order, model.nface, rank=1),
+            latent_heat, dt, device=sim._device)
         water[row, :live] = result.water_mass[0]
         updated[row, :live] = result.temperature[0]
     return {'water': water, 'temperature': updated}

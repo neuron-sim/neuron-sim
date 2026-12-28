@@ -13,6 +13,8 @@ or ``(T,)``. The box is ``origin`` (default: the origin of the SPH ``Config``), 
 xyz ``periodic`` flags. Nothing is written: the Cartesian SPH advance does not wrap positions.
 """
 
+from functools import partial
+
 import numpy as np
 
 from neuron_sim import ops
@@ -31,7 +33,7 @@ def entry(sim, target_pos, target_valid, box_size, periodic, origin=None):
     active = state['valid'] & np.isfinite(state['mass']) & (state['mass'] > 0)
     target_valid = np.broadcast_to(np.asarray(target_valid, bool), (nenv, np.shape(target_valid)[-1]))
     target_pos = np.broadcast_to(np.asarray(target_pos, pos.dtype), (*target_valid.shape, 3))
-    remap = ops.reference('sph_periodic_remap')
+    remap = partial(ops.run, 'sph_periodic_remap', device=sim._device)
     return by_support(state['support'], lambda rows, radius: remap(
         pos[rows], state['vel'][rows], state['mass'][rows], active[rows], state['particle_id'][rows], target_pos[rows],
         target_valid[rows], origin, box_size, periodic, radius))

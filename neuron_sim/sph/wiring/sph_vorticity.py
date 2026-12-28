@@ -1,10 +1,12 @@
 """Glue of ``sph_vorticity``: vorticity confinement, before each SPH step.
 
 Evaluates the current frame (``_frame.frame``) and, per group of environments that share a
-support radius (``_groups.by_support``), calls the NumPy reference of ``sph_vorticity`` with the
-support as the kernel radius and the frame's pairs and densities. The operator kicks the
+support radius (``_groups.by_support``), runs ``sph_vorticity`` on the Sim's device (its kernel on
+``"simulator"`` and ``"trainium"``) with the support as the kernel radius and the frame's pairs and densities. The operator kicks the
 velocity over ``dt``; the step then advances positions with it.
 """
+
+from functools import partial
 
 from neuron_sim import ops
 from neuron_sim.sph.wiring._frame import frame
@@ -21,7 +23,7 @@ def entry(sim, dt, epsilon, fixed):
     """
     fields = frame(sim)
     fixed = by_particle(fixed, fields['valid'].shape, bool)
-    vorticity = ops.reference('sph_vorticity')
+    vorticity = partial(ops.run, 'sph_vorticity', device=sim._device)
 
     def group(rows, radius):
         result = vorticity(fields['pos'][rows], fields['vel'][rows], fields['mass'][rows], fields['density'][rows],

@@ -23,13 +23,13 @@ def step(mesh, wiring, data, result, fields, row, dt, damping):
     values = {key: value if key == 'iterations' else _glue.by_id(value, order, mesh.nface)
               for key, value in wiring.parameters_of('cloth_membrane_implicit').items()}
     position, velocity, mass, fixed = data.position[live], data.velocity[live], data.mass[live], data.fixed[live]
-    load = ops.reference('cloth_node_step')(
-        data.faces[row], np.zeros_like(result.triangle_force[row:row + 1]), data.hinges[row],
-        result.bending_force[row:row + 1], result.external_force[live], mass, position, velocity, fixed, position,
-        dt, damping)
-    implicit = ops.reference('cloth_membrane_implicit')(
-        _glue.face_uv(mesh, wiring.uv, order), position, velocity, data.faces[row], mass, load.total_force,
-        _glue.timestep(dt), **values, fixed=fixed)
+    load = ops.run(
+        'cloth_node_step', data.faces[row], np.zeros_like(result.triangle_force[row:row + 1]), data.hinges[row],
+        result.bending_force[row:row + 1], result.external_force[live], mass, position, velocity, fixed, position, dt,
+        damping, device=wiring.device)
+    implicit = ops.run(
+        'cloth_membrane_implicit', _glue.face_uv(mesh, wiring.uv, order), position, velocity, data.faces[row], mass,
+        load.total_force, _glue.timestep(dt), **values, fixed=fixed, device=wiring.device)
     result.triangle_force[row] = implicit.face_force[0]
     result.total_force[live] = load.total_force + implicit.node_force
     result.reaction[live] = implicit.reaction

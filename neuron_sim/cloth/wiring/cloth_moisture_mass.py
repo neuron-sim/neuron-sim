@@ -25,7 +25,6 @@ def run(sim, count, face_id, faces, mass, fixed, water, total, adjacency, refere
     from neuron_sim.errors import OptionsError
 
     model, _ = _glue.cloth(sim)
-    moisture = ops.reference('cloth_moisture_mass')
     dt = _glue.timestep(sim)
     water, mass = np.array(water), np.array(mass)
     adjacency = _glue.material_faces(model, adjacency, 'adjacency', 'terms')
@@ -35,9 +34,10 @@ def run(sim, count, face_id, faces, mass, fixed, water, total, adjacency, refere
         live, order = count[row], face_id[row]
         face = {key: _glue.by_face(value, order, model.nface) for key, value in dict(
             reference_area=reference_area, dry_mass=dry_mass, capacity=capacity, flux=flux).items()}
-        result = moisture(faces[row], _glue.face_slots(order, adjacency), face['reference_area'], face['dry_mass'],
-                          water[row:row + 1], face['capacity'], face['flux'], conductance, dt,
-                          fixed[row:row + 1, :live], gravity)
+        result = ops.run(
+            'cloth_moisture_mass', faces[row], _glue.face_slots(order, adjacency), face['reference_area'],
+            face['dry_mass'], water[row:row + 1], face['capacity'], face['flux'], conductance, dt,
+            fixed[row:row + 1, :live], gravity, device=sim._device)
         free = ~np.asarray(fixed[row, :live], bool)
         wet = result.mass[0]
         if not np.all(np.isfinite(wet[free]) & (wet[free] > 0)):

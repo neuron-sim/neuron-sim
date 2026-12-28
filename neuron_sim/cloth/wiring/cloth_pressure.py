@@ -9,10 +9,11 @@ from neuron_sim import ops
 from neuron_sim.cloth.wiring import _glue
 
 
-def run(position, faces, count, total, reference_volume, coefficient, external_pressure):
+def run(position, faces, count, total, reference_volume, coefficient, external_pressure, device='reference'):
     for row, live in enumerate(count):
         nodes = slice(row, row + 1), slice(None, live)
-        result = ops.reference('cloth_pressure')(
-            position[nodes], faces[row], reference_volume, coefficient, external_pressure)
+        result = ops.run(
+            'cloth_pressure', position[nodes], faces[row], reference_volume, coefficient, external_pressure,
+            device=device)
         total = _glue.add_force(total, row, live, result.node_force)
     return {'total': total}

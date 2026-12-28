@@ -37,6 +37,23 @@ release is made.
   loads changed the frame). `scene.step`, `advance` and an explicit `write()` give what they gave. Checked on the
   simulator and on trainium code whose launches run in the NKI simulator; the chip test has not run yet.
 
+- SPH, cloth, FEM and coupling glue no longer runs NumPy references on `"simulator"` and `"trainium"` where the
+  operator has a kernel (audit: `docs/design/wiring-audit-sph-cloth-fem-coupling.md`, 110 call sites, 95 routed).
+  Before, they ran the reference on the host on every device. They now run on the Sim's device: the NumPy reference
+  on `"cpu"`, the kernel elsewhere.
+  - SPH: every term, query and tool (46 operators, the `sph_fluid_step` frame included). `sph_thermal_buoyancy`
+    gets its material table built from the per-particle values. `sph_topology_transfer` shifts the particle ids
+    (numbered from 2**34) into the kernel's int32 range and back.
+  - Cloth: the terms and the step variants (40 operators). `cloth_seam_vent` is built per slot topology and
+    launched with `ops.launch`. `membrane='tension_field'` still runs the reference.
+  - FEM: the Green strain and StVK stress of `sim.query("fem_stress_recovery")`, and the `fem_linear_implicit`
+    advance option (built for the rest mesh, launched with `ops.launch`).
+  - Coupling: the fluid-only `sph_density` of the sph-pbd, sph-cloth and sph-cable links and joined SPH terms, and
+    the `mpm_grid_to_particle` gather of the joined MPM terms.
+
+  On the simulator each case builds or launches its kernel, never calls the reference, and agrees with it within 16
+  float32 eps of 1 + |value| (`tests/<topic>/wiring/test_wiring_on_device.py`). The chip rerun files
+  `tests/chip/<topic>/test_wiring_on_device.py` have not run yet.
 ### Fixed
 
 - On `"simulator"` the actuation drive chain (`Options(drive=...)`, `Options(inserts=...)`) and the PD laws

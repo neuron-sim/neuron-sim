@@ -31,8 +31,9 @@ def step(mesh, wiring, data, fields, row, position, velocity, damage, active):
                            'vertex lists')
     edges = tuple(_glue.node_slots(data.node_id[row], count, np.asarray(side), 'rails') for side in rails)
     slip = fields['cloth_slip']
-    sliding = ops.reference('cloth_sliding_seam')(position, velocity, edges, **values, slip=slip[row:row + 1],
-                                                  fixed=data.fixed[row:row + 1])
+    sliding = ops.run(
+        'cloth_sliding_seam', position, velocity, edges, **values, slip=slip[row:row + 1],
+        fixed=data.fixed[row:row + 1], device=wiring.device)
     slip[row] = sliding.slip[0]
     heat = wiring.variant('friction_heat')
     if heat is not None:

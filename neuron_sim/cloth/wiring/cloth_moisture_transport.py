@@ -20,7 +20,6 @@ from neuron_sim.cloth.wiring import _glue
 def run(sim, count, face_id, faces, position, fixed, boundary, water, total, capacity, dry_mass, conductance,
         alpha_warp, alpha_weft, warp, weft, shear):
     model, _ = _glue.cloth(sim)
-    transport = ops.reference('cloth_moisture_transport')
     dt = _glue.timestep(sim)
     water = np.array(water)
     uv = _glue.material_uv(model, _glue.uv(sim))
@@ -28,10 +27,11 @@ def run(sim, count, face_id, faces, position, fixed, boundary, water, total, cap
         live, order = count[row], face_id[row]
         material = np.empty_like(water[row:row + 1])
         material[0, order] = water[row]
-        result = transport(uv, position[row:row + 1, :live], model.binding.initial.faces, material, capacity,
-                           dry_mass, conductance, dt, alpha_warp=alpha_warp, alpha_weft=alpha_weft, warp=warp,
-                           weft=weft, shear=shear, fixed=fixed[row:row + 1, :live], current_faces=faces[row],
-                           face_id=order[None], boundary=boundary[row:row + 1])
+        result = ops.run(
+            'cloth_moisture_transport', uv, position[row:row + 1, :live], model.binding.initial.faces, material,
+            capacity, dry_mass, conductance, dt, alpha_warp=alpha_warp, alpha_weft=alpha_weft, warp=warp, weft=weft,
+            shear=shear, fixed=fixed[row:row + 1, :live], current_faces=faces[row], face_id=order[None],
+            boundary=boundary[row:row + 1], device=sim._device)
         water[row] = result.water[0, order]
         total = _glue.add_force(total, row, live, result.node_force)
     return {'water': water, 'total': total}

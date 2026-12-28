@@ -17,9 +17,9 @@ def step(mesh, wiring, data, result, fields, row):
     count, order = data.count[row], data.face_id[row]
     values = {key: _glue.by_id(value, order, mesh.nface)
               for key, value in wiring.parameters_of('cloth_laminate').items()}
-    laminate = ops.reference('cloth_laminate')(
-        _glue.node_reference(mesh, data.node_id[row], count), data.position[row:row + 1, :count], data.faces[row],
-        **values, fixed=data.fixed[row:row + 1, :count])
+    laminate = ops.run(
+        'cloth_laminate', _glue.node_reference(mesh, data.node_id[row], count), data.position[row:row + 1, :count],
+        data.faces[row], **values, fixed=data.fixed[row:row + 1, :count], device=wiring.device)
     result.triangle_force[row] = 0
     result.bending_force[row] = 0
     result.external_force[row, :count] += laminate.node_force[0]

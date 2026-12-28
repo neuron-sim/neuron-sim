@@ -17,17 +17,17 @@ from neuron_sim.cloth.wiring import _glue
 def run(sim, count, face_id, faces, position, temperature, heat_capacity, plastic_strain, stiffness, yield_strain,
         heat_fraction):
     model, _ = _glue.cloth(sim)
-    plastic = ops.reference('cloth_plastic_heat')
     updated, history = np.array(temperature), np.array(plastic_strain)
     for row in range(len(count)):
         live, order = count[row], face_id[row]
         if not _glue.finite(position[row, :live], updated[row, :live], history[row]):
             continue
-        result = plastic(_glue.face_uv(model, _glue.uv(sim), order), position[row:row + 1, :live], faces[row],
-                         updated[row:row + 1, :live], heat_capacity[row:row + 1, :live],
-                         _glue.by_face(stiffness, order, model.nface, rank=1),
-                         _glue.by_face(yield_strain, order, model.nface, rank=1),
-                         _glue.by_face(heat_fraction, order, model.nface), plastic_strain=history[row:row + 1])
+        result = ops.run(
+            'cloth_plastic_heat', _glue.face_uv(model, _glue.uv(sim), order), position[row:row + 1, :live], faces[row],
+            updated[row:row + 1, :live], heat_capacity[row:row + 1, :live],
+            _glue.by_face(stiffness, order, model.nface, rank=1),
+            _glue.by_face(yield_strain, order, model.nface, rank=1), _glue.by_face(heat_fraction, order, model.nface),
+            plastic_strain=history[row:row + 1], device=sim._device)
         updated[row, :live] = result.temperature[0]
         history[row] = result.plastic_strain[0]
     return {'temperature': updated, 'plastic_strain': history}

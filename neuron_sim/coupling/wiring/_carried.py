@@ -117,12 +117,13 @@ def nonfinite_rows(state, sides):
     return rows
 
 
-def particles(link, given, nenv, dtype, smoothing_length):
+def particles(link, given, nenv, dtype, smoothing_length, *, device):
     """The initial arrays of an SPH particle set (``position``, ``velocity``, ``mass``, ``valid``) whose step forms
     the fluid-only density from the particles, by field name.
 
-    ``sph_density`` starts as the fluid-only density of the given particles. A ``density`` the caller still gives
-    is checked and then ignored, since every step replaces it with the density of the current particles.
+    ``sph_density`` starts as the fluid-only density of the given particles (:func:`fluid_density` on the Sim's
+    ``device``). A ``density`` the caller still gives is checked and then ignored, since every step replaces it with
+    the density of the current particles.
     """
     from neuron_sim.errors import OptionsError
 
@@ -136,13 +137,17 @@ def particles(link, given, nenv, dtype, smoothing_length):
                                f'{dtype}')
     order = ('sph_position', 'sph_velocity', 'sph_mass', 'sph_density', 'sph_valid')
     initial['sph_density'] = fluid_density(initial['sph_position'], initial['sph_mass'], initial['sph_valid'],
-                                           smoothing_length)
+                                           smoothing_length, device=device)
     return {name: initial[name] for name in order}
 
 
-def fluid_density(position, mass, valid, smoothing_length):
-    """(env, particle) fluid-only SPH density of the particles, in the dtype of ``position``."""
-    _, _, density = ops.reference('sph_density')(position, mass, valid, smoothing_length)
+def fluid_density(position, mass, valid, smoothing_length, *, device):
+    """(env, particle) fluid-only SPH density of the particles, in the dtype of ``position``.
+
+    ``sph_density`` runs on ``device`` (the Sim's): on ``'reference'`` its NumPy reference, on ``'sim'`` and
+    ``'trn'`` its kernel.
+    """
+    _, _, density = ops.run('sph_density', position, mass, valid, smoothing_length, device=device)
     return np.asarray(density, np.asarray(position).dtype)
 
 
