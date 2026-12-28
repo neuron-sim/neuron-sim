@@ -41,7 +41,8 @@ spring acts in compression only. See [Deformable bodies](../guide/deformables.md
 ### Stepping a cable
 
 The cable advance binds one frame per step: after every step the next frame must be bound on the host.
-`scene.step(n)` and `entity.advance(n)` do that after each step; `sim.step(n)` alone repeats the same frame.
+`scene.step(n)` and `entity.advance(n)` do that after each step. `sim.step(n)` alone repeats the same frame on
+the simulator; on trainium the cable goes on from its last commit, as a bind with no change would.
 So a scene with a cable that is not tied to rigid bodies is stepped with `scene.step` or `advance`.
 
 A cable tied to rigid bodies with `attach=` is advanced by the cable-rigid link, which carries its grid in its

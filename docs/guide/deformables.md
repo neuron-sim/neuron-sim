@@ -376,7 +376,7 @@ Some writes are not available. Each raises `NotImplementedError` with a message 
 `sim.step` advances the solvers only. Only one body needs host work after each step: a cable that is not tied
 to rigid bodies, which binds its next frame. Step a scene that holds such a cable with `scene.step(n)` or
 `entity.advance(n)`; they run one step at a time with that work after each. `sim.step(n)` alone repeats the
-same cable frame.
+same cable frame on the simulator, and goes on from the last commit on trainium.
 
 Every other scene, including one whose cable is tied to rigid bodies with `attach=`, may use `sim.step(n)`. For
 those scenes `scene.step(n)` and `advance(n)` are one `sim.step(n)` call.

@@ -116,6 +116,10 @@ release is made.
   built `pbd_batch_state`'s `Binding` from the reference module. `Binding` and `BatchState` moved to the
   operator's static module (still importable from the reference), and a simulator-only test runs the term through
   a `Sim`.
+- The cable docs said `sim.step(n)` without a frame bind repeats the same frame. That holds on `"simulator"`; on
+  `"trainium"` the cable goes on from its last commit, as a bind with no change would. With a bind after every
+  step (`scene.step`, `advance`) the trainium cable gives the simulator's commit over 20 steps, checked on trainium
+  code whose launches run in the NKI simulator; the chip test has not run yet.
 
 ## [0.1.0] - 2026-12-28
 
