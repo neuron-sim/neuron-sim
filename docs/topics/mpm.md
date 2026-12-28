@@ -159,8 +159,10 @@ NumPy reference and in the kernels.
 - The default step (trilinear PIC, StVK, `mpm_grid_update`, `mpm_deformation_update`) runs on cpu, the
   simulator and trainium. On trainium it is one fused program.
 - Any other value of `transfer`, `stress`, `grid_solve` or `gradient`, and any force, velocity or particle
-  term, makes the step a host composition. It runs on cpu and the simulator; attaching it on trainium raises
-  `NotImplementedError` naming the operators. On the simulator every stage launches its operators' kernels:
+  term, makes the step a host composition. It runs on every device. On trainium it runs on the host between
+  the resident segments: each step reads the MPM frame from the resident batch and writes it back (checked on
+  the NKI simulator; not yet run on a chip). On the simulator and trainium every stage launches its operators'
+  kernels:
   the selected transfers, stress models, grid solves, force, velocity and particle terms and the gradient fit,
   and the default sub-stages the selection keeps (stress, grid update, boundary, gather, advection, F update).
   The trilinear stencil and deposit, and the per-phase deposit of the two-field grid solves, stay host code
@@ -169,8 +171,9 @@ NumPy reference and in the kernels.
   write it back. Every term launches its operator on the Sim's device: the NumPy reference on cpu, the kernel
   on the simulator and trainium. `sim.query` and the resampling and remeshing tools of `sim.tool` do the same;
   they still read and write the frame on the host.
-- Of the materials, only `MpmElastic` runs on trainium. `MpmLiquid`, `MpmPlastic` and `MpmSand` select other
-  stress models and run on cpu and the simulator.
+- Of the materials, only `MpmElastic` is listed for trainium. `MpmLiquid`, `MpmPlastic` and `MpmSand` select
+  other stress models and are listed for cpu and the simulator; the stress models themselves run on trainium
+  through `ns.mpm.Options`.
 - On the simulator and trainium the build picks the path of the default step by the scene's size. A scene
   that fits one SBUF partition of 212,984 bytes (a few hundred particles on a grid of a few hundred nodes)
   keeps one environment per partition, 128 environments per launch. A larger one is spread over the 128

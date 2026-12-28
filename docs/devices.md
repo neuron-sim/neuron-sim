@@ -83,7 +83,8 @@ refused when they are attached, with a message that names them. Among them:
 - **constraint**: the loop methods of a maximal-coordinate graph other than the default sweep;
 - **actuation**: the drive laws of the drive chain, the inserts and every `pd_law` except `implicit_pd_ball`
   (`chambers` runs on every device);
-- **mpm**: the advance variants;
+- **mpm**: none: a selected stage runs the host MPM advance between the resident segments, and its stages launch
+  their kernels on the core;
 - **sph**: the step variants, such as `viscosity_model="implicit"` and `pressure="dual"`;
 - **pbd**: the `advance` variants;
 - **fem**: material history, and terms that need the host FEM advance;
@@ -96,8 +97,10 @@ refused when they are attached, with a message that names them. Among them:
 - **coupling**: every term, temperature, variant and slider of a link with a coupling step (the terms of joined
   links run on trainium; see [Coupling](topics/coupling.md#devices));
 - **sensors**: the sensor terms of the sample-and-hold schedule;
-- **render**: the lighting inserts, the texture lookup variants, clipping, multisampling, shadow maps other
-  than the ray-traced default, and the `environment_light` term.
+- **render**: shadow maps other than the ray-traced default, `spotlight="shadow_map"`, clipping next to
+  shadows, and the `projector_light` term. The lighting inserts, the texture lookup variants, clipping,
+  multisampling and the `environment_light` term run: their pass runs on the host between the resident passes,
+  and its operators launch their kernels on the core.
 
 The `Options` docstring of each topic lists the fields that run on the host. The topic pages say the same per
 topic.

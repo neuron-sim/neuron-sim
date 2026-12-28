@@ -38,8 +38,9 @@ area_lighting        direct light of one-sided rectangular emitters by fixed sam
 environment_diffuse  surface colour times the irradiance of an environment cubemap
                      (cubemap, face_valid, env_xmat).
 environment_light    diffuse and rough specular light of a latitude-longitude mip chain
-                     (levels, env_xmat, roughness per geom); on the host, on cpu (the NumPy reference) and
-                     simulator, where it launches the kernel form environment_lighting on tiles of pixels.
+                     (levels, env_xmat, roughness per geom); on the host, on cpu (the NumPy reference), and on
+                     simulator and trainium, where it launches the kernel form environment_lighting on tiles of
+                     pixels.
 light_probe_grid     surface colour times the light of a world lattice of first-order probes
                      (origin, spacing, coeff, probe_valid, occlusion).
 reflection_probe     material specular times box-projected reflections of placed cubemap probes
@@ -65,10 +66,11 @@ cascade   cascade_shadow, directional lights, maps per camera and cascade (``cas
           fit 'stable' runs shadow_stable_cascades, fit 'union' shadow_camera_union.
 point     point_shadow, point lights, six cube faces per light.
 
-Inside the lighting step, with lighting, on cpu and simulator (``Options`` fields; see
-``neuron_sim.render.wiring.light_step``). On the simulator the lighting step runs on the host and these operators
-launch their kernels there, the per-pixel ones on tiles of pixels (``neuron_sim.render.wiring.tiles``); the shadow
-maps of spotlight stay NumPy references (see the shadow maps above):
+Inside the lighting step, with lighting, on every device (``Options`` fields; see
+``neuron_sim.render.wiring.light_step``). On the simulator and trainium the lighting step runs on the host (on
+trainium between the resident passes, on a host copy of the batch) and these operators launch their kernels on the
+Sim's device, the per-pixel ones on tiles of pixels (``neuron_sim.render.wiring.tiles``); the shadow maps of
+spotlight stay NumPy references (see the shadow maps above), and trainium refuses spotlight='shadow_map':
 
 layers          material_layer_blend: per-geom material layers blended per pixel (colour and shininess).
 decals          surface_decal: box decals attached to bodies (placed by render_instances), with normal maps
@@ -78,10 +80,10 @@ spotlight       'shadow_map': spotlight_shading, spot lights with percentage-clo
                 shadow_depth_pass maps (``shadow_size``, ``shadow_bias``) instead of the cone.
 two_sided       two_sided_material replaces material_lighting: back materials and thin-surface transmission.
 
-Inside the texture step, with texture, on cpu and simulator (``Options.texture_lookup`` with
+Inside the texture step, with texture, on every device (``Options.texture_lookup`` with
 ``Options.texture_tables``; see ``neuron_sim.render.wiring.texture_step``), in place of the step's mip
-lookup of the model's textures; on the simulator the lookup's kernel runs on tiles of pixels, with the textures in
-on-chip memory of every partition:
+lookup of the model's textures; on the simulator and trainium the lookup's kernel runs on tiles of pixels, with the
+textures in on-chip memory of every partition:
 
 atlas        material_atlas: per-material bindings into a packed multi-level atlas.
 anisotropic  texture_anisotropic: atlas rectangles filtered along the footprint of given UV derivatives.
@@ -89,14 +91,16 @@ triplanar    texture_triplanar: three world-axis projections of the surface the 
 sequence     texture_sequence: frames of a texture sequence at the time of the step.
 tile_set     texture_tile_set: sparse UV tiles with their own mip chains, a fixed filter footprint.
 
-Inside the step, with lighting or texture, on cpu and simulator: ``Options.clip`` (per-camera near and
+Inside the step, with lighting or texture, on every device: ``Options.clip`` (per-camera near and
 far) makes the raster pass of the lit and textured frame and the shadow step's frame render through
-raster_clip instead of raster (on the simulator the raster_clip kernel). ``camera.render()`` and
+raster_clip instead of raster (on the simulator and trainium the raster_clip kernel; trainium refuses clip next to
+shadows, whose frame only the shadow step's host form clips). ``camera.render()`` and
 ``sim.query('batch_camera')`` ignore clip on every device.
 
-Inside the lighting step, with lighting, on cpu and simulator: ``Options.samples`` (an n-by-n grid or given positions
+Inside the lighting step, with lighting, on every device: ``Options.samples`` (an n-by-n grid or given positions
 inside each pixel) renders and lights the frame once per sample position and render_msaa_resolve averages the samples
-into the published ``raster_rgb`` (see ``neuron_sim.render.wiring.render_msaa_resolve``; on the simulator its kernel).
+into the published ``raster_rgb`` (see ``neuron_sim.render.wiring.render_msaa_resolve``; on the simulator and trainium
+its kernel).
 
 Queries, ``sim.query(name, **arguments)``, on the current state without stepping:
 
@@ -177,6 +181,7 @@ from neuron_sim.render.wiring import auto_exposure as wiring_auto_exposure
 from neuron_sim.render.wiring import batch_camera as wiring_batch_camera
 from neuron_sim.render.wiring import camera_distortion as wiring_camera_distortion
 from neuron_sim.render.wiring import camera_lens as wiring_camera_lens
+from neuron_sim.render.wiring import capacity as wiring_capacity
 from neuron_sim.render.wiring import deformed_surface_export as wiring_deformed_surface_export
 from neuron_sim.render.wiring import depth_fog as wiring_depth_fog
 from neuron_sim.render.wiring import display_transform as wiring_display_transform
@@ -321,8 +326,8 @@ OPERATORS = {
               entry=wiring_environment_light.run),
     'environment_lighting':
         Stage('standalone', reason='the kernel form of the environment_light term, which the term launches on '
-                                   'simulator; by name: ns.ops.run("environment_lighting", normal, view, valid, '
-                                   'base_rgb, mat_specular, roughness, env_xmat, levels, device="simulator") with '
+                                   'simulator and trainium; by name: ns.ops.run("environment_lighting", normal, '
+                                   'view, valid, base_rgb, mat_specular, roughness, env_xmat, levels, device="simulator") with '
                                    'float32 fields; it returns a dict with the keys diffuse, specular, rgb and hit '
                                    '(the environment_light reference returns them as a tuple)'),
     'external_camera_packet':
@@ -341,18 +346,18 @@ OPERATORS = {
               entry=wiring_light_probe_grid.run),
     'light_profile':
         Stage('step', option='light_profiles',
-              reason='with lighting: Options(lighting=True, light_profiles=...), on cpu and simulator'),
+              reason='with lighting: Options(lighting=True, light_profiles=...), on every device'),
     'material_atlas': Stage('step', option='texture_lookup', value='atlas'),
     'material_layer_blend':
         Stage('step', option='layers',
-              reason='with lighting: Options(lighting=True, layers=...), on cpu and simulator'),
+              reason='with lighting: Options(lighting=True, layers=...), on every device'),
     'mesh_tangent_frame':
         Stage('standalone', reason='per-corner tangent frames: deformed_surface_export (sim.tool, on a bind mesh '
                                    'skinned to the bodies) calls it; no step or call of its own'),
     'normal_texture_frame':
         Stage('step', option='decals',
-              reason='the normal maps of the decals, with lighting: Options(lighting=True, decals=...), on cpu and '
-                     'simulator'),
+              reason='the normal maps of the decals, with lighting: Options(lighting=True, decals=...), on every '
+                     'device'),
     'pathtrace': Stage('query', reads=_PATHTRACE, entry=wiring_pathtrace.run),
     'pathtrace_frames':
         Stage('after', reads={'sim': 'sim', 'device': 'device'}, entry=wiring_pathtrace.frame,
@@ -375,7 +380,8 @@ OPERATORS = {
     'raster_clip':
         Stage('step', option='clip',
               reason='with lighting or texture: Options(lighting=True, clip=...). The step renders through it on '
-                     'the host on cpu (its reference) and simulator (its kernel); trainium refuses clip. The kernel '
+                     'the host on cpu (its reference), simulator and trainium (its kernel); trainium refuses clip '
+                     'next to shadows. The kernel '
                      'is called directly: kernel = ns.ops.build("raster_clip", model, intervals), then kernel.simulate(data) '
                      'on a float32 engine batch, inside neuron_sim.runtime.executor.using("trainium") to launch on '
                      'the chip'),
@@ -434,7 +440,7 @@ OPERATORS = {
     'render_msaa_resolve':
         Stage('step', option='samples',
               reason='with lighting and more than one sample: Options(lighting=True, samples=n) with n > 1, or '
-                     '(S, 2) positions, on cpu and simulator'),
+                     '(S, 2) positions, on every device'),
     'render_occlusion_hierarchy':
         Stage('tool', reads={'raster_depth': 'data.raster_depth', 'raster_geomid': 'data.raster_geomid',
                              'cam_xpos': 'data.cam_xpos', 'cam_xmat': 'data.cam_xmat', 'cam_fovy': 'model.cam_fovy',
@@ -498,7 +504,7 @@ OPERATORS = {
     'spotlight_shading': Stage('step', option='spotlight', value='shadow_map'),
     'surface_decal':
         Stage('step', option='decals',
-              reason='with lighting: Options(lighting=True, decals=...), on cpu and simulator'),
+              reason='with lighting: Options(lighting=True, decals=...), on every device'),
     'temporal_resolve':
         Stage('after', reads=_frame(history_rgb='state.render_history_rgb', history_depth='state.render_history_depth',
                                     history_geomid='state.render_history_geomid',
@@ -527,7 +533,7 @@ OPERATORS = {
     'texture_triplanar': Stage('step', option='texture_lookup', value='triplanar'),
     'two_sided_material':
         Stage('step', option='two_sided',
-              reason='with lighting: Options(lighting=True, two_sided=...), on cpu and simulator'),
+              reason='with lighting: Options(lighting=True, two_sided=...), on every device'),
 }
 
 # Terms an Options field appends by itself: operator -> (Options field, value source). The catalogue shows that
@@ -730,16 +736,17 @@ class Options:
     it every pick and every pixel comes back invalid. The tool pose_publish_shard_layout needs ``poses``
     (without it the tool raises ``ValueError``). The tool render_world_pose is a kernel without a NumPy
     reference: it runs on simulator and raises ``DeviceUnavailable`` on cpu (use render_pose there).
-    Shadow maps are not available on trainium. The terms environment_light (on the host; on simulator it
-    launches its kernel form environment_lighting) and projector_light (its maps and shading run as NumPy
-    references on the host) and spotlight, light_profiles, layers, decals, two_sided, texture_lookup, clip
-    and samples run on cpu and simulator, not on trainium: on simulator the render passes that compute them
-    (raster, render_light_step, render_texture_step) run their references on the host (``RenderChain.host``),
-    and with clip or the cascade fits 'stable' and 'union' the shadow step runs its host form; inside them the
-    operators of these selections launch their kernels on the simulator (raster_clip, render_msaa_resolve,
-    the lighting inserts and the texture lookups, the per-pixel ones on tiles of pixels, and the fits
-    shadow_stable_cascades and shadow_camera_union), while the shadow maps (shadow_depth_pass and the map
-    lookups) stay NumPy references: their kernels hold whole maps, which overflow on-chip memory at the
+    Shadow maps, the term projector_light (its maps and shading run as NumPy references on the host),
+    spotlight='shadow_map' and clip next to shadows are not available on trainium. The term environment_light
+    (on the host; on simulator and trainium it launches its kernel form environment_lighting) and light_profiles,
+    layers, decals, two_sided, texture_lookup, clip and samples run on every device: on simulator and trainium
+    the render passes that compute them (raster, render_light_step, render_texture_step) run their references on
+    the host (``RenderChain.host``; on trainium between the resident passes, on a host copy of the resident
+    batch), and with clip or the cascade fits 'stable' and 'union' the shadow step runs its host form (simulator
+    only); inside them the operators of these selections launch their kernels on the Sim's device (raster_clip,
+    render_msaa_resolve, the lighting inserts and the texture lookups, the per-pixel ones on tiles of pixels, and
+    the fits shadow_stable_cascades and shadow_camera_union), while the shadow maps (shadow_depth_pass and the
+    map lookups) stay NumPy references: their kernels hold whole maps, which overflow on-chip memory at the
     default ``shadow_size``.
 
     Poses publish frame zero at attach on every device, also next to other step extensions (another
@@ -968,6 +975,29 @@ class Options:
             passes.append(step_texture.CHAIN.bindings[-1].segment)
         return tuple(passes)
 
+    def _trainium_refusals(self, sim):
+        """Refuse on trainium the selections that need what its programs lack, each with its reason.
+
+        The lighting inserts, the texture lookups, clipping and multisampling run there as on the simulator: the
+        pass that composes them runs on the host between the resident passes (``RenderChain.host``) and the
+        operators inside launch their kernels on the NeuronCore. Refused: the spot-light shadow maps (``spotlight=
+        'shadow_map'``: the maps and their lookup run as NumPy references on the host on every device, see
+        ``wiring.spotlight_shading``) and clipping next to shadows (the shadow step renders its frame through
+        raster_clip in its host form only).
+        """
+        if sim._device != 'trn':
+            return
+        if getattr(self, 'spotlight', 'cone') == 'shadow_map':
+            raise NotImplementedError(
+                "render Options.spotlight: spotlight='shadow_map' (spotlight_shading) is not available on trainium: "
+                'its shadow maps and their lookup run as the NumPy references of shadow_depth_pass and '
+                'spotlight_shading on the host (devices cpu and simulator)')
+        if self.shadows and self.clip is not None:
+            raise NotImplementedError(
+                'render Options.clip: clipping next to shadows=True is not available on trainium: the shadow step '
+                'renders its frame through raster_clip in its host form, which runs on cpu and the simulator; the '
+                'trainium shadow program renders the frame without the clip planes')
+
     def attach(self, sim):
         """Build the render part of ``sim``; ``Sim.attach`` calls this.
 
@@ -994,8 +1024,8 @@ class Options:
             ``"trainium"`` or holds an id outside [-1, nmat), or terms that work on the published frame have no
             lighting or texture pass.
         NotImplementedError
-            On device ``"trainium"``: a ``shadow_map`` other than ``'ray'``, a lighting insert, a texture
-            variant or the terms ``environment_light`` and ``projector_light``; these run on devices ``"cpu"``
+            On device ``"trainium"``: a ``shadow_map`` other than ``'ray'``, ``spotlight='shadow_map'``,
+            ``clip`` next to ``shadows`` or the term ``projector_light``; these run on devices ``"cpu"``
             and ``"simulator"``.
             Also a path tracing scene with an unsupported geom or light.
         """
@@ -1036,23 +1066,8 @@ class Options:
                     else step_texture.resident_chain(self.outputs)
                 extensions.append(chain)
                 initial = dict(initial, raster_uv=self.texture, geom_matid=self.materials)
-        inserts = wiring_light_step.requested(self)
-        if inserts and sim._device == 'trn':
-            operators = ', '.join(f'{field} ({wiring_light_step.OPERATORS[field]})' for field in inserts)
-            raise NotImplementedError(f'render options: {operators} are not available on {sim._device}: the '
-                                      'lighting step runs as its kernel there (on cpu and simulator it runs on the '
-                                      'host)')
-        variants = self._texture_variants()
-        if variants and sim._device == 'trn':
-            raise NotImplementedError(f'render options: {", ".join(variants)} are not available on {sim._device}: '
-                                      'the raster, lighting and texture passes run as their kernels there (on cpu '
-                                      'and simulator they run on the host)')
+        self._trainium_refusals(sim)
         names = wiring_statics.term_names(self.terms)
-        if 'environment_light' in names and sim._device == 'trn':
-            raise NotImplementedError(f'render Options.terms: the term environment_light is not available on '
-                                      f'{sim._device}: the term runs on the host, on cpu (the NumPy reference of '
-                                      'environment_light) and simulator (its kernel form environment_lighting); by '
-                                      'name: ns.ops.run("environment_lighting", ..., device="simulator")')
         if 'projector_light' in names and sim._device == 'trn':
             raise NotImplementedError('render Options.terms: the term projector_light is not available on '
                                       f'{sim._device}: '
@@ -1071,7 +1086,7 @@ class Options:
             extensions[-1] = wiring_frame.chain(extensions[-1], stateful)
             state = wiring_frame.initial(sim._model, sim._data.nenv, sim._data.dtype, stateful, self.exposure)
             initial = dict(initial, **state)
-        host = self._host_passes() if sim._device == 'sim' else ()
+        host = self._host_passes() if sim._device in ('sim', 'trn') else ()
         if host:
             extensions = [replace(item, host=tuple(name for name in host if name in {
                 binding.segment for binding in item.bindings})) if isinstance(item, RenderChain) else item
@@ -1084,6 +1099,8 @@ class Options:
         if positions is not None:
             chosen['samples'] = positions
         if chosen:
+            # the tables the per-pixel kernels keep in every partition, built for one tile now, not at the first step
+            wiring_capacity.check(chosen, sim._device)
             # the inserts and variants the host passes compute launch their kernels on the Sim's device
             chosen['device'] = sim._device
         solver = Solver(sim, self, objects=objects, state=state)

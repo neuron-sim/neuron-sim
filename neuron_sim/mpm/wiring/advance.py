@@ -22,7 +22,8 @@ arguments, and at each sub-stage calls the operators that ``ns.mpm.Options`` sel
 With nothing selected it gives the arrays of ``mpm_step_entry``'s reference. Each selected operator
 is called through its glue in ``neuron_sim.mpm.wiring.<operator>``, with a :class:`Step`.
 
-On a device (``'simulator'``; attach refuses the host advance on ``'trainium'``) the sub-stages launch their
+On a device (``'simulator'``, or ``'trainium'``, where the advance runs on the host between the resident segments
+on the frame read from the resident batch) the sub-stages launch their
 operators' kernels (``neuron_sim.mpm.wiring._ports``): the stress of ``mpm_stress_scatter`` (its kernel entry, on
 the batch's exchange layout), ``mpm_grid_update``, ``mpm_grid_boundary``, ``mpm_grid_to_particle``,
 ``mpm_particle_advection`` and ``mpm_deformation_update``, per phase field when there are phases. The trilinear
@@ -120,9 +121,9 @@ class Step:
     """One advance between its sub-stages, as the selected operators see it.
 
     model, dt, gravity   the model, its timestep and gravity in the frame precision
-    device               the Sim's device code: ``'reference'`` (cpu) or ``'sim'``; on ``'sim'`` the sub-stages
-                         and the selected operators launch their kernels, on ``'reference'`` they run their
-                         NumPy references
+    device               the Sim's device code: ``'reference'`` (cpu), ``'sim'`` or ``'trn'``; on ``'sim'`` and
+                         ``'trn'`` the sub-stages and the selected operators launch their kernels, on
+                         ``'reference'`` they run their NumPy references
     nnode                grid nodes per environment
     frame                the exchanged batch: inputs, history at the start of the step, scratch so far
     active               particles that have a grid stencil this step, (nenv, nparticle)

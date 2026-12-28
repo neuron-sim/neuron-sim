@@ -80,8 +80,8 @@ CASES = {
 REFERENCES = {'environment_lighting': 'environment_light'}
 
 
-def _simulated(source, options):
-    sim = Sim(source, nenv=2, device='sim')
+def _simulated(source, options, device='sim'):
+    sim = Sim(source, nenv=2, device=device)
     sim.write(qvel=np.tile(np.linspace(.2, .6, sim._model.nv, dtype=np.float32), (2, 1)))
     sim.attach(options)
     return sim
@@ -126,8 +126,15 @@ def _agree(name, actual, expected):
 @pytest.mark.simulator
 @pytest.mark.parametrize('case', sorted(CASES))
 def test_host_pass_operator_on_simulator(case):
+    check(case, 'sim')
+
+
+def check(case, device, steps=2):
+    """Step the case ``steps`` times on ``device`` (``'sim'`` or ``'trn'``) with the checks of the module docstring;
+    returns the Sim and the published images (or the term's frame) after every step."""
     (source, options), entries, built = CASES[case]
-    sim = _simulated(source, options)
+    sim = _simulated(source, options, device)
+    frames = []
     run, build, launch, place = ops.run, ops.build, executor.launch, wiring_render_instances.place
     calls, kernels, launches, placed = [], [], [], []
 
@@ -151,8 +158,11 @@ def test_host_pass_operator_on_simulator(case):
         placed.append((args, kwargs, result))
         return result
 
-    for _ in range(2):
-        before = posed(sim) if case == 'raster_clip' else None
+    # the posed state is read from the host batch; on trainium the batch is resident, and its images are compared
+    # with the simulator's, which this check covers
+    clip = case == 'raster_clip' and device == 'sim'
+    for _ in range(steps):
+        before = posed(sim) if clip else None
         with contextlib.ExitStack() as stack:
             stack.enter_context(mock.patch.object(ops, 'run', run_recorded))
             stack.enter_context(mock.patch.object(ops, 'build', build_recorded))
@@ -166,25 +176,33 @@ def test_host_pass_operator_on_simulator(case):
                     mock.patch.object(module, function, wraps=getattr(module, function))))
             sim.step()
         assert all(counter.call_count == 0 for counter in references), [c.call_count for c in references]
-        if case == 'raster_clip':
+        if clip:
             expected = ops.reference('raster_clip')(sim._model, before, CLIP)
             images = sim.read('raster_depth', 'raster_geomid')
             np.testing.assert_array_equal(images['raster_geomid'], expected.raster_geomid)
             _agree(case, {'depth': images['raster_depth']}, {'depth': expected.raster_depth})
+        frames.append(_published(sim, case))
     assert {name for name, *_ in calls} == set(entries), calls
-    assert all(device == 'sim' for *_, device, _ in calls)
+    assert all(called == device for *_, called, _ in calls)
     assert set(kernels) == set(built), kernels
     segments = {segment for segment, _ in launches}
     assert set(entries) | set(built) <= segments | {'environment_lighting'}, segments
-    assert launches and {device for _, device in launches} == {'sim'}, launches
+    assert launches and {launched for _, launched in launches} == {device}, launches
     for name, args, kwargs, _, result in calls:
         expected = ops.reference(REFERENCES.get(name, name))(*args, **kwargs)
         _agree(name, result, expected)
     for args, kwargs, result in placed:
-        _, device, xpos, xmat, table, visible = (*args, *kwargs.values())
-        assert device == 'sim'
+        _, called, xpos, xmat, table, visible = (*args, *kwargs.values())
+        assert called == device
         expected = ops.reference('render_instances')(xpos, xmat, visible=visible, **table)
         _agree('render_instances', result, expected)
-    state = sim.read('raster_rgb')['raster_rgb'] if case != 'environment_lighting' else \
-        sim.solver('render').read('render_rgb')['render_rgb']
-    assert np.isfinite(state).all()
+    rgb = 'render_rgb' if case == 'environment_lighting' else 'raster_rgb'
+    assert all(np.isfinite(state[rgb]).all() for state in frames)
+    return sim, frames
+
+
+def _published(sim, case):
+    """The published images, and for the environment_light term the frame it wrote."""
+    if case == 'environment_lighting':
+        return sim.solver('render').read('render_rgb')
+    return sim.read(*IMAGES)

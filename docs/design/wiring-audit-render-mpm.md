@@ -60,6 +60,45 @@ per-phase deposits of `mpm_particle_grid`, which has no kernel role.
 - Chip reruns: `tests/chip/mpm/test_step_ports_on_device.py`, `tests/chip/mpm/test_host_operators_on_device.py`,
   `tests/chip/render/test_host_passes_on_device.py`. Not yet run on a chip.
 
+## Follow-up 2026-12-28: trainium
+
+The fix above ran the host compositions' kernels on the simulator only; attach still refused the MPM host
+advance and the render selections on trainium. That refusal is now lifted where the runtime can run the host
+composition next to the resident program:
+
+- MPM: `Implementation.resident_host` (neuron_sim/runtime/plan.py). On trainium `launcher._run_host_extension`
+  reads the advance's ports from the resident batch, runs `advance.run` on the host (its stages launch their
+  kernels as standalone operator launches) and writes the outputs back. The refusal in
+  `neuron_sim/mpm/solver.py` attach is gone. All 39 stages of the simulator tests step 3 times on the simulated
+  trainium bit for bit like the simulator (tests/mpm/wiring/test_host_advance_trainium.py).
+- Render: `launcher._run_host_pass` runs a `RenderChain.host` pass between the resident passes, on a host copy of
+  the batch with the current frame's images, and puts its images back as stored batches. The lighting inserts,
+  texture lookups, clip, msaa and the environment_light term attach on trainium; 11 cases step twice bit for bit
+  like the simulator (tests/render/wiring/test_host_passes_trainium.py). Still refused, with reasons: shadow maps
+  (with them the cascade fits), `spotlight="shadow_map"`, clip next to shadows (the trainium shadow program
+  renders its frame without clip planes), projector_light.
+- `_ports.own_batches` joins the tiles of a kernel spread over several partitions (`adapters._join`) as well as
+  the `(128, G)` tiles.
+- Render tables (`light_profiles`, `decals`, `texture_tables`) are checked at attach by building the lookup
+  kernel for one tile (neuron_sim/render/wiring/capacity.py); the bytes are those the step's build reports.
+
+The C rows of the shadow maps stay C. Bytes per partition of their kernels, a tile of 64 samples and one light
+(one partition holds 212,984; a number above it is where the build stopped, a lower bound):
+
+| kernel | 64 | 96 | 128 | 192 | 256 |
+|---|---|---|---|---|---|
+| shadow_depth_pass (12 faces) | 90,888 | 172,808 | 262,764 | 295,532 | 262,764 |
+| shadow_filter | 25,160 | 45,640 | 74,312 | 156,232 | 262,976 |
+| shadow_receiver | 48,348 | 68,828 | 97,500 | 179,420 | 263,744 |
+| soft_shadow | 67,660 | 88,140 | 116,812 | 198,732 | 262,976 |
+| cascade_shadow | 53,016 | 73,496 | 102,168 | 184,088 | 263,244 |
+| spotlight_shading | 38,028 | 58,508 | 87,180 | 169,100 | 266,104 |
+| point_shadow (6 faces) | 158,976 | 225,024 | 397,056 | 888,576 | 1,576,704 |
+
+At 256 the float32 map alone is 262,144 bytes, so no layout of one map per partition fits; the default size needs
+a kernel that splits the map across launches or partitions (the depth pass over texel bands, the lookups gathering
+from a band). That is a kernel change, outside a wiring fix.
+
 ## Sites
 
 ### render

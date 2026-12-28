@@ -6,9 +6,10 @@ step (clip planes, lighting inserts and variants). render_msaa_resolve then aver
 into the published ``raster_rgb``: a covered sample gives its lit colour, an uncovered one black, as the step
 publishes a miss. ``raster_depth``, ``raster_geomid`` and ``raster_normal`` stay the pixel-centre images of the
 step's raster pass; with texture, the texture step modulates the resolved colour at the pixel centre. The
-shadow step keeps its pixel-centre frame. On the host only: on reference, and on sim, where render_light_step runs
-its reference on the host (``RenderChain.host``); on sim the inserts and variants of the sample frames and the
-resolve itself launch their kernels (render_msaa_resolve on tiles of pixels).
+shadow step keeps its pixel-centre frame. On the host only: on reference, and on sim and trn, where
+render_light_step runs its reference on the host (``RenderChain.host``; on trn between the resident passes); on sim
+and trn the inserts and variants of the sample frames and the resolve itself launch their kernels
+(render_msaa_resolve on tiles of pixels).
 
 ``samples`` is an int: 1 one sample at the pixel centre (the step as it is), n > 1 an n-by-n grid of sample
 positions per pixel; or (S,2) sample positions (x, y) inside the pixel, right and down from its top-left

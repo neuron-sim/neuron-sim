@@ -139,20 +139,28 @@ def advect(step, position, velocity, valid):
 def own_batches(kernel, device, nenv, ports, **like):
     """Launch ``kernel``, whose ``batches`` takes the reference's arrays as they are (it broadcasts and checks them
     itself, a scalar ``dt`` included), on ``device`` with ``ports`` by name; returns the outputs named in ``like``
-    shaped as :func:`shaped` does."""
+    shaped as :func:`shaped` does.
+
+    Each output tile is put back into one row per environment of its batch as ``ops.launch`` does it: the
+    ``(128, G, ...)`` tile of a kernel that packs G environments per partition, or the stored rows of a kernel
+    that spreads one environment over P partitions (``kernel.placement(port).join``, with the tail of the input
+    port of the same name when there is one)."""
     from types import SimpleNamespace
 
+    from neuron_sim.ops import adapters
     from neuron_sim.runtime import executor
 
+    wide = getattr(kernel, 'partitions', 1) != 1
     chunks = {name: [] for name in kernel.writes}
     with executor.using(device) as scope:
         for batch in kernel.batches(SimpleNamespace(nenv=nenv, **ports)):
             outputs = kernel.simulate_batch(*batch)
             for name, tile in zip(kernel.writes, outputs if isinstance(outputs, tuple) else (outputs,), strict=True):
-                # one row per environment of the batch, as ops.launch gives them
-                tile, envs = np.asarray(tile), 128 * kernel.G
-                chunks[name].append(tile.reshape(envs, *tile.shape[2:]) if tile.shape[:2] == (128, kernel.G)
-                                    else tile.reshape(envs, -1))
+                if wide:
+                    host = ports.get(name)
+                    chunks[name].append(adapters._join(kernel, name, tile, None if host is None else np.asarray(host)))
+                else:
+                    chunks[name].append(adapters._per_environment(tile, kernel.G))
     if device == 'trn' and not scope.launches:
         raise ops.DeviceUnavailable(f'{kernel.segment}: device="trainium" was asked for but no kernel launch reached '
                                     'the device')
