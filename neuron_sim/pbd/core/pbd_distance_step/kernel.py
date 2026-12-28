@@ -1,4 +1,4 @@
-"""Fused float32 PBD step with a static Jacobi projection schedule."""
+"""Fused float32 PBD step with a static Jacobi projection schedule, averaged per particle."""
 
 import nki
 import nki.isa as nisa
@@ -15,6 +15,20 @@ from neuron_sim.types import Binding
 BINDING = Binding('pbd_distance_step',
                   ('timestep', 'position', 'velocity', 'acceleration', 'inv_mass', 'valid',
                    'rest_length', 'constraint_valid'), ('predicted_position', 'position', 'velocity'))
+
+
+def _average(cx, total, count):
+    """Divide each particle's gathered sum by its pair count (one where none), as ``total * (1 / count)`` with
+    the correctly rounded reciprocal the reference takes."""
+    hits = cx.binary('copy', count)
+    none = cx.binary('le', hits, 0.)
+    cx.issue('add', hits, hits, none)
+    cx.release(none)
+    inverse = cx.binary('recip_exact', hits)
+    cx.release(hits)
+    for axis in range(3):
+        cx.issue('mul', total.cols(axis), total.cols(axis), inverse)
+    cx.release(inverse)
 
 
 def _project(cx, particles, pairs, iterations, weights):
@@ -39,6 +53,7 @@ def _project(cx, particles, pairs, iterations, weights):
         pbd_distance.emit(cx, pairs, ())
         cx.fields = dict(invmass=weights, first=first, second=second, solvable=solvable, total=total, count=count)
         pbd_correction_gather.emit(cx, (particles, pairs), ())
+        _average(cx, total, count)
         cx.issue('add', position, position, total)
     cx.fields = fields
     for tile in (active, first, second, solvable, total, count):

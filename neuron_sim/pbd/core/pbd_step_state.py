@@ -53,7 +53,8 @@ class Plan:
         Node slots of each angle and area row (mixed mode only).
     schedule : sequence, optional
         Sweeps of the mixed mode, in order; each sweep is a sequence of synchronous groups of family names
-        (``'distance'``, ``'angle'``, ``'area'``) projected together.
+        (``'distance'``, ``'angle'``, ``'area'``) projected together: each node moves by the mean of the
+        corrections of its solved rows in the group (mode ``'distance'`` does the same in every round).
     mode : str, optional
         ``'mixed'`` (default), ``'distance'``, ``'compliant'``, ``'frame'`` or ``'batch'``.
     iterations : int, optional

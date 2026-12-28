@@ -49,7 +49,11 @@ def pbd_mixed_schedule(timestep, position, velocity, acceleration, inv_mass, val
     Targets are length, cosine (middle vertex) and unsigned area respectively.
     schedule[round][group] contains distinct family names. Groups commit in
     order; within one group sum all corrections in distance, angle, area then
-    row order, without averaging. Empty groups and omitted families are legal.
+    row order, then divide each node's sum by the number of solved rows of the
+    group that move it (times the reciprocal of that count). A plain sum
+    over-shoots wherever a node has several rows (factor up to its row count),
+    which on a cloth mesh is a divergent iteration. Empty groups and omitted
+    families are legal.
 
     Multipliers (E,C) start at zero each step. Residuals (E,round,C) measure
     geometry minus target after all commits, even for fixed constraints. Masked
@@ -80,6 +84,7 @@ def pbd_mixed_schedule(timestep, position, velocity, acceleration, inv_mass, val
         residual[name] = np.zeros((len(position), len(schedule), len(endpoints)), dtype=dtype)
 
     total = np.zeros_like(projected)
+    count = np.zeros(projected.shape[:-1], dtype=dtype)
     for sweep, groups in enumerate(schedule):
         for group in groups:
             members = set(group)
@@ -88,6 +93,7 @@ def pbd_mixed_schedule(timestep, position, velocity, acceleration, inv_mass, val
             if not members:
                 continue
             total.fill(0)
+            count.fill(0)
             for name in families:
                 if name not in members:
                     continue
@@ -102,6 +108,8 @@ def pbd_mixed_schedule(timestep, position, velocity, acceleration, inv_mass, val
                 # is NaN and would move every endpoint, fixed ones included.
                 contribution = (change[:, None] * weights)[..., None] * gradient
                 np.add.at(total, nodes, np.where((response > 0)[:, None, None], contribution, 0))
+                np.add.at(count, nodes, np.where((response > 0)[:, None] & (weights > 0), 1, 0).astype(dtype))
+            total *= np.reciprocal(np.maximum(count, 1))[..., None]
             np.add(projected, total, out=projected, where=total != 0)
         for name, (nodes, _, target, _, (env, slot)) in rows.items():
             residual[name][env, sweep, slot] = _geometry(name, projected[nodes], target)[0]

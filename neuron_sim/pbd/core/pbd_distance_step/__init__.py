@@ -4,7 +4,7 @@ from neuron_sim.ops.operator import Operator
 
 OPERATOR = Operator(
     name="pbd_distance_step",
-    summary="One PBD step of prediction, Jacobi distance projections with gathered sums and velocity recovery.",
+    summary="One PBD step of prediction, Jacobi distance projections averaged per particle and velocity recovery.",
     reference=("DistanceStep", "pbd_distance_step"),
     kernel=("build", "BINDING", "emit"),
     static=(),

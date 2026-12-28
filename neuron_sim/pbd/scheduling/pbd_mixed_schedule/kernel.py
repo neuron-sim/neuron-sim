@@ -49,7 +49,7 @@ def _geometry(cx, family, nodes, active, rest):
     return gap, gradients
 
 
-def _project(cx, group, family, nodes, active, weights, rest, alpha, previous, change, total):
+def _project(cx, group, family, nodes, active, weights, rest, alpha, previous, change, total, count):
     hits = cx.binary('ge', group, family)
     upper = cx.binary('lt', group, family + 1)
     cx.issue('mul', hits, hits, upper)
@@ -93,6 +93,11 @@ def _project(cx, group, family, nodes, active, weights, rest, alpha, previous, c
         cx.issue('copy', gradient, masked)
         cx.issue('fill', masked, masked, 0.)
     cx.release(masked)
+    for row, endpoints in enumerate(nodes):
+        solved = enabled.rows(row, 1)
+        for index in endpoints:
+            hits = count.rows(int(index), 1)
+            cx.issue('add', hits, hits, solved)
     cx.release(enabled)
     for weight, gradient in zip(weights, gradients, strict=True):
         share = cx.binary('mul', change, weight)
@@ -104,6 +109,18 @@ def _project(cx, group, family, nodes, active, weights, rest, alpha, previous, c
             cx.issue('add', dest, dest, gradient.rows(row, 1))
     for gradient in gradients:
         cx.release(gradient)
+
+
+def _average(cx, total, hits):
+    """Divide each node's summed correction by its solved row count (one where none), as
+    ``total * (1 / count)`` with the correctly rounded reciprocal the reference takes."""
+    none = cx.binary('le', hits, 0.)
+    cx.issue('add', hits, hits, none)
+    cx.release(none)
+    inverse = cx.binary('recip_exact', hits)
+    for axis in range(3):
+        cx.issue('mul', total.cols(axis), total.cols(axis), inverse)
+    cx.release(inverse)
 
 
 def _sweep(cx, topology, rounds, groups, mass):
@@ -133,12 +150,15 @@ def _sweep(cx, topology, rounds, groups, mass):
         for index in range(groups):
             group = cx.binary('copy', fields['schedule'].rows(sweep * groups + index, 1))
             total = cx.binary('fill', position, 0.)
+            hits = cx.binary('fill', mass, 0.)
             change = cx.temp(count, 1)
             for family, nodes, start, active, weights, rest in families:
                 size = len(nodes)
                 _project(cx, group, family, nodes, active, weights, rest, alpha.rows(start, size),
-                         multiplier.rows(start, size), change.rows(start, size), total)
+                         multiplier.rows(start, size), change.rows(start, size), total, hits)
             cx.issue('add', multiplier, multiplier, change)
+            _average(cx, total, hits)
+            cx.release(hits)
             updated = cx.binary('add', position, total)
             cx.issue('copy_if', position, updated, total)
             for tile in (updated, total, change, group):
