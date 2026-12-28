@@ -21,7 +21,7 @@ This file is generated from those headers by `python3 tools/check_release.py --w
   - Copyright 2024 DeepMind Technologies Limited
   - Copyright 2025 DeepMind Technologies Limited
   - Copyright 2026 DeepMind Technologies Limited
-- Adapted files: 423 in the package, 156 in the tests (the tests are not part of the installed package)
+- Adapted files: 423 in the package, 166 in the tests (the tests are not part of the installed package)
 
 | File | Upstream files |
 |---|---|
@@ -514,6 +514,10 @@ This file is generated from those headers by `python3 tools/check_release.py --w
 | `tests/runtime/test_weld_jdotv_rotation.py` | src/engine/engine_core_constraint.c (MuJoCo 4.1.0). |
 | `tests/scenarios/test_equality_aref_velocity_parity.py` | src/engine/engine_core_constraint.c (MuJoCo 4.1.0). |
 | `tests/sensors/contact/test_boxstack_mindist_force.py` | src/engine/engine_sensor.c (MuJoCo 4.1.0). |
+| `tests/sensors/contact/test_contact_dual_reduction.py` | src/engine/engine_sensor.c (MuJoCo 4.1.0). |
+| `tests/sensors/contact/test_contact_maxforce_refresh.py` | src/engine/engine_sensor.c (MuJoCo 4.1.0). |
+| `tests/sensors/contact/test_contact_nearest_readout.py` | src/engine/engine_sensor.c (MuJoCo 4.1.0). |
+| `tests/sensors/contact/test_contact_sensor_max_record.py` | src/engine/engine_sensor.c (MuJoCo 4.1.0). |
 | `tests/sensors/contact/test_contact_sensor_none_capped.py` | src/engine/engine_sensor.c (MuJoCo 4.1.0). |
 | `tests/sensors/contact/test_contact_sensor_reversed_pair.py` | src/engine/engine_sensor.c (MuJoCo 4.1.0). |
 | `tests/sensors/contact/test_contact_sensor_torque_rows.py` | src/engine/engine_sensor.c (MuJoCo 4.1.0). |
@@ -522,6 +526,7 @@ This file is generated from those headers by `python3 tools/check_release.py --w
 | `tests/sensors/core/test_sensor_acc_frame.py` | mjx/mujoco/mjx/_src/sensor_test.py (MuJoCo 4.1.0). |
 | `tests/sensors/core/test_sensor_acc_scalar.py` | mjx/mujoco/mjx/_src/sensor_test.py (MuJoCo 4.1.0). |
 | `tests/sensors/core/test_sensor_vel_scalar.py` | mjx/mujoco/mjx/_src/sensor_test.py (MuJoCo 4.1.0). |
+| `tests/solver/cg/test_cg_history_direction.py` | src/engine/engine_solver.c (MuJoCo 4.1.0). |
 | `tests/solver/cg/test_cg_iteration.py` | src/engine/engine_solver.c, mujoco_warp/_src/solver.py. |
 | `tests/solver/cg/test_cg_round_handoff_behaviour.py` | src/engine/engine_solver.c, mujoco_warp/_src/solver.py (MuJoCo 4.1.0). |
 | `tests/solver/cg/test_solve_cg_cases.py` | src/engine/engine_solver.c, mujoco_warp/_src/solver.py (MuJoCo 4.1.0). |
@@ -542,6 +547,7 @@ This file is generated from those headers by `python3 tools/check_release.py --w
 | `tests/solver/linesearch/test_linesearch_derivative_sum_behaviour.py` | src/engine/engine_solver.c (MuJoCo 4.1.0). |
 | `tests/solver/linesearch/test_linesearch_mass_cost_replay.py` | src/engine/engine_solver.c. |
 | `tests/solver/linesearch/test_linesearch_mass_derivatives.py` | src/engine/engine_solver.c (MuJoCo 4.1.0). |
+| `tests/solver/linesearch/test_linesearch_round_budget.py` | src/engine/engine_solver.c (MuJoCo 4.1.0). |
 | `tests/solver/linesearch/test_linesearch_row_rate.py` | src/engine/engine_solver.c (MuJoCo 4.1.0). |
 | `tests/solver/linesearch/test_linesearch_score_sum_replay.py` | src/engine/engine_solver.c (MuJoCo 4.1.0). |
 | `tests/solver/linesearch/test_linesearch_trace.py` | src/engine/engine_solver.c (MuJoCo 4.1.0). |
@@ -557,6 +563,7 @@ This file is generated from those headers by `python3 tools/check_release.py --w
 | `tests/solver/linesearch/test_second_direction_mass.py` | mjx/mujoco/mjx/_src/solver.py, src/engine/engine_solver.c (MuJoCo 4.1.0). |
 | `tests/solver/linesearch/test_solver_linesearch.py` | mjx/mujoco/mjx/_src/solver_test.py (MuJoCo 4.1.0). |
 | `tests/solver/newton/test_friction_pyramid_direction.py` | src/engine/engine_solver.c (MuJoCo 4.1.0). |
+| `tests/solver/newton/test_newton_accepted_curvature.py` | src/engine/engine_core_constraint.c (MuJoCo 4.1.0). |
 | `tests/solver/newton/test_newton_budget_stop.py` |  |
 | `tests/solver/newton/test_newton_commit_point.py` |  |
 | `tests/solver/newton/test_newton_committed_gradient.py` | src/engine/engine_solver.c (MuJoCo 4.1.0). |
@@ -588,6 +595,9 @@ This file is generated from those headers by `python3 tools/check_release.py --w
 | `tests/solver/newton_directions/test_newton_initial_limit_direction_behaviour_2.py` | src/engine/engine_solver.c (MuJoCo 4.1.0). |
 | `tests/solver/newton_directions/test_newton_initial_limit_direction_behaviour_3.py` | src/engine/engine_solver.c (MuJoCo 4.1.0). |
 | `tests/solver/newton_directions/test_newton_initial_limit_direction_behaviour_4.py` |  |
+| `tests/solver/newton_directions/test_newton_mixed_next_direction.py` |  |
+| `tests/solver/postconstraint/test_leaf_tendon_user_internal.py` | src/engine/engine_core_smooth.c (MuJoCo 4.1.0). |
+| `tests/solver/postconstraint/test_nonleaf_postconstraint_force.py` | src/engine/engine_core_smooth.c (MuJoCo 4.1.0). |
 | `tests/solver/postconstraint/test_post_leaf_force_balance.py` | src/engine/engine_core_smooth.c (MuJoCo 4.1.0). |
 | `tests/solver/postconstraint/test_postconstraint_internal_tree.py` | src/engine/engine_core_smooth.c (MuJoCo 4.1.0). |
 | `tests/solver/postconstraint/test_postconstraint_leaf_external_force.py` | src/engine/engine_core_smooth.c (MuJoCo 4.1.0). |
