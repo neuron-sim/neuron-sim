@@ -1,6 +1,7 @@
 """tgs_frame_warmstart with Options(method="tgs", tgs_warmstart=True): history and seeded frame against it."""
 
 import numpy as np
+import pytest
 from numpy.testing import assert_allclose, assert_array_equal
 
 from neuron_sim import ops
@@ -61,3 +62,15 @@ def test_tgs_frame_warmstart_two_frames():
 
     sim.step()
     check_commit(sim, *committed(state, tgs_contact_joint(**args, seed=seed)))
+
+
+@pytest.mark.simulator
+def test_tgs_frame_warmstart_on_simulator():
+    """On the simulator tgs_frame_warmstart (tgs_warmstart=True) and its save_frame_history entry launch their
+    kernels (built at least once per run, never their NumPy references); on cpu the reverse. After two steps qpos
+    and qvel are the cpu Sim's within 16 float32 eps of 1 + |value|, the bound of their kernel tests, and the steps
+    moved qvel by more than that bound."""
+    from tests.solver.wiring._tgs_device import check_device
+
+    check_device(RESTING, [Options(method='tgs', tgs_warmstart=True, tgs_anchor_tol=TOLERANCE, **SETTINGS)],
+                 ['tgs_frame_warmstart', ('tgs_frame_warmstart', 'save_frame_history')], qpos=QPOS, qvel=QVEL)

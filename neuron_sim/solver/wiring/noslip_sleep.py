@@ -76,8 +76,12 @@ def check(model, bodies):
     return column, np.where(mapped, column[np.maximum(bodies, 0)], -1)
 
 
-def step(model, data, *, column, slot, slip_threshold):
-    """Correction hook of the NoSlip schedule: the solve's fields and the correction's own sleep result."""
+def step(model, data, *, device, column, slot, slip_threshold):
+    """Correction hook of the NoSlip schedule: the solve's fields and the correction's own sleep result.
+
+    The correction runs on ``device`` (the Sim's: its NumPy reference on ``"cpu"``, its kernel on
+    ``"simulator"``).
+    """
     state, args, linear, angular, load, valid = _noslip.solved(model, data)
     nenv, ncon = valid.shape
     count = model.nv // 6
@@ -97,11 +101,11 @@ def step(model, data, *, column, slot, slip_threshold):
     velocity = np.pad(_noslip.velocity(state, data).reshape(nenv, count, 6), ((0, 0), (0, 1), (0, 0)))
     body = np.where(valid[..., None], column[np.maximum(args['body_id'], 0)], count)
     seed = np.where(valid[..., None], load[..., 1:3], 0)
-    result = ops.reference('noslip_sleep')(
-        labels, np.broadcast_to(dynamic, (nenv, count + 1)).copy(), asleep, quiet, velocity, body, valid,
+    result = ops.run(
+        'noslip_sleep', labels, np.broadcast_to(dynamic, (nenv, count + 1)).copy(), asleep, quiet, velocity, body, valid,
         np.where(valid, load[..., 0], 0), np.where(valid, data.contact_friction[..., 0], 0),
         np.pad(jacobian, ((0, 0), (0, 0), (0, 0), (0, 6))), np.pad(response, ((0, 0), (0, 0), (0, 6), (0, 0))),
-        seed, np.zeros_like(seed), model.opt.noslip_iterations, slip_threshold)
+        seed, np.zeros_like(seed), int(model.opt.noslip_iterations), slip_threshold, device=device)
     change = result.tangent_impulse - seed
     moved = np.repeat(result.active[:, :count], 6, axis=1)
     updates = _noslip.commit(state, data, np.where(moved, np.einsum('eckv,eck->ev', jacobian, change), 0), change)

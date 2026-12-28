@@ -8,6 +8,10 @@ the sleep step decides and commits. Unmapped, fixed and sleeping bodies keep the
 solve's NoSlip writes are committed where the sleep environment is neither reset nor held for a bad
 state. The sleep step runs inside the NoSlip schedule, so no separate sleep advance is declared: the
 sleep fields are state of the NoSlip extension, which is their only writer.
+
+The whole pass runs on the Sim's device: on ``"cpu"`` the operator's NumPy reference, on ``"simulator"`` its
+kernel (one program: noslip_step, the Euler integration and the sleep step), built once per model and sleep
+configuration and launched with ``ops.launch`` on the hook's ports.
 """
 
 from types import SimpleNamespace
@@ -39,7 +43,7 @@ def check(model, bodies):
         raise OptionsError(f'solver Options.sleep: {NAME}: sleep bodies name model bodies beyond {model.nbody - 1}')
 
 
-def step(model, data, *, config, bodies):
+def step(model, data, *, device, config, bodies):
     """Correction hook of the NoSlip schedule: the solve's NoSlip fields and the committed sleep fields."""
     nenv, dtype = data.qvel.shape[0], data.qvel.dtype
     mapped = bodies >= 0
@@ -53,10 +57,24 @@ def step(model, data, *, config, bodies):
     batch = _Batch(nenv, dtype, **fields, mapped=np.broadcast_to(mapped, (nenv, len(bodies))).copy(),
                    body_jacobian=jacobian)
     linked = SimpleNamespace(**vars(config), solve=model)
-    result = ops.reference('sleep_after_noslip')(linked, batch)
+    result = (ops.reference('sleep_after_noslip')(linked, batch) if device == 'reference'
+              else _launch(model, config, linked, batch, device))
     updates = {'sleep_' + name: getattr(result, name) for name in PORTS.writes}
     updates.update((name, getattr(result, 'solve_' + name)) for name in SOLVE_WRITES)
     return updates
+
+
+def _launch(model, config, linked, batch, device):
+    """The kernel of the pass on ``device``, built once per model and sleep configuration; ``batch`` with the
+    outputs written back in its own shapes and dtypes."""
+    kernel = model.cache(('sleep_after_noslip wiring', config), lambda: ops.build('sleep_after_noslip', linked))
+    names = kernel.reads if kernel.input_names is None else kernel.input_names
+    outputs = ops.launch(kernel, device=device, **{name: getattr(batch, name) for name in names})
+    values = {}
+    for name, value in outputs.items():
+        template = getattr(batch, name)
+        values[name] = value.reshape(template.shape).astype(template.dtype)
+    return batch.replace(**values)
 
 
 def carry(model, batch):

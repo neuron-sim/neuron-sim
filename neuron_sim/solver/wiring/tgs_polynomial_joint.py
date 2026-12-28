@@ -15,7 +15,8 @@ def run(sim, qpos, qvel, eq_active, qLD, qLDiagInv, *, substeps, iterations):
     simulation. A joint equality on one joint only is refused. The inverse mass is the diagonal of
     ``M^-1`` on the coupled DOFs, from the factored mass matrix of the last computed positions
     (``qLD``, ``qLDiagInv``); the operator takes one weight per coordinate. The step advances the
-    positions. Returns the new ``qvel`` with the operator's ``PolynomialJointTrace``.
+    positions. The operator runs on the Sim's device (its kernel on ``"simulator"`` and ``"trainium"``).
+    Returns the new ``qvel`` with the operator's ``PolynomialJointTrace``.
     """
     dtype = qvel.dtype
     model = sim._model.cast(dtype)
@@ -30,12 +31,12 @@ def run(sim, qpos, qvel, eq_active, qLD, qLDiagInv, *, substeps, iterations):
     used = np.unique(np.concatenate((first, second)))
     qpos_address, dof_address = _coordinates.scalar_joints(model, used, 'tgs_polynomial_joint')
     pairs = np.stack((np.searchsorted(used, first), np.searchsorted(used, second)), axis=1)
-    result = ops.reference('tgs_polynomial_joint')(
-        qpos[:, qpos_address], qvel[:, dof_address],
+    result = ops.run(
+        'tgs_polynomial_joint', qpos[:, qpos_address], qvel[:, dof_address],
         _coordinates.inverse_mass_diagonal(model, qLD, qLDiagInv, dof_address, 'tgs_polynomial_joint',
                                             sim), pairs,
         model.eq_data[ids, :5], model.opt.timestep, int(substeps), int(iterations),
-        eq_active=eq_active[:, ids], qpos0=model.qpos0[qpos_address])
+        eq_active=eq_active[:, ids], qpos0=model.qpos0[qpos_address], device=sim._device)
     velocity = qvel.copy()
     velocity[:, dof_address] = result.qvel[..., -1]
     return {'qvel': velocity, 'trace': result}

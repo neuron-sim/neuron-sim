@@ -9,6 +9,7 @@ from neuron_sim.sim import Sim
 from neuron_sim.solver.sleep.sleep_commit.reference import SleepState
 from neuron_sim.solver.solver import Options, Sleep
 from tests.solver.sleep.test_step_sleep_behaviour import PARAMS, XML
+from tests.solver.wiring import _sleep_device
 
 
 def asleep():
@@ -45,3 +46,24 @@ def test_sleep_gravity_change_wakes_on_new_field():
 def test_sleep_gravity_change_needs_gravity():
     with pytest.raises(ValueError, match='sleep.gravity'):
         Sim(XML, 1, 'reference', options=(Options(sleep=Sleep(nbody=1, **PARAMS), terms=('sleep_gravity_change',)),))
+
+
+@pytest.mark.simulator
+def test_sleep_gravity_change_on_simulator():
+    """On the simulator the term builds the sleep_gravity_change kernel and never calls its NumPy reference; the
+    woken bodies, kept field and loads agree with the cpu Sim's (tests.solver.wiring._sleep_device)."""
+    names = ('sleeping', 'quiet_time', 'qvel', 'qacc_warmstart', 'wake_request', 'previous_gravity', 'load')
+
+    def make(device):
+        sleep = Sleep(nbody=3, gravity=True, initial=asleep(), **PARAMS)
+        return Sim(XML, 1, device, options=(Options(sleep=sleep, terms=('sleep_gravity_change',)),))
+
+    def act(sim):
+        sim.step()
+        sim.solver('solver').write(gravity=np.array([[0, 0, -8]], np.float32))
+        sim.step()
+
+    results = _sleep_device.check(('sleep_gravity_change',), make, act,
+                                 lambda sim, _: sim.solver('solver').read(*names))
+    assert_array_equal(results['sim']['sleeping'], [[False, False, False]])
+    assert_array_equal(results['sim']['load'][0, 1:, 2], [-16, -32])

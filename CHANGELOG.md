@@ -155,6 +155,15 @@ release is made.
   `"trainium"` the cable goes on from its last commit, as a bind with no change would. With a bind after every
   step (`scene.step`, `advance`) the trainium cable gives the simulator's commit over 20 steps, checked on trainium
   code whose launches run in the NKI simulator; the chip test has not run yet.
+- The solver, sensor and rigid-load glue ran the NumPy reference of its operator on every device: 55 solver operators
+  (the hooks of the PGS, TGS, NoSlip and sleep variants of `ns.solver.Options`, its terms and tools), the
+  nine in-step sensor operators of `ns.sensors.Options` (noise, drift, calibration, ...), five sensor queries
+  (`actuator_work_view`, `drive_tracking_view`, `group_observation_stats`, `joint_load_envelope`,
+  `support_phase_view`) and the rigid load terms `disturbance_event` and `impulse_envelope`. On `"simulator"` they
+  now run the operator's kernel (`ops.run` on the Sim's device, or `ops.build` and `ops.launch` on its ports) and
+  never its reference; the host solve the hooks run in is unchanged. `tgs_joint_loss` and `tgs_distance_range`
+  still run their reference (their kernels take no starting impulse). Checked against cpu on the simulator; the
+  chip tests have not run yet. `docs/design/wiring-audit-solver-sensors.md` lists every call site.
 
 ## [0.1.0] - 2026-12-28
 

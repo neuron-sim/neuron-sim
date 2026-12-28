@@ -1,11 +1,12 @@
 """noslip_anchor_history in place of noslip_step with Options(noslip="anchor_history"): force and anchors against the operator."""
 
 import numpy as np
+import pytest
 from numpy.testing import assert_allclose, assert_array_equal
 
 from neuron_sim import ops
 from neuron_sim.solver.solver import Options
-from tests.solver.wiring.test_noslip_sweep import ITERATIONS, solved, stepped
+from tests.solver.wiring.test_noslip_sweep import ITERATIONS, on_device, solved, stepped
 from tests.solver.wiring.test_pgs_anisotropic import generalized
 
 
@@ -31,3 +32,8 @@ def test_noslip_anchor_history_first_frame():
     assert_allclose(kept['noslip_anchor_local'], result.history.anchor, rtol=1e-6, atol=1e-9)
     sim.step()
     assert sim.solver('solver').read('noslip_anchor_valid')['noslip_anchor_valid'].shape == (1, slots)
+
+
+@pytest.mark.simulator
+def test_noslip_anchor_history_on_simulator():
+    on_device('noslip_anchor_history', Options(method='newton', noslip_iterations=ITERATIONS, noslip='anchor_history'))

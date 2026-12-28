@@ -44,17 +44,28 @@ def fields(model, parameters):
             'sensor_imu_walk_sample': ((6,), 'real', 0)}
 
 
-def advance(model, data, raw, parameters):
+def advance(model, data, raw, parameters, device):
+    """On ``"reference"`` the operator's NumPy reference; on ``"sim"`` its kernel (no array-level entry: built
+    once with ``ops.build`` and launched on its ports with ``ops.launch``)."""
     dtype, channels = raw.dtype, parameters['channels']
     flags = np.zeros(data.nenv, np.bool_)
     ideal = raw[:, channels]
     # An environment whose six readings are not all finite (its state blew up) keeps them unchanged and
     # takes no white sample; its bias still walks. The other environments step as usual.
     valid = np.isfinite(ideal).all(axis=1)
-    result = ops.run(NAME, ideal, data.sensor_imu_bias, data.sensor_imu_white_sample,
-                     data.sensor_imu_walk_sample, np.full(data.nenv, model.opt.timestep, dtype),
-                     *(parameters[name].astype(dtype) for name in ('density', 'walk_scale', 'mixing')),
-                     paused=flags, valid=valid, reset=flags, device='reference')
+    arguments = (ideal, data.sensor_imu_bias, data.sensor_imu_white_sample, data.sensor_imu_walk_sample,
+                 np.full(data.nenv, model.opt.timestep, dtype),
+                 *(parameters[name].astype(dtype) for name in ('density', 'walk_scale', 'mixing')))
+    if device == 'reference':
+        result = ops.run(NAME, *arguments, paused=flags, valid=valid, reset=flags, device=device)
+        computed, bias = result.reading, result.bias
+    else:
+        ports = ops.locate(NAME, 'kernel').bind(*arguments, paused=flags, valid=valid, reset=flags)
+        built = _frames.kernel((NAME,), lambda: ops.build(NAME))
+        shape = (data.nenv, 6)
+        result = _frames.launch(built, device, {name: getattr(ports, name) for name in built.reads},
+                                {'reading': (shape, dtype), 'bias': (shape, dtype)})
+        computed, bias = result['reading'], result['bias']
     reading = raw.copy()
-    reading[:, channels] = np.where(valid[:, None], result.reading, ideal)
-    return reading, {'sensor_imu_bias': result.bias}
+    reading[:, channels] = np.where(valid[:, None], computed, ideal)
+    return reading, {'sensor_imu_bias': bias}

@@ -24,7 +24,8 @@ def entry(*, opt, xpos, xquat, xipos, xfrc_applied, common, independent, count, 
     _, unit, count = ops.run('env_random_stream', seed, np.arange(nenv, dtype=np.uint32), episode, channel,
                              count, size=ngroup + independent.shape[1], dtype=dtype.type, device=device)
     samples = (unit - dtype.type(0.5)) * dtype.type(np.sqrt(12))
-    history = ops.reference('correlated_external_load', 'LoadHistory')(common, independent)
+    role = 'reference' if device == 'reference' else 'kernel'     # the history container of the role that runs
+    history = ops.locate('correlated_external_load', role).LoadHistory(common, independent)
     contribution, history = ops.run(
         'correlated_external_load', np.ascontiguousarray(samples[:, :ngroup]),
         np.ascontiguousarray(samples[:, ngroup:]), np.full(nenv, opt.timestep, dtype), per_env(tau, nenv, 0, dtype),

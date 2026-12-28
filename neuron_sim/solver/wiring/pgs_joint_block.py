@@ -4,12 +4,15 @@ On models whose moving bodies each have one free joint the rows are written in b
 per-body change of coordinates of ``efc_J``). The rows of one equality form one block between its
 two bodies (the world first when only one body moves), padded to the widest equality; each block is
 solved toward the targets of the PGS solve, J v + timestep * aref, from zero impulse.
+
+The operator runs on the Sim's device: on ``"cpu"`` its NumPy reference, on ``"simulator"`` its kernel,
+built once per body count, block count and width and sweep count and launched with ``ops.launch``.
 """
 
 import numpy as np
 
 from neuron_sim import ops
-from neuron_sim.solver.wiring import _pgs
+from neuron_sim.solver.wiring import _kernel_ports, _pgs
 
 FAMILIES = ('body_equality',)
 
@@ -29,7 +32,7 @@ def _blocks(equalities):
     return block, slot, len(names), int(slot.max(initial=-1)) + 1
 
 
-def step(state, args):
+def step(state, args, *, device):
     """Row-family hook of the PGS solve: rows taken, generalized impulse (E,V), nothing to keep."""
     from neuron_sim.errors import OptionsError
 
@@ -53,7 +56,15 @@ def step(state, args):
     jac[:, block, slot] = pair
     target[:, block, slot] = _pgs.targets(state, index)
     live[:, block, slot] = active
-    result = ops.reference('pgs_joint_block')(bodies['cvel'], bodies['inv_mass'], bodies['inv_inertia'], body_id,
-                                              jac, target, live, args['iterations'])
-    impulse = result.impulse[:, block, slot]
+    if device == 'reference':
+        impulse = ops.reference('pgs_joint_block')(bodies['cvel'], bodies['inv_mass'], bodies['inv_inertia'],
+                                                   body_id, jac, target, live, args['iterations']).impulse
+    else:
+        impulse = _kernel_ports.launch(
+            'pgs_joint_block', device,
+            dict(nbody=bodies['cvel'].shape[1], njoint=count, width=width, iterations=int(args['iterations'])),
+            dict(cvel=bodies['cvel'], inv_mass=bodies['inv_mass'], inv_inertia=bodies['inv_inertia'],
+                 body_id=body_id, efc_J=jac, target=target, efc_active=live),
+            {'impulse': (target.shape, target.dtype)})['impulse']
+    impulse = impulse[:, block, slot]
     return rows, np.einsum('erv,er->ev', data.efc_J[:, index], impulse), None

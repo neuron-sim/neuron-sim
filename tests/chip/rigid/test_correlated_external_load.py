@@ -63,3 +63,13 @@ def test_three_groups_and_wide_targets(counted):
 
 def test_tiny_and_long_intervals(counted):
     simulated.test_tiny_and_long_intervals(counted)
+
+
+def test_load_term_on_chip():
+    """The simulator test of the rigid load term (kernel entry and the kernel's LoadHistory, no NumPy reference,
+    the cpu term's load and history within 16 float32 eps of 1 + |value|) with every launch on the NeuronCore."""
+    from tests.rigid.wiring import test_correlated_external_load as term
+
+    with launched() as block:
+        term.test_correlated_external_load_term_on_simulator()
+    assert block.launches >= 1, block.launches

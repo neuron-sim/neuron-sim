@@ -1,12 +1,13 @@
 """disturbance_envelope as a load term of the rigid step."""
 
 import numpy as np
+import pytest
 from numpy.testing import assert_array_equal
 
 from neuron_sim import ops
 from neuron_sim.rigid.solver import OPERATORS
 from neuron_sim.runtime import attach
-from tests.rigid.wiring.test_disturbance_event import check_load_term, rows
+from tests.rigid.wiring.test_disturbance_event import check_load_term, rows, term_sim
 
 
 def _constants(**shape):
@@ -42,3 +43,32 @@ def test_disturbance_envelope_shaped_term():
     constants = _constants(knots=np.array([[0, .5, 1], [0, .25, 1]], np.float32),
                            values=np.array([[1, 2, 0], [0, 1, -1]], np.float32))
     check_load_term('disturbance_envelope', constants, _load_of(constants))
+
+
+@pytest.mark.simulator
+def test_disturbance_envelope_term_on_simulator():
+    """On the simulator the term runs the kernel entry with the kernel's own history container: the reference
+    function and the reference's ``DisturbanceHistory`` are never used, and the load matches the cpu term within
+    16 float32 eps of 1 + |value|, the bound of the operator's simulator tests (tests/rigid/loads)."""
+    from unittest import mock
+
+    constants = _constants(knots=np.array([[0, .5, 1], [0, .25, 1]], np.float32),
+                           values=np.array([[1, 2, 0], [0, 1, -1]], np.float32))
+    kernel = ops.locate('disturbance_envelope', 'kernel')
+    reference = ops.locate('disturbance_envelope', 'reference')
+    container = ops.locate('disturbance_event', 'reference')
+    totals = {}
+    for device in ('sim', 'reference'):
+        sim = term_sim('disturbance_envelope', constants, device)
+        with (mock.patch.object(kernel, 'build', wraps=kernel.build) as build,
+              mock.patch.object(reference, 'disturbance_envelope', wraps=reference.disturbance_envelope) as numpy,
+              mock.patch.object(container, 'DisturbanceHistory', wraps=container.DisturbanceHistory) as history):
+            attach.call(sim, 'rigid', 'disturbance_envelope', OPERATORS['disturbance_envelope'], constants)
+        counts = build.call_count, numpy.call_count, history.call_count
+        # on cpu the wiring builds the reference's container and the reference returns another one
+        assert counts == ((1, 0, 0) if device == 'sim' else (0, 1, 2)), (device, counts)
+        totals[device] = sim.read('xfrc_applied')['xfrc_applied']
+    expected = totals['reference'].astype(float)
+    assert np.any(totals['reference'] != 0)
+    ratio = np.abs(totals['sim'] - expected) / (16 * np.finfo(np.float32).eps * (1 + np.abs(expected)))
+    assert ratio.max() <= 1, float(ratio.max())

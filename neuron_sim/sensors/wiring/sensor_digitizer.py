@@ -35,9 +35,9 @@ def fields(model, parameters):
             'sensor_digitizer_saturated': (frame, 'bool', 0)}
 
 
-def advance(model, data, raw, parameters):
+def advance(model, data, raw, parameters, device):
     result = ops.run(NAME, raw, data.sensor_digitizer_history, parameters['bounds'], parameters['levels'],
                      parameters['hysteresis'], np.zeros(raw.shape, np.bool_), np.zeros(data.nenv, np.bool_),
-                     device='reference')
+                     device=device)
     return result.value, {'sensor_digitizer_history': result.next_history, 'sensor_digitizer_code': result.code,
                           'sensor_digitizer_saturated': result.saturated}

@@ -1,6 +1,7 @@
 """tgs_frame_transport with Options(method="tgs", tgs_friction="frame_transport"): step and history against it."""
 
 import numpy as np
+import pytest
 from numpy.testing import assert_allclose, assert_array_equal
 
 from neuron_sim import ops
@@ -40,3 +41,16 @@ def test_tgs_frame_transport_first_frame():
     assert_allclose(stored['tgs_transport_impulse'], kept[0].impulse, rtol=1e-6, atol=1e-12)
     assert_allclose(stored['tgs_transport_offset'], kept[0].offset, rtol=1e-6, atol=1e-12)
     sim.step()
+
+
+@pytest.mark.simulator
+def test_tgs_frame_transport_on_simulator():
+    """On the simulator tgs_frame_transport (tgs_friction="frame_transport") launches its kernel (built at least
+    once per run, never its NumPy reference); on cpu the reverse. After two steps qpos and qvel are the cpu Sim's
+    within 16 float32 eps of 1 + |value|, the bound of its kernel tests, and the steps moved qvel by more than that
+    bound."""
+    from tests.solver.wiring._tgs_device import check_device
+    from tests.solver.wiring.test_tgs_active_rows import QPOS, QVEL, XML
+
+    check_device(XML, [Options(method='tgs', tgs_friction='frame_transport', **SETTINGS)], ['tgs_frame_transport'],
+                 qpos=QPOS, qvel=QVEL)

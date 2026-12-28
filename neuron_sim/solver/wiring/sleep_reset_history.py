@@ -1,10 +1,41 @@
-"""Binds the bodies of the sleep advance to sleep_reset_history and writes the committed history back."""
+"""Binds the bodies of the sleep advance to sleep_reset_history and writes the committed history back.
+
+The operator runs on the Sim's device: on ``"cpu"`` its NumPy reference, on ``"simulator"`` its kernel, built
+once per body and edge count and launched port by port (state packed as position, orientation, twist, warm
+start and quiet time; target as its first three; edges as (left, right, valid) rows).
+"""
 
 import numpy as np
 
 from neuron_sim import ops
 from neuron_sim.runtime.flags import bit
 from neuron_sim.solver.sleep.sleep_commit.reference import SleepState
+from neuron_sim.solver.sleep.sleep_reset_history.reference import ResetHistory
+from neuron_sim.solver.wiring import _kernel_ports
+
+
+def reset_on(device, state, target, body_island, quiet_time, wake, edges, valid, *, env_reset, body_reset, frozen):
+    """sleep_reset_history on ``device``: the NumPy reference on ``'reference'``, else its kernel launched port by
+    port; the operator's ``ResetHistory`` either way."""
+    if device == 'reference':
+        return ops.reference('sleep_reset_history')(
+            state, target, body_island, quiet_time, wake, edges, valid, env_reset=env_reset,
+            body_reset=body_reset, frozen=frozen)
+    nenv, nbody = body_island.shape
+    dtype = state.xpos.dtype
+    slots = np.concatenate((edges, valid[..., None]), axis=2)
+    if not slots.shape[1]:
+        slots = np.zeros((nenv, 1, 3), np.int32)
+    tiles = _kernel_ports.tiles(
+        'sleep_reset_history', {'nbody': nbody, 'nedge': edges.shape[1]}, device,
+        state=np.concatenate((*state[:4], quiet_time[..., None]), axis=2), target=np.concatenate(target[:3], axis=2),
+        body_island=body_island, sleeping=state.sleeping, wake=wake, edges=slots, env_reset=env_reset,
+        body_reset=body_reset, frozen=frozen)
+    packed = tiles['state'].reshape(nenv, nbody, 20).astype(dtype)
+    committed = SleepState(packed[..., :3], packed[..., 3:7], packed[..., 7:13], packed[..., 13:19],
+                           tiles['sleeping'].reshape(nenv, nbody).astype(bool))
+    return ResetHistory(tiles['body_island'].reshape(nenv, nbody), tiles['affected'].reshape(nenv, nbody).astype(bool),
+                        packed[..., 19], tiles['wake'].reshape(nenv, nbody).astype(bool), committed)
 
 
 def run(sim, xpos, xquat, qvel, qacc_warmstart, sleeping, body_island, quiet_time, wake_request, edges, valid,
@@ -30,9 +61,8 @@ def run(sim, xpos, xquat, qvel, qacc_warmstart, sleeping, body_island, quiet_tim
                         qvel if target_qvel is None else np.asarray(target_qvel, qvel.dtype),
                         qacc_warmstart, sleeping)
     frozen = (flags & (1 << bit('BAD_STATE'))) != 0
-    result = ops.reference('sleep_reset_history')(
-        state, target, body_island, quiet_time, wake_request, edges, valid,
-        env_reset=env_reset, body_reset=body_reset, frozen=frozen)
+    result = reset_on(sim._device, state, target, body_island, quiet_time, wake_request, edges, valid,
+                      env_reset=env_reset, body_reset=body_reset, frozen=frozen)
     committed = result.state
     sim.solver('solver').write(
         xpos=committed.xpos, xquat=committed.xquat, qvel=committed.qvel, qacc_warmstart=committed.qacc_warmstart,

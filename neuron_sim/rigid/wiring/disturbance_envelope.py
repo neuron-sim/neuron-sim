@@ -17,7 +17,10 @@ def entry(*, time, opt, xpos, xquat, xipos, xfrc_applied, user, load, device,
         knots = per_env(knots, nenv, 2, dtype)
     if values is not None:
         values = per_env(values, nenv, 2, dtype)
-    history = ops.reference('disturbance_event', 'DisturbanceHistory')(user, load)
+    # the history container of the role that runs: the reference's (shared with disturbance_event) on cpu, the
+    # kernel's own on simulator and trainium
+    history = (ops.reference('disturbance_event', 'DisturbanceHistory') if device == 'reference'
+               else ops.locate('disturbance_envelope', 'kernel').DisturbanceHistory)(user, load)
     total, overlapping, history = ops.run(
         'disturbance_envelope', time, opt.timestep, per_env(start, nenv, 1, dtype), per_env(stop, nenv, 1, dtype),
         per_env(body_id, nenv, 1), per_env(local_pos, nenv, 2, dtype), per_env(local_end, nenv, 2, dtype),

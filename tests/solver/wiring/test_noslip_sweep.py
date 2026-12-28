@@ -5,7 +5,7 @@ from dataclasses import replace
 import mujoco
 import numpy as np
 import pytest
-from numpy.testing import assert_allclose
+from numpy.testing import assert_allclose, assert_array_equal
 
 from neuron_sim import ops
 from neuron_sim.contact.core.contact_force import contact_force
@@ -24,6 +24,7 @@ from tests.solver.wiring.test_noslip_restart import XML
 QPOS = np.array([[-1, 0, .12, 1, 0, 0, 0, 1, 0, .12, 1, 0, 0, 0]])
 QVEL = np.array([[1., 0, 0, 0, 0, 4, -.5, .5, 0, 3, 0, 0]])
 ITERATIONS = 2
+BOUND = 16 * np.finfo(np.float32).eps
 
 
 def stepped(options, xml=XML, qpos=QPOS, qvel=QVEL):
@@ -95,3 +96,66 @@ def test_noslip_variant_options_are_checked():
         Options(method='newton', conveyor=np.zeros((3, 3)))
     with pytest.raises(ValueError, match='geoms'):
         Sim(XML, 1, 'reference', options=(Options(method='newton', noslip_iterations=1, conveyor=np.zeros((2, 3))),))
+
+
+def _close(name, actual, expected):
+    """Every float output within 16 float32 eps of 1 + |reference| (the bound of the NoSlip kernel tests), every
+    integer and boolean output equal; named tuples and tuples field by field."""
+    if isinstance(expected, tuple):
+        assert len(actual) == len(expected), name
+        for index, (part, target) in enumerate(zip(actual, expected, strict=True)):
+            _close(f'{name}.{getattr(expected, "_fields", range(len(expected)))[index]}', part, target)
+        return
+    actual, expected = np.asarray(actual), np.asarray(expected)
+    assert actual.shape == expected.shape, (name, actual.shape, expected.shape)
+    if expected.dtype.kind != 'f':
+        assert_array_equal(actual, expected, err_msg=name)
+        return
+    error = np.abs(actual.astype(np.float64) - expected) / (BOUND * (1 + np.abs(expected.astype(np.float64))))
+    assert np.isfinite(actual).all() and error.max(initial=0) <= 1, (name, float(error.max(initial=0)))
+
+
+def on_device(name, options, xml=XML, qpos=QPOS, qvel=QVEL, fields=('qfrc_constraint', 'qacc')):
+    """One step with ``options`` on the simulator and on cpu (float32): on the simulator the operator's kernel
+    entry runs and builds its kernel, never the NumPy reference; on cpu the reference runs and no kernel is
+    built. Each kernel call returns the reference's outputs on the same inputs within 16 float32 eps of
+    1 + |value| (the bound of the operator's kernel tests, tests/solver/noslip/test_<name>.py), and the stepped
+    ``fields`` of both devices agree. Returns the simulator Sim."""
+    from unittest import mock
+
+    operator = ops.get(name)
+    kernel, reference = ops.locate(name, 'kernel'), ops.locate(name, 'reference')
+    entry, numpy_entry = operator.device_entry, operator.default_reference
+    original, numpy_original = getattr(kernel, entry), getattr(reference, numpy_entry)
+    sims = {}
+    for device in ('sim', 'reference'):
+        calls = []
+
+        def record(*args, calls=calls, **kwargs):
+            result = original(*args, **kwargs)
+            calls.append((args, kwargs, result))
+            return result
+
+        sim = Sim(xml, len(qpos), device, np.float32, options=(options,))
+        sim.reset(qpos=qpos.astype(np.float32), qvel=qvel.astype(np.float32))
+        with (mock.patch.object(kernel, 'build', wraps=kernel.build) as build,
+              mock.patch.object(kernel, entry, side_effect=record),
+              mock.patch.object(reference, numpy_entry, wraps=numpy_original) as numpy):
+            sim.step()
+        if device == 'sim':
+            assert calls and build.call_count >= 1 and numpy.call_count == 0, (len(calls), build.call_count,
+                                                                                numpy.call_count)
+        else:
+            assert not calls and build.call_count == 0 and numpy.call_count >= 1, (len(calls), build.call_count)
+        for args, kwargs, result in calls:
+            _close(name, result, numpy_original(*args, **kwargs))
+        sims[device] = sim
+    for field in fields:
+        actual, expected = sims['sim'].read(field)[field], sims['reference'].read(field)[field]
+        assert_allclose(actual, expected, rtol=1e-4, atol=1e-5, err_msg=field)
+    return sims['sim']
+
+
+@pytest.mark.simulator
+def test_noslip_sweep_on_simulator():
+    on_device('noslip_sweep', Options(method='newton', noslip_iterations=ITERATIONS, noslip='sweep'))

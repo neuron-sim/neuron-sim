@@ -24,16 +24,21 @@ STATE = (
 )
 
 
-def step(model, data):
-    """Correction hook of the NoSlip schedule: the fields it changes after the Newton solve, anchors included."""
+def step(model, data, *, device):
+    """Correction hook of the NoSlip schedule: the fields it changes after the Newton solve, anchors included.
+
+    The correction runs on ``device`` (the Sim's: its NumPy reference on ``"cpu"``, its kernel on
+    ``"simulator"``); the anchors are passed in the AnchorHistory of the role that runs.
+    """
     state, args, linear, angular, load, valid = _noslip.solved(model, data)
-    history = ops.reference('noslip_anchor_history', 'AnchorHistory')(
+    role = 'reference' if device == 'reference' else 'kernel'
+    history = ops.locate('noslip_anchor_history', role).AnchorHistory(
         data.noslip_anchor_contact_id, data.noslip_anchor_body_id, data.noslip_anchor_valid, data.noslip_anchor_local)
-    result = ops.reference('noslip_anchor_history')(
-        args['contact_id'], args['body_id'], valid, data.contact_pos, args['frame'], data.xipos, data.ximat,
+    result = ops.run(
+        'noslip_anchor_history', args['contact_id'], args['body_id'], valid, data.contact_pos, args['frame'], data.xipos, data.ximat,
         args['cvel'], args['inv_mass'], args['inv_inertia'], np.where(valid, load[..., 0], 0),
         np.where(valid, data.contact_friction[..., 0], 0), np.where(valid[..., None], load[..., 1:3], 0), state.dt,
-        model.opt.noslip_iterations, history)
+        int(model.opt.noslip_iterations), history, device=device)
     force = _noslip.world(args['frame'], result.impulse)
     updates = _noslip.commit(state, data, _noslip.generalized(args, linear, angular, force), result.impulse)
     kept = result.history

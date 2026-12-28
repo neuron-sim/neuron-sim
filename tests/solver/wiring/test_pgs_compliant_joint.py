@@ -1,11 +1,14 @@
 """pgs_compliant_joint as a row-family solve of method="pgs": connect and weld rows of two free boxes in body space."""
 
 import numpy as np
+import pytest
 from numpy.testing import assert_allclose, assert_array_equal
 
 from neuron_sim import ops
 from neuron_sim.solver.solver import Options
 from neuron_sim.types import ConstraintType
+from tests.solver.pgs.test_pgs_solve import scene
+from tests.solver.wiring._kernel_route import counted, counts, launches, prepared, within
 from tests.solver.wiring.test_pgs_anisotropic import free_inputs, stepped
 
 BOXES = '''<body name="a" pos="0 0 1"><freejoint/><geom type="box" size=".1 .1 .1" mass="1"/></body>
@@ -57,3 +60,29 @@ def test_pgs_compliant_joint_rows():
                                                   args['iterations'])
     expected = np.einsum('erv,er->ev', data.efc_J[:, rows], result.impulse) / state.dt
     assert_allclose(sim.read('qfrc_constraint')['qfrc_constraint'], expected, rtol=1e-9, atol=1e-9)
+
+
+@pytest.mark.simulator
+def test_pgs_compliant_joint_rows_on_simulator():
+    """On the simulator the row-family hook builds and launches the pgs_compliant_joint kernel and never runs its
+    NumPy reference; on cpu it runs the reference and builds no kernel. Each launch's impulse is the reference's
+    on the same ports within 16 float32 eps of 1 + |value| (the bound of
+    tests/solver/pgs/test_pgs_compliant_joint.py::_check), and the stepped state agrees with the cpu Sim."""
+    source, _ = scene(BOXES, JOINTS)
+    options = Options(method='pgs', pgs_rows=('compliant_joint',))
+    final = {}
+    for device in ('sim', 'reference'):
+        sim = prepared(source, QPOS, QVEL, options, device)
+        with counted('pgs_compliant_joint') as (build, numpy), launches() as calls:
+            sim.step()
+        counts(device, build, numpy)
+        assert (len(calls) >= 1) == (device == 'sim')
+        for build_keywords, ports, outputs in calls:
+            expected = ops.reference('pgs_compliant_joint')(
+                *(ports[name] for name in ('cvel', 'efc_J', 'response', 'efc_pos', 'stiffness', 'damping')),
+                ports['efc_active'].astype(bool), ports['timestep'], build_keywords['iterations'])
+            within('impulse', outputs['impulse'], expected.impulse)
+            assert np.any(expected.impulse != 0)
+        final[device] = sim.read('qvel', 'qfrc_constraint')
+    for name in ('qvel', 'qfrc_constraint'):
+        assert_allclose(final['sim'][name], final['reference'][name], rtol=1e-4, atol=1e-5, err_msg=name)

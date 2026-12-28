@@ -16,20 +16,20 @@ import numpy as np
 from neuron_sim import ops
 
 
-def step(state, args):
-    """Insert of the TGS solve: the tgs_contact_joint exit insert and ``done()`` (no state)."""
+def step(state, args, *, device):
+    """Insert of the TGS solve: the tgs_contact_joint exit insert and ``done()`` (no state); the operator runs on
+    ``device``."""
     friction = state.rigid(args['iterations'])['friction'][..., 1:]
     valid = args['valid']
     body = np.where(valid[..., None], args['body'], 0)
     frame = args['frame'][:, :, None]
     inertia = args['inv_inertia']
-    advance = ops.reference('tgs_rotational_friction')
 
     def insert(linear, angular, position, xquat, impulse, duration):
         identity = np.zeros((*angular.shape[:2], 4), angular.dtype)
         identity[..., 0] = 1
-        trace = advance(identity, angular.copy(), inertia, body, frame, impulse[:, :, None, 0].copy(), friction,
-                        valid, duration, args['iterations'])
+        trace = ops.run('tgs_rotational_friction', identity, angular.copy(), inertia, body, frame,
+                        impulse[:, :, None, 0].copy(), friction, valid, duration, args['iterations'], device=device)
         angular[...] = trace.angular[:, :, -1]
 
     return 'exit', insert, dict

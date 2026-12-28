@@ -31,8 +31,14 @@ def joints(model):
     return np.unique(ids)
 
 
-def step(state, args):
-    """Insert of the TGS solve: the tgs_contact_joint sweep insert and ``done()`` (no state)."""
+def step(state, args, *, device):
+    """Insert of the TGS solve: the tgs_contact_joint sweep insert and ``done()`` (no state).
+
+    The insert runs the operator's NumPy reference on every ``device``: each sweep after the first starts
+    from the impulses of the substep's earlier sweeps (``accumulated``), and the kernel entry has no such
+    input (its accumulators start at zero), so the kernel cannot run this insert.
+    """
+    del device
     model, data = state.model, state.data
     joint = joints(model)
     child = model.jnt_bodyid[joint]

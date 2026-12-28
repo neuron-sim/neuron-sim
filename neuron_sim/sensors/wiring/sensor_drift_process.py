@@ -35,10 +35,21 @@ def fields(model, parameters):
             'sensor_drift_sample': (frame, 'real', 0)}
 
 
-def advance(model, data, raw, parameters):
+def advance(model, data, raw, parameters, device):
+    """On ``"reference"`` the operator's NumPy reference; on ``"sim"`` its kernel (no array-level entry: built
+    once per channel count with ``ops.build`` and launched on its ports with ``ops.launch``)."""
     clear = np.zeros(raw.shape, np.bool_)
-    drift, published = ops.run(NAME, raw, data.sensor_drift, data.sensor_drift_published,
-                               parameters['correlation_time'], parameters['stationary_variance'],
-                               model.opt.timestep, data.sensor_drift_sample, np.ones(raw.shape, np.bool_),
-                               clear, clear, np.zeros(data.nenv, np.bool_), device='reference')
+    arguments = (raw, data.sensor_drift, data.sensor_drift_published, parameters['correlation_time'],
+                 parameters['stationary_variance'], model.opt.timestep, data.sensor_drift_sample,
+                 np.ones(raw.shape, np.bool_), clear, clear, np.zeros(data.nenv, np.bool_))
+    if device == 'reference':
+        drift, published = ops.run(NAME, *arguments, device=device)
+    else:
+        unit = ops.locate(NAME, 'kernel')
+        ports = unit.bind(*arguments)
+        nchannel = raw.shape[1]
+        built = _frames.kernel((NAME, nchannel), lambda: ops.build(NAME, unit.DriftSpec(nchannel)))
+        result = _frames.launch(built, device, {name: getattr(ports, name) for name in built.reads},
+                                {name: (raw.shape, raw.dtype) for name in ('drift', 'published')})
+        drift, published = result['drift'], result['published']
     return published, {'sensor_drift': drift, 'sensor_drift_published': published}

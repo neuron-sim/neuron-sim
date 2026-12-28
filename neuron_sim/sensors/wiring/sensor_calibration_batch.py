@@ -80,14 +80,14 @@ def initial(model, nenv, dtype, parameters):
     return arrays
 
 
-def advance(model, data, raw, parameters):
+def advance(model, data, raw, parameters, device):
     spans = parameters['spans']
     state = {name: getattr(data, f'sensor_calibration_state_{name}') for name in CALIBRATION}
     replacement = {name: getattr(data, f'sensor_calibration_replacement_{name}') for name in CALIBRATION}
     reading, valid, calibration = ops.run(
         NAME, raw[:, spans], data.sensor_calibration_temperature, parameters['group'],
         _original(parameters, raw.dtype), state=state, replacement=replacement,
-        recalibrate=data.sensor_calibration_recalibrate, restore=data.sensor_calibration_restore, device='reference')
+        recalibrate=data.sensor_calibration_recalibrate, restore=data.sensor_calibration_restore, device=device)
     result = raw.copy()
     result[:, spans] = reading
     changed = {f'sensor_calibration_state_{name}': value for name, value in calibration.items()}

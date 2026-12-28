@@ -8,6 +8,7 @@ from neuron_sim import ops
 from neuron_sim.sim import Sim
 from neuron_sim.solver.solver import Options, Sleep
 from tests.solver.sleep.test_step_sleep_behaviour import PARAMS, XML
+from tests.solver.wiring import _sleep_device
 
 LIMITS = dict(linear_threshold=1 / 4, angular_threshold=1 / 4)
 
@@ -56,3 +57,22 @@ def test_island_impulse_wake_needs_contacts():
     with pytest.raises(ValueError, match='sleep.contacts'):
         Sim(XML, 1, 'reference', options=(Options(sleep=Sleep(nbody=1, **PARAMS),
                                              terms=(ops.Use('island_impulse_wake', **LIMITS),)),))
+
+
+@pytest.mark.simulator
+def test_island_impulse_wake_on_simulator():
+    """On the simulator the term builds the island_impulse_wake kernel and never calls its NumPy reference; the
+    wake requests, quiet times and sleep flags agree with the cpu Sim's (tests.solver.wiring._sleep_device)."""
+    def make(device):
+        sleep = Sleep(nbody=3, nedge=1, contacts=1, initial=asleep(), **PARAMS)
+        return Sim(XML, 1, device, options=(Options(sleep=sleep, terms=(ops.Use('island_impulse_wake', **LIMITS),)),))
+
+    def act(sim):
+        sim.solver('solver').write(**contact(1 / 8))
+        sim.step()
+        sim.solver('solver').write(**contact(1.))
+        sim.step()
+
+    results = _sleep_device.check(('island_impulse_wake',), make, act,
+                                 lambda sim, _: sim.solver('solver').read('sleeping', 'quiet_time', 'wake_request'))
+    assert not results['sim']['sleeping'].any()

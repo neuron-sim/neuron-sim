@@ -18,13 +18,15 @@ READS       (optional) base batch fields beyond ``sensor_raw`` and its state tha
 check       ``check(model, parameters)`` checks the mapping given to ``Options`` and returns the
             parameters as ``(name, array)`` pairs; it raises ``ValueError`` on a bad mapping.
 fields      ``fields(model, parameters)`` returns its state fields as ``{name: (shape, kind, zero)}``.
-advance     ``advance(model, data, raw, parameters)`` returns ``(raw, {field: array})``: the next frame
-            and its changed state; it calls the operator through ``ops.run`` on the reference device.
+advance     ``advance(model, data, raw, parameters, device)`` returns ``(raw, {field: array})``: the next
+            frame and its changed state; it runs the operator on ``device``, the Sim's (``"reference"``: the
+            NumPy reference; ``"sim"``: its kernel, through ``ops.run`` or ``ops.build`` / ``ops.launch``).
 initial     (optional) ``initial(model, nenv, dtype, parameters)`` returns initial arrays of its fields
             that do not start at their ``zero``.
 
-The terms run on the host, on devices ``"reference"`` and ``"simulator"`` (there the step calls them
-between the simulator's kernels); ``Options.attach`` refuses ``"trainium"``.
+The extension is a host segment, on devices ``"reference"`` and ``"simulator"``; ``Options.attach`` refuses
+``"trainium"``. On ``"reference"`` each term runs its operator's NumPy reference; on ``"simulator"`` each term
+launches its operator's kernel in the simulator, never the NumPy reference, and the step keeps the result.
 """
 
 import numpy as np
@@ -37,6 +39,7 @@ from neuron_sim.types import Binding
 
 SEGMENT = 'sensor_terms'
 KEY = 'sensor_terms.parameters'
+DEVICE = 'sensor_terms.device'
 ORDER = ('sensor_calibration_batch', 'sensor_crosstalk_randomization', 'imu_noise_process', 'sensor_drift_process',
          'observation_noise', 'sensor_digitizer', 'sensor_availability', 'observation_decimator',
          'sensor_clock_randomization')
@@ -73,8 +76,9 @@ def _specs(model, terms):
     return tuple(specs), inputs, tuple(reads)
 
 
-def extension(model, terms):
-    """Declare the ``sensor_terms`` extension for ``configure``'s result; the schedule declares ``sensor_raw``."""
+def extension(model, terms, device):
+    """Declare the ``sensor_terms`` extension for ``configure``'s result on ``device`` (the Sim's internal device
+    code, ``"reference"`` or ``"sim"``); the schedule declares ``sensor_raw``."""
     specs, inputs, reads = _specs(model, terms)
     names = tuple(spec.name for spec in specs)
     binding = Binding(SEGMENT, ('sensor_raw', *reads, *names),
@@ -89,14 +93,14 @@ def extension(model, terms):
         raw = data.sensor_raw
         updates = {}
         for name, parameters in model.stat[KEY]:
-            raw, changed = TERMS[name].advance(model, data, raw, dict(parameters))
+            raw, changed = TERMS[name].advance(model, data, raw, dict(parameters), model.stat[DEVICE])
             for field, value in changed.items():
                 target = getattr(data, field)
                 updates[field] = np.asarray(value).astype(target.dtype, copy=False).reshape(target.shape)
         raw = np.asarray(raw).astype(data.sensor_raw.dtype, copy=False).reshape(data.sensor_raw.shape)
         return data.replace(sensor_raw=raw, **updates)
 
-    return plan.StepExtension(binding, 'advance', specs, static_config=((KEY, terms),),
+    return plan.StepExtension(binding, 'advance', specs, static_config=((KEY, terms), (DEVICE, device)),
                               implementation=plan.Implementation(binding, run, build, host=True))
 
 

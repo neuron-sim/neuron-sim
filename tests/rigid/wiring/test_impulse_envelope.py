@@ -53,7 +53,36 @@ def test_impulse_envelope_term():
 
 @pytest.mark.simulator
 def test_impulse_envelope_term_on_simulator():
-    check_term_on_simulator('impulse_envelope', CONSTANTS, ('end', 'fraction', 'cancelled', 'missed', 'load'))
+    """On a simulator Sim the term builds the operator's kernel once and launches it every step, never the NumPy
+    reference; four steps, the history carried, match cpu (check_term_on_simulator's bounds). On the entry state
+    the term's history is the reference's: ``end``, ``cancelled`` and ``missed`` equal, ``fraction`` and the load
+    within 16 float32 eps of 1 + |value| (the load of the scale of the summed per-event loads), the bounds of the
+    kernel test (tests/rigid/loads/test_impulse_envelope.py, kernel_check)."""
+    from neuron_sim.rigid.wiring import impulse_envelope as glue
+
+    check_term_on_simulator('impulse_envelope', CONSTANTS, ('end', 'fraction', 'cancelled', 'missed', 'load'),
+                            kernel=(glue, 'impulse_envelope'), steps=4)
+    sim = term_sim('impulse_envelope', CONSTANTS, 'sim')
+    state = entry_state(sim)
+    attach.call(sim, 'rigid', 'impulse_envelope', OPERATORS['impulse_envelope'], CONSTANTS)
+    expected, load = reference_load(state, sim._model.opt.timestep, CONSTANTS)
+    stored = sim.solver('rigid').read(*(f'impulse_envelope_{name}' for name in ('end', 'fraction', 'cancelled',
+                                                                                 'missed', 'load')))
+    for name in ('end', 'cancelled', 'missed'):
+        assert_array_equal(stored[f'impulse_envelope_{name}'], getattr(expected.history, name), err_msg=name)
+    magnitude = 0
+    for slot in range(len(CONSTANTS['body_id'])):
+        ids = np.zeros_like(CONSTANTS['body_id'])
+        ids[slot] = CONSTANTS['body_id'][slot]
+        magnitude = magnitude + np.abs(reference_load(state, sim._model.opt.timestep, dict(CONSTANTS, body_id=ids))[1])
+    bound = 16 * np.finfo(np.float32).eps
+    for actual, target, scale in ((stored['impulse_envelope_fraction'], expected.history.fraction, None),
+                                  (stored['impulse_envelope_load'], load, magnitude)):
+        scale = np.abs(target.astype(float)) if scale is None else scale.astype(float)
+        assert actual.dtype == np.float32
+        ratio = np.abs(actual.astype(float) - target) / (bound * (scale + 1))
+        assert ratio.max() <= 1, float(ratio.max())
+    assert np.any(load != 0) and np.any(expected.history.fraction > 0)
 
 
 def late(time):

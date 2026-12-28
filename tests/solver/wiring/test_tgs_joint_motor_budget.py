@@ -92,3 +92,16 @@ def test_tgs_joint_motor_budget_names_a_broken_factor():
     model = sim._model.cast(np.float32)
     with pytest.raises(ValueError, match=r'environments \[1\]'):
         _coordinates.inverse_mass(model, factor['qLD'], broken, [0, 1], 'tgs_joint_motor_budget', sim)
+
+
+@pytest.mark.simulator
+def test_tgs_joint_motor_budget_on_simulator():
+    """On the simulator the before term tgs_joint_motor_budget, which has no array-level entry (built and launched
+    port by port), launches its kernel (built at least once per run, never its NumPy reference); on cpu the reverse.
+    After two steps qpos and qvel are the cpu Sim's within 16 float32 eps of 1 + |value|, the bound of its kernel
+    tests, and the steps moved qvel by more than that bound."""
+    from neuron_sim.solver.wiring import tgs_joint_motor_budget
+    from tests.solver.wiring._tgs_device import check_device
+
+    check_device(XML, [Options(terms=(ops.Use('tgs_joint_motor_budget', **MOTORS),))], ['tgs_joint_motor_budget'],
+                 nenv=2, clear=(tgs_joint_motor_budget._kernel,))

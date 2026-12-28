@@ -1,12 +1,13 @@
 """noslip_spin_budget in place of noslip_step with Options(noslip="spin_budget"): the stepped force against the operator."""
 
 import numpy as np
+import pytest
 from numpy.testing import assert_allclose
 
 from neuron_sim import ops
 from neuron_sim.solver.solver import Options
 from tests.solver.wiring.test_noslip_restart import XML
-from tests.solver.wiring.test_noslip_sweep import ITERATIONS, QPOS, solved, stepped, torque_impulse
+from tests.solver.wiring.test_noslip_sweep import ITERATIONS, QPOS, on_device, solved, stepped, torque_impulse
 from tests.solver.wiring.test_pgs_anisotropic import generalized
 
 SPIN = XML.replace('mass="1"', 'mass="1" condim="4" friction="1 .5 .05"')
@@ -31,3 +32,8 @@ def test_noslip_spin_budget_correction():
     expected = data.qfrc_constraint + (generalized(args, linear, angular, force)
                                        + torque_impulse(args, angular, torque)) / model.opt.timestep
     assert_allclose(sim.read('qfrc_constraint')['qfrc_constraint'], expected, rtol=1e-6, atol=1e-8)
+
+
+@pytest.mark.simulator
+def test_noslip_spin_budget_on_simulator():
+    on_device('noslip_spin_budget', Options(method='newton', noslip_iterations=ITERATIONS, noslip='spin_budget'), SPIN, QPOS, STICKING)

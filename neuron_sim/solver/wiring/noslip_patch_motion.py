@@ -25,15 +25,16 @@ def _spent(patch, main):
     return spent
 
 
-def step(model, data):
-    """Correction hook of the NoSlip schedule: the fields it changes after the Newton solve."""
+def step(model, data, *, device):
+    """Correction hook of the NoSlip schedule: the fields it changes after the Newton solve; the correction runs
+    on ``device`` (the Sim's: its NumPy reference on ``"cpu"``, its kernel on ``"simulator"``)."""
     state, args, linear, angular, load, valid = _noslip.solved(model, data)
     frame = args['frame']
     patch, _ = _pgs.patches(state, valid)
     main = _noslip.world(frame, np.where(valid[..., None], load[..., 1:3], 0))
-    _, impulse, _ = ops.reference('noslip_patch_motion')(
-        args['cvel'], data.xipos, args['inv_mass'], args['inv_inertia'], args['body_id'], data.contact_pos, frame,
+    _, impulse, _ = ops.run(
+        'noslip_patch_motion', args['cvel'], data.xipos, args['inv_mass'], args['inv_inertia'], args['body_id'], data.contact_pos, frame,
         valid, patch, np.where(valid, load[..., 0], 0), np.where(valid, data.contact_friction[..., 0], 0),
-        _spent(patch, main))
+        _spent(patch, main), device=device)
     change = np.einsum('eci,ecki->eck', impulse, frame[..., 1:3, :])
     return _noslip.commit(state, data, _noslip.generalized(args, linear, angular, impulse), change)

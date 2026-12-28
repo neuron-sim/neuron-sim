@@ -1,6 +1,7 @@
 """tgs_transmission_limit as a before term: two geared slide motors held inside length bounds, against the operator."""
 
 import numpy as np
+import pytest
 from numpy.testing import assert_allclose, assert_array_equal
 
 from neuron_sim import ops
@@ -100,3 +101,14 @@ def test_tgs_transmission_limit_refreshes_only_the_unfactored_rows():
     assert length.dtype == np.float32 and moment.dtype == np.float32
     assert_allclose(length, wanted['actuator_length'][1:], rtol=1e-6, atol=1e-7)
     assert_allclose(moment, wanted['actuator_moment'][1:], rtol=1e-6, atol=1e-7)
+
+
+@pytest.mark.simulator
+def test_tgs_transmission_limit_on_simulator():
+    """On the simulator the before term tgs_transmission_limit launches its kernel (built at least once per run,
+    never its NumPy reference); on cpu the reverse. After two steps qpos and qvel are the cpu Sim's within 16
+    float32 eps of 1 + |value|, the bound of its kernel tests, and the steps moved qvel by more than that bound."""
+    from tests.solver.wiring._tgs_device import check_device
+
+    check_device(XML, [Options(terms=(ops.Use('tgs_transmission_limit', **CONSTANTS),))], ['tgs_transmission_limit'],
+                 qpos=[[1 / 10, 0], [-1 / 10, 1 / 2]], qvel=[[4, 0], [-1, 8]])

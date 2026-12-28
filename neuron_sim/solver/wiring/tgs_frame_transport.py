@@ -15,14 +15,18 @@ from neuron_sim.solver.wiring import _tgs
 STATE = _tgs.TRANSPORT
 
 
-def step(state, args):
-    """Tangential hook of the TGS solve: the tgs_contact_joint hook and ``done()`` with the history to keep."""
+def step(state, args, *, device):
+    """Tangential hook of the TGS solve: the tgs_contact_joint hook and ``done()`` with the history to keep.
+
+    The operator runs on ``device``; its history is the reference's FrameHistory container, whose fields the
+    kernel entry reads by name.
+    """
     data = state.data
     contact_id = _tgs.contact_ids(state)
     history = ops.reference('tgs_frame_transport', 'FrameHistory')
     same = data.tgs_transport_valid & (data.tgs_transport_contact_id == contact_id)
     kept = [history(same, data.tgs_transport_frame, data.tgs_transport_impulse, data.tgs_transport_offset)]
-    transport, anchor = ops.reference('tgs_frame_transport'), args['anchor']
+    anchor = args['anchor']
 
     def tangential(linear, angular, xquat, arm, contacts, mass, inertia, frame, response, impulse, friction, valid,
                    duration):
@@ -31,9 +35,10 @@ def step(state, args):
         for slot in range(valid.shape[1]):
             row = np.s_[:, slot:slot + 1]
             index = env, contacts[:, slot]
-            result = transport(frame[row][..., 0, :], anchor[row], xquat[index][:, None], linear[index][:, None],
-                               angular[index][:, None], mass[row], inertia[row], impulse[row][..., 0], friction[row],
-                               duration, valid[row], history(*(field[row] for field in kept[0])))
+            result = ops.run('tgs_frame_transport', frame[row][..., 0, :], anchor[row], xquat[index][:, None],
+                             linear[index][:, None], angular[index][:, None], mass[row], inertia[row],
+                             impulse[row][..., 0], friction[row], duration, valid[row],
+                             history(*(field[row] for field in kept[0])), device=device)
             linear[index], angular[index] = result.linear[:, 0], result.angular[:, 0]
             impulse[:, slot, 1:] = np.einsum('eij,ej->ei', frame[:, slot, 1:], result.history.impulse[:, 0])
             parts.append(result.history)

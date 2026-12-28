@@ -109,3 +109,35 @@ def test_configure_refuses_a_new_slot_or_group_count():
 
     sim.configure('correlated_external_load', body_id=np.array([3, 2, 1]), group_id=np.array([1, 0, 0]))
     assert_array_equal(constants()['body_id'], np.array([3, 2, 1]))
+
+
+@pytest.mark.simulator
+def test_correlated_external_load_term_on_simulator():
+    """On the simulator the term runs the kernel entry with the kernel's own ``LoadHistory``: the reference
+    function and the reference's container are never used, and the load and history match the cpu term within
+    16 float32 eps of 1 + |value|, the bound of the operator's simulator tests (tests/rigid/loads)."""
+    from unittest import mock
+
+    kernel = ops.locate('correlated_external_load', 'kernel')
+    reference = ops.locate('correlated_external_load', 'reference')
+    fields = ('load', 'common', 'independent')
+    results = {}
+    for device in ('sim', 'reference'):
+        sim = term_sim('correlated_external_load', CONSTANTS, device)
+        with (mock.patch.object(kernel, 'build', wraps=kernel.build) as build,
+              mock.patch.object(reference, 'correlated_external_load',
+                                wraps=reference.correlated_external_load) as numpy,
+              mock.patch.object(reference, 'LoadHistory', wraps=reference.LoadHistory) as history):
+            attach.call(sim, 'rigid', 'correlated_external_load', OPERATORS['correlated_external_load'], CONSTANTS)
+        counts = build.call_count, numpy.call_count, history.call_count
+        # on cpu the wiring builds the reference's container and the reference returns another one
+        assert counts == ((1, 0, 0) if device == 'sim' else (0, 1, 2)), (device, counts)
+        solver = sim.solver('rigid')
+        results[device] = {field: solver.read(f'correlated_external_load_{field}')[f'correlated_external_load_{field}']
+                           for field in fields}
+        results[device]['xfrc_applied'] = sim.read('xfrc_applied')['xfrc_applied']
+    for field, expected in results['reference'].items():
+        expected = expected.astype(float)
+        ratio = np.abs(results['sim'][field] - expected) / (16 * np.finfo(np.float32).eps * (1 + np.abs(expected)))
+        assert ratio.max() <= 1, (field, float(ratio.max()))
+    assert np.any(results['reference']['load'] != 0)

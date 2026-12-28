@@ -43,10 +43,41 @@ def fields(model, parameters):
             'sensor_decimator_valid': (frame, 'bool', 0), 'sensor_clock_held': (frame, 'real', 0)}
 
 
-def advance(model, data, raw, parameters):
-    result = ops.run(NAME, raw, parameters['coeff'].astype(raw.dtype), parameters['period'],
-                     np.ones(raw.shape, np.bool_), data.sensor_decimator_history, data.sensor_decimator_phase,
-                     emit_phase=parameters['emit_phase'], device='reference')
-    held = np.where(result.valid, result.value, data.sensor_clock_held)
-    return held, {'sensor_decimator_history': result.history, 'sensor_decimator_phase': result.phase,
-                  'sensor_decimator_valid': result.valid, 'sensor_clock_held': held}
+def advance(model, data, raw, parameters, device):
+    """On ``"reference"`` the operator's NumPy reference; on ``"sim"`` its kernel (no array-level entry: built
+    once per channel count with ``ops.build`` and launched on its expanded per-environment ports with
+    ``ops.launch``; its period and phase counters are int32)."""
+    if device == 'reference':
+        result = ops.run(NAME, raw, parameters['coeff'].astype(raw.dtype), parameters['period'],
+                         np.ones(raw.shape, np.bool_), data.sensor_decimator_history, data.sensor_decimator_phase,
+                         emit_phase=parameters['emit_phase'], device=device)
+        history, phase, value, valid = result
+    else:
+        history, phase, value, valid = _launch(raw, data, parameters, device)
+    held = np.where(valid, value, data.sensor_clock_held)
+    return held, {'sensor_decimator_history': history, 'sensor_decimator_phase': phase,
+                  'sensor_decimator_valid': valid, 'sensor_clock_held': held}
+
+
+def _launch(raw, data, parameters, device):
+    """The kernel's history, phase, value and valid (in the reference's logical dtypes) for one frame."""
+    nenv, channels = raw.shape
+    limit = np.iinfo(np.int32).max
+    if parameters['period'].max() > limit:
+        raise ValueError(f'{NAME}: the kernel counts frames in int32; a period above {limit} runs on device "cpu" '
+                         'only')
+
+    def expand(value, tail=()):
+        return np.ascontiguousarray(np.broadcast_to(value, (nenv, channels, *tail)))
+
+    ports = {'obs': raw, 'coeff': expand(parameters['coeff'].astype(np.float32), (5,)),
+             'period': expand(parameters['period'].astype(np.int32)),
+             'sample_valid': np.ones(raw.shape, np.bool_), 'history': data.sensor_decimator_history,
+             'phase': data.sensor_decimator_phase.astype(np.int32),
+             'emit_phase': expand(parameters['emit_phase'].astype(np.int32)),
+             'active': np.ones(nenv, np.bool_), 'reset': np.zeros(nenv, np.bool_)}
+    built = _frames.kernel((NAME, channels), lambda: ops.build(NAME, channels=channels))
+    result = _frames.launch(built, device, ports, {
+        'history': ((nenv, channels, 4), raw.dtype), 'phase': (raw.shape, np.int64),
+        'value': (raw.shape, raw.dtype), 'valid': (raw.shape, np.int32)})
+    return result['history'], result['phase'], result['value'], result['valid'] != 0

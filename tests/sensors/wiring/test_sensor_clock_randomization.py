@@ -15,7 +15,7 @@ def test_sensor_clock_randomization_reads_time():
     plain, _ = paired(sensors.Options(schedule=True))
     model = plain._model
     options = sensors.Options(sensor_clock_randomization=dict(frequency=200., groups=0))
-    binding = sensor_terms.extension(model, sensor_terms.configure(model, options)).binding
+    binding = sensor_terms.extension(model, sensor_terms.configure(model, options), 'reference').binding
     assert 'time' in binding.reads
     assert 'time' not in binding.writes
 

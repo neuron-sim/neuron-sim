@@ -8,6 +8,7 @@ from neuron_sim import ops
 from neuron_sim.sim import Sim
 from neuron_sim.solver.solver import Options, Sleep
 from tests.solver.sleep.test_step_sleep_behaviour import PARAMS, XML
+from tests.solver.wiring import _sleep_device
 
 FIELDS = ('id', 'body', 'position', 'velocity', 'enabled')
 
@@ -57,3 +58,22 @@ def test_sleep_constraint_target_wakes_on_change():
 def test_sleep_constraint_target_needs_targets():
     with pytest.raises(ValueError, match='sleep.targets'):
         Sim(XML, 1, 'reference', options=(Options(sleep=Sleep(nbody=1, **PARAMS), terms=('sleep_constraint_target',)),))
+
+
+@pytest.mark.simulator
+def test_sleep_constraint_target_on_simulator():
+    """On the simulator the term builds the sleep_constraint_target kernel and never calls its NumPy reference; the
+    woken islands and the target history agree with the cpu Sim's (tests.solver.wiring._sleep_device)."""
+    names = ('sleeping', 'quiet_time', 'wake_request', *(f'target_history_{name}' for name in FIELDS))
+
+    def make(device):
+        sleep = Sleep(nbody=3, nedge=1, targets=1, initial=asleep(), **PARAMS)
+        return Sim(XML, 1, device, options=(Options(sleep=sleep, terms=('sleep_constraint_target',)),))
+
+    def act(sim):
+        sim.solver('solver').write(**target(1 / 2))
+        sim.step()
+
+    results = _sleep_device.check(('sleep_constraint_target',), make, act,
+                                 lambda sim, _: sim.solver('solver').read(*names))
+    assert_array_equal(results['sim']['sleeping'], [[False, False, True]])

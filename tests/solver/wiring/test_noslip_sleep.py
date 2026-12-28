@@ -9,15 +9,16 @@ from neuron_sim.primitives.support import reference as support
 from neuron_sim.rigid.core.solve_m import reference as solve_m
 from neuron_sim.solver.solver import Options, Sleep
 from tests.solver.sleep.test_step_sleep_behaviour import PARAMS
-from tests.solver.wiring.test_noslip_sweep import ITERATIONS, solved, stepped
+from tests.solver.wiring.test_noslip_sweep import ITERATIONS, on_device, solved, stepped
 
 QUIET = np.array([[1 / 4, 0]])
 
 
-def sleep():
+def sleep(dtype=np.float64):
     """Sleep body 0 is model body 1 (asleep), sleep body 1 is model body 2 (awake); one island each."""
     return Sleep(nbody=2, bodies=[1, 2], initial=dict(sleeping=np.array([[True, False]]),
-                                                      body_island=np.array([[0, 1]], np.int32), quiet_time=QUIET),
+                                                      body_island=np.array([[0, 1]], np.int32),
+                                                      quiet_time=QUIET.astype(dtype)),
                  **PARAMS)
 
 
@@ -58,3 +59,9 @@ def test_noslip_sleep_options_are_checked():
         Options(method='newton', noslip_iterations=1, sleep=Sleep(nbody=1, **PARAMS))
     with pytest.raises(ValueError, match='bodies'):
         Options(sleep=Sleep(nbody=1, bodies=[1], **PARAMS))
+
+
+@pytest.mark.simulator
+def test_noslip_sleep_on_simulator():
+    on_device('noslip_sleep', Options(method='newton', noslip_iterations=ITERATIONS, noslip='sleep',
+                                      sleep=sleep(np.float32)))

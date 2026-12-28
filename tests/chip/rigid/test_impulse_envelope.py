@@ -45,3 +45,14 @@ def launches(monkeypatch):
 def test_impulse_envelope(launches, case, nenv, times, tmp_path):
     simulated.test_impulse_envelope('nki', case, nenv, times, tmp_path)
     assert launches == [(nenv + 127) // 128] * len(times)
+
+
+def test_term_on_chip():
+    """The simulator test of the before term (one kernel build, no NumPy reference, four steps matching cpu, the
+    history and load of the entry state within the kernel test's bounds of the reference) with every launch on the
+    NeuronCore."""
+    from tests.rigid.wiring import test_impulse_envelope as term
+
+    with launched() as block:
+        term.test_impulse_envelope_term_on_simulator()
+    assert block.launches >= 5, block.launches

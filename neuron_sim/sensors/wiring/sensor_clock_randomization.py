@@ -67,14 +67,14 @@ def initial(model, nenv, dtype, parameters):
     return {f'sensor_clock_{name}': np.full(shape, np.nan, dtype) for name in ('last_local', 'last_sim')}
 
 
-def advance(model, data, raw, parameters):
+def advance(model, data, raw, parameters, device):
     dtype = raw.dtype
     state = SensorClockState(*(getattr(data, f'sensor_clock_{name}').astype(np.int64 if name == 'sequence'
                                                                               else dtype) for name in CLOCK))
     dt = model.opt.timestep
     result = ops.run(NAME, data.time - dt, dt, parameters['frequency'].astype(dtype), parameters['groups'],
                      state=state, samples=data.sensor_clock_samples, bounds=parameters['bounds'].astype(dtype),
-                     reset=data.sensor_clock_redraw, device='reference')
+                     reset=data.sensor_clock_redraw, device=device)
     refresh = result.count[:, parameters['owner']] > 0
     held = np.where(refresh, raw, data.sensor_clock_held)
     changed = {f'sensor_clock_{name}': value for name, value in zip(CLOCK, result.state, strict=True)}

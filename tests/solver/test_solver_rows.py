@@ -1,4 +1,4 @@
-"""Rows of the solver table say where their operators run, and the host glue of terms and tools stays on the host.
+"""Rows of the solver table say where their operators run; the glue of terms and tools runs them on the Sim's device.
 
 The checks read the source with ``ast`` and import only the solver table, so nothing runs a step.
 """
@@ -115,24 +115,48 @@ def test_rne_postconstraint_says_it_needs_acceleration_frame_sensors():
         assert word in stage.reason
 
 
-def test_the_topic_docstring_says_terms_and_tools_run_on_the_host():
+def test_the_topic_docstring_says_terms_and_tools_run_on_the_sims_device():
     text = ' '.join(solver.__doc__.split())
-    assert 'The terms and tools of this topic run on the host, whatever the Sim\'s device' in text
+    assert ('The terms and tools of this topic, and the hooks of the PGS, TGS, NoSlip and sleep variants below, run '
+            "their operator on the Sim's device") in text
     assert 'never with Newton or CG' in text
 
 
+def _device_calls(path):
+    """The calls of a module that launch on a device it was given: ``ops.run`` / ``ops.launch`` / ``ops.entry(...)``
+    with a ``device=`` keyword that is not a literal, and every call into ``_kernel_ports``; and the literal
+    ``device='reference'`` / ``'cpu'`` keywords, which keep a call on the reference whatever the Sim's device."""
+    routed, pinned = [], []
+    for node in ast.walk(ast.parse(path.read_text())):
+        if not isinstance(node, ast.Call):
+            continue
+        for keyword in node.keywords:
+            if keyword.arg == 'device':
+                (pinned if isinstance(keyword.value, ast.Constant) else routed).append(ast.unparse(node.func))
+        if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) and \
+                node.func.value.id == '_kernel_ports':
+            routed.append(ast.unparse(node.func))
+    return routed, pinned
+
+
 @pytest.mark.parametrize('name', GLUE_ROWS)
-def test_term_and_tool_glue_calls_no_kernel(name):
-    """The host glue of a term or tool calls the NumPy reference: none passes a device to ``ops.run`` or
-    ``ops.device_entry``, as the topic docstring says. A row that starts to use the device must read
-    ``device`` and the docstring must change with it."""
+def test_term_and_tool_glue_runs_the_operator_on_the_sims_device(name):
+    """A term or tool whose operator has a kernel reads the Sim's device (the ``device`` row source, or ``sim``)
+    and launches the operator there; no call is pinned to the reference. A row whose operator has no kernel (the
+    restart, restore, shard-layout and wake-receipt tools: host tables) calls no kernel."""
+    from neuron_sim import ops
+
     stage = OPERATORS[name]
-    assert 'device' not in stage.reads.values(), name
     module = stage.entry.__module__.rpartition('.')[2]
     path = WIRING / f'{module}.py'
     assert path.is_file(), path
-    kernels = [call for call in _calls(path) if call[0] in ('run', 'device_entry', 'launch')]
-    assert not kernels, (name, kernels)
+    routed, pinned = _device_calls(path)
+    if ops.get(name).has_role('kernel'):
+        assert 'device' in stage.reads.values() or 'sim' in stage.reads.values(), name
+        assert routed and not pinned, (name, routed, pinned)
+    else:
+        kernels = [call for call in _calls(path) if call[0] in ('run', 'device_entry', 'launch')]
+        assert not kernels and not routed, (name, kernels, routed)
 
 
 @pytest.mark.parametrize('name', STEP_ROWS)
