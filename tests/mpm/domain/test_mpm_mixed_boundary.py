@@ -14,6 +14,7 @@ from numpy.testing import assert_array_equal
 
 from neuron_sim.mpm.domain.mpm_mixed_boundary import reference as mixed
 from neuron_sim.mpm.domain.mpm_mixed_boundary import reference as numpy_ref
+from tests.support import chip_rerun
 from tests.support.chip_probe import resources
 
 ORIGIN = np.array([-1., 2., -3.])
@@ -186,12 +187,23 @@ CASES = [
     pytest.param(4, (3, 1, 3), (False, True, False), 'scalar', id='scalar'),
     pytest.param(2, (2, 2, 1), (False, False, True), 'thin', id='thin'),
     pytest.param(1, (2, 0, 3), (True, False, True), 'empty', id='empty'),
+    pytest.param(1, (2, 3, 2), (True, False, True), 'constant-tenth', id='constant-tenth'),
+    pytest.param(7, (3, 2, 3), (False, True, True), 'seam-tenth', id='seam-tenth'),
 ]
+# Open, not a case: 'clipped-tenth' (9, (3, 3, 3), all bounded) leaves subnormal grid masses at the far corner node
+# 26 (1.25e-43 in environment 1, 5.28e-43 in 4); the kernel multiplies the momentum by a reciprocal of the mass
+# that overflows to inf, so 9 grid_velocity components are +-inf in the NKI simulator and on trn2 alike, where the
+# reference divides and gives -0.2022 for -2.5e-44 / 1.25e-43 (2026-12-28).
 
 
 def _inputs(nenv, shape, periodic, case):
+    """A ``-tenth`` case is its case at a fifth of the lengths: spacing (0.1, 0.4, 0.2), no float32 number, as are
+    the periods its particles cross."""
     origin = np.array([-.5, 2., -1.], np.float32)
     spacing = np.array([.5, 2., 1.], np.float32)
+    unit = np.float32(.2 if case.endswith('-tenth') else 1)
+    case = case.removesuffix('-tenth')
+    spacing = spacing * unit
     if case == 'scalar':
         spacing = np.float32(.75)
     rng = np.random.default_rng(138 + nenv)
@@ -202,7 +214,7 @@ def _inputs(nenv, shape, periodic, case):
     coord[:, 0, 0] += np.arange(nenv) % 5 * .125
     position = origin + coord * spacing
     mass = rng.uniform(.25, 2., coord.shape[:2]).astype(np.float32)
-    velocity = rng.uniform(-.8, .8, coord.shape).astype(np.float32)
+    velocity = rng.uniform(-.8, .8, coord.shape).astype(np.float32) * unit
     affine = rng.uniform(-.4, .4, (*coord.shape, 3)).astype(np.float32)
     valid = np.ones(mass.shape, bool)
     valid[1::3, 1] = False
@@ -211,13 +223,13 @@ def _inputs(nenv, shape, periodic, case):
     mass[::2, 6] = 0.
     dt = np.linspace(.125, .5, nenv, dtype=np.float32)
     if case == 'constant':
-        velocity[:] = [1., -.5, 1.]
+        velocity[:] = np.float32([1., -.5, 1.]) * unit
         affine.fill(0.)
-        position[:, 0] = origin + [0., 1., 1.]
+        position[:, 0] = origin + np.float32([0., 1., 1.]) * unit
         dt[:] = 1.
     if case == 'seam':
-        position[:, 0] = origin + [.25, 3.875, .125]
-        velocity[:, :3] = [0., 4., -4.]
+        position[:, 0] = origin + np.float32([.25, 3.875, .125]) * unit
+        velocity[:, :3] = np.float32([0., 4., -4.]) * unit
     if case == 'batches':
         valid[-1, 0] = False
         position[-1, 2] = origin + [.875, 1., .25]
@@ -228,7 +240,38 @@ def _inputs(nenv, shape, periodic, case):
     return position, mass, velocity, affine, valid, origin, spacing, shape, periodic, dt
 
 
-def _kernel_compare(actual, expected):
+def _seam_image(got, ref, updated, grid):
+    """The kernel position at the reference's image where the two lie on opposite faces of a periodic seam.
+
+    A particle whose exact path ends on a seam may land on either side of it on a device and in the reference: in
+    the constant-tenth case (spacing 0.1, x period 0.2) the particle moves at 0.2 for 1 from the x face onto the next
+    one. The NKI simulator samples the constant velocity as 0.19999999, the reference as 0.20000002 (1 ulp each side
+    of the float32 0.2, within the velocity tolerance), so the simulator ends at -0.3, 1.5e-8 inside the upper face,
+    and the reference at -0.29999998, past it, wrapped to the origin -0.5 (2026-12-28). On trn2 the velocity is
+    0.20000002 and the position -0.5, bit for bit the reference's, so the reading is measured off the chip only and
+    a chip run (``tests/chip``) compares without it. A shift of one period on a periodic axis of an updated particle
+    is read as the same point only when both positions lie within the position tolerance of a face; any other
+    difference still fails.
+    """
+    origin, spacing, shape, periodic = grid
+    period = (np.asarray(shape) * spacing).astype(np.float32).astype(float)
+    reference = ref.astype(float)
+    finite = np.isfinite(reference) & np.isfinite(got) & updated[..., None] & np.asarray(periodic)
+    shift = np.where(finite, np.round((reference - got) / np.where(period > 0, period, 1)), 0)
+    seam = shift != 0
+    if seam.any():
+        assert (np.abs(shift) <= 1).all(), ('positions more than a period apart', np.abs(shift).max())
+        tolerance = 16 * np.finfo(np.float32).eps * (1 + abs(reference))
+        for position in (got.astype(float), reference):
+            local = position - origin
+            distance = np.minimum(np.abs(local), np.abs(local - period))
+            assert (distance <= tolerance)[seam].all(), ('a period apart away from a seam', distance[seam].max())
+    return np.where(seam, got + shift * period, got)
+
+
+def _kernel_compare(actual, expected, grid=None):
+    """``grid`` (origin, spacing, shape, periodic) reads a position on the other face of a seam at the reference's
+    image (:func:`_seam_image`)."""
     assert actual._fields == expected._fields
     peak = absolute = 0.
     for name, got, ref in zip(actual._fields, actual, expected, strict=True):
@@ -236,6 +279,8 @@ def _kernel_compare(actual, expected):
         if ref.dtype != np.float32:
             np.testing.assert_array_equal(got, ref, err_msg=name)
             continue
+        if name == 'particle_position' and grid is not None:
+            got = _seam_image(got, ref, expected.updated, grid).astype(np.float32)
         finite = np.isfinite(ref)
         np.testing.assert_array_equal(got[~finite], ref[~finite], err_msg=name)
         reference = ref[finite].astype(float)
@@ -296,7 +341,8 @@ def test_roundtrip(level, nenv, shape, periodic, case, tmp_path, monkeypatch):
     expected = numpy_ref.run(*inputs)
     monkeypatch.setattr(numpy_ref, 'run', lambda *args: pytest.fail('device path called reference'))
     actual = mixed.run(*inputs) if level == 'nki' else _compiled(inputs, expected, tmp_path, monkeypatch)
-    _kernel_compare(actual, expected)
+    # The seam reading is measured in the NKI simulator; on trn2 the positions match without it (_seam_image).
+    _kernel_compare(actual, expected, None if chip_rerun.active() else inputs[5:9])
     np.testing.assert_array_equal(actual.node_index >= 0, actual.neighbor_valid)
     assert (actual.node_index[~actual.neighbor_valid] == -1).all()
     assert not actual.weight[~actual.neighbor_valid].any()
@@ -332,15 +378,18 @@ def test_float32_seam_rounding():
         assert_array_equal(getattr(result, name), getattr(face, name), strict=True, err_msg=name)
 
 
-def _seam_inputs(nenv, shape, periodic, origin=SEAM_ORIGIN):
+def _seam_inputs(nenv, shape, periodic, origin=SEAM_ORIGIN, spacing=SEAM_SPACING):
     """Particles at rest on, one ulp beside, and several periods out of each periodic face; inside on bounded axes.
 
     A particle at rest samples exactly zero velocity, so the advected position is the start position bit for bit and
     each wrap sees its coordinate unrounded. With 3, 2 and 3 nodes and ``SEAM_ORIGIN``, one ulp below each lower face
     the remainder rounds to the period itself (``test_float32_seam_rounding``). With ``FACE_ORIGIN`` the remainder
-    stays below the period, but the origin plus it rounds to the upper face (2 + (1.5 - 2**-23) is 3.5).
+    stays below the period, but the origin plus it rounds to the upper face (2 + (1.5 - 2**-23) is 3.5). With
+    ``TENTHS`` (0.1, 0.3, 0.7) or ``ODD`` (0.2, 0.6, 1.3) and 7, 5 and 3 nodes, spacings and periods are not float32
+    numbers: a face several periods out lies within an ulp of the float32 product turns * period, where the exact
+    remainder is a period minus an ulp and the kernel's float32 one 0.
     """
-    period = (np.asarray(shape) * SEAM_SPACING).astype(np.float32)
+    period = (np.asarray(shape) * spacing).astype(np.float32)
     faces = [origin + turns * period for turns in (0, 1, -1, 3, -5)]
     kinds = np.stack([*faces, *(np.nextafter(face, np.float32(direction)) for direction in (-np.inf, np.inf)
                                 for face in faces)]).astype(np.float32)
@@ -351,24 +400,33 @@ def _seam_inputs(nenv, shape, periodic, origin=SEAM_ORIGIN):
     velocity = np.zeros((nenv, 6, 3), np.float32)
     affine = np.zeros((nenv, 6, 3, 3), np.float32)
     dt = ((1 + np.arange(nenv) % 3) / 4).astype(np.float32)
-    return position, mass, velocity, affine, np.ones(mass.shape, bool), origin, SEAM_SPACING, shape, periodic, dt
+    return position, mass, velocity, affine, np.ones(mass.shape, bool), origin, spacing, shape, periodic, dt
 
 
 FACE_ORIGIN = np.array([2., 6., 2.5], np.float32)
+TENTHS = np.array([.1, .3, .7], np.float32)
+ODD = np.array([.2, .6, 1.3], np.float32)
 
 
-@pytest.mark.parametrize('shape,periodic,origin', [
-    pytest.param((3, 2, 3), (True, True, False), SEAM_ORIGIN, id='TTF'),
-    pytest.param((3, 2, 3), (True, False, True), SEAM_ORIGIN, id='TFT'),
-    pytest.param((1, 2, 3), (True, True, True), SEAM_ORIGIN, id='TTT'),
-    pytest.param((3, 2, 3), (True, True, True), FACE_ORIGIN, id='TTT-face')])
+@pytest.mark.parametrize('shape,periodic,origin,spacing', [
+    pytest.param((3, 2, 3), (True, True, False), SEAM_ORIGIN, SEAM_SPACING, id='TTF'),
+    pytest.param((3, 2, 3), (True, False, True), SEAM_ORIGIN, SEAM_SPACING, id='TFT'),
+    pytest.param((1, 2, 3), (True, True, True), SEAM_ORIGIN, SEAM_SPACING, id='TTT'),
+    pytest.param((3, 2, 3), (True, True, True), FACE_ORIGIN, SEAM_SPACING, id='TTT-face'),
+    pytest.param((7, 5, 3), (True, True, True), SEAM_ORIGIN, TENTHS, id='TTT-tenths'),
+    pytest.param((7, 5, 3), (True, True, True), SEAM_ORIGIN, ODD, id='TTT-odd'),
+    pytest.param((7, 5, 3), (True, False, True), FACE_ORIGIN, TENTHS, id='TFT-tenths-face')])
 @pytest.mark.parametrize('level', [pytest.param('nki', marks=pytest.mark.simulator),
                                    pytest.param('trn2', marks=pytest.mark.compiled)])
-def test_seams(level, shape, periodic, origin, tmp_path, monkeypatch):
-    """Every device wraps a particle exactly onto [0, period): bit for bit alike, interior particles untouched."""
+def test_seams(level, shape, periodic, origin, spacing, tmp_path, monkeypatch):
+    """Every device wraps a particle exactly onto [0, period): bit for bit alike, interior particles untouched.
+
+    With the old reference (np.remainder) the simulator kernel's positions were a period from the reference's at
+    207 of 2322 periodic coordinates of TTT-tenths and TTT-odd and 206 of 1548 of TFT-tenths-face, weight_gradient
+    at ratio 5.6, 2.8 and 5.5 (2026-12-28)."""
     from neuron_sim.mpm.domain.mpm_mixed_boundary import kernel as mixed
 
-    inputs = _seam_inputs(129, shape, periodic, origin)
+    inputs = _seam_inputs(129, shape, periodic, origin, spacing)
     position = inputs[0]
     expected = numpy_ref.run(*inputs)
     monkeypatch.setattr(numpy_ref, 'run', lambda *args: pytest.fail('device path called reference'))
@@ -377,7 +435,7 @@ def test_seams(level, shape, periodic, origin, tmp_path, monkeypatch):
     _kernel_compare(actual, expected)
     np.testing.assert_array_equal(actual.particle_velocity_new, 0)
     np.testing.assert_array_equal(actual.particle_position, expected.particle_position, strict=True)
-    period = (np.asarray(shape) * SEAM_SPACING).astype(np.float32)
+    period = (np.asarray(shape) * spacing).astype(np.float32)
     local = actual.particle_position - origin
     flags = np.asarray(periodic)
     assert ((local >= 0) & (local < period) | ~flags).all()
@@ -386,7 +444,11 @@ def test_seams(level, shape, periodic, origin, tmp_path, monkeypatch):
     np.testing.assert_array_equal(actual.particle_position[interior], position[interior], strict=True)
     turns = np.round((start - local).astype(float) / period)
     error = np.abs(local.astype(float) + turns * period - start)
-    assert (error <= np.spacing(np.maximum(np.abs(start), period))).all()
+    # The stored position is the origin plus the remainder, rounded at the position's own scale: with FACE_ORIGIN
+    # and TENTHS, x 1.3 (one period below the origin 2) has the remainder 0.69999993 and is stored at 2.6999998,
+    # 1.2e-7 off, half an ulp of 2.7 and two of the start -0.70000005.
+    scale = np.maximum(np.maximum(np.abs(start), period), np.abs(actual.particle_position))
+    assert (error <= np.spacing(scale)).all()
 
 
 @pytest.mark.parametrize('level', [pytest.param('nki', marks=pytest.mark.simulator),

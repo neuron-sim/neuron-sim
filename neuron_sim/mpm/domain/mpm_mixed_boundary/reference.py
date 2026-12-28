@@ -30,12 +30,23 @@ class Transfer(NamedTuple):
 def _wrap(local, period, where=True):
     """The remainder of ``local`` in [0, period) where ``where`` holds; ``local`` elsewhere.
 
-    A coordinate a fraction of an ulp below a seam has a remainder that rounds to the period itself
-    (``np.float32(-1.2e-7) % 3`` is 3): that is the seam, so the remainder is 0, as on the kernel.
+    The kernel's operations in its order, rounded to ``local``'s precision: a count of periods floored from the
+    product with the rounded reciprocal of the period, the remainder ``local - turns * period`` with the product
+    rounded, a period back either way, and a remainder equal to the period, the seam, folded to 0. The exact
+    remainder of ``np.remainder`` is not what the kernel computes: with spacing 0.1 and 7 nodes (period 0.7, not a
+    float32 number) a point one ulp below 3 periods has the exact remainder 0.7 - 6e-8, while its count is 3 and
+    3 * period rounds to the point itself, remainder 0. Both wrap within rounding, a period apart.
     """
-    remainder = np.remainder(local, period, where=where, out=local.copy())
-    remainder[where & (remainder >= period)] = 0
-    return remainder
+    dtype = local.dtype
+    period = np.asarray(period, dtype)
+    inverse = np.divide(1, period.astype(float), out=np.zeros(period.shape), where=period > 0).astype(dtype)
+    with np.errstate(invalid='ignore'):
+        turns = np.floor(local * inverse) + dtype.type(0)
+        rest = local - turns * period
+        rest = rest - (rest >= period).astype(dtype) * period
+        rest = rest + (rest < 0).astype(dtype) * period
+        rest = rest - (rest >= period).astype(dtype) * period
+    return np.where(where, rest, local)
 
 
 def _mixed_stencil(coord, active, shape, periodic, spacing):

@@ -443,7 +443,7 @@ def _seam_state(model, nenv):
     remainder rounds to the period itself (1 - 2**-25 and 3 - 2**-24 are not float32 numbers).
     """
     origin = np.asarray(model.origin, np.float32)
-    period = (np.asarray(model.grid_shape) * np.asarray(model.spacing)).astype(np.float32)
+    period = (np.asarray(model.grid_shape) * np.asarray(model.spacing, np.float32)).astype(np.float32)
     down, up = (lambda value: np.nextafter(value, np.float32(-np.inf))), (lambda value: np.nextafter(
         value, np.float32(np.inf)))
     faces = [origin, origin + period, origin - period, origin + 3 * period, origin - 5 * period]
@@ -460,15 +460,23 @@ def _seam_state(model, nenv):
 
 @pytest.mark.parametrize('level', [pytest.param('nki', marks=pytest.mark.simulator),
                                    pytest.param('trn2', marks=pytest.mark.compiled)])
-def test_seams(level, tmp_path, monkeypatch):
+@pytest.mark.parametrize('spacing,shape', [
+    pytest.param(KERNEL_SPACING, (2, 3, 4), id='binary'),
+    pytest.param((.1, .3, .7), (7, 5, 3), id='tenths'),
+    pytest.param((.2, .6, 1.3), (7, 5, 3), id='odd')])
+def test_seams(level, spacing, shape, tmp_path, monkeypatch):
+    """Spacings and periods that are not float32 numbers (0.1 and 0.7, 1.3 and 9.1) put a face several periods out
+    within an ulp of the float32 product turns * period: the exact remainder there is a period minus an ulp, the
+    kernel's float32 one 0. The reference computes the kernel's; the old one (np.divmod) left 207 of 2322
+    coordinates of either case a period from the kernel's, their crossing counts one apart (simulator, 2026-12-28)."""
     from neuron_sim.mpm.domain.mpm_periodic_transfer import kernel
 
-    model = kernel.Grid(6, KERNEL_ORIGIN, KERNEL_SPACING, (2, 3, 4), ALL)
+    model = kernel.Grid(6, KERNEL_ORIGIN, spacing, shape, ALL)
     fields = _seam_state(model, 129)
     position, mass, velocity, affine, valid, dt, counts = fields
     program = kernel.build(model)
     result = _execute(level, program, kernel.pack(model, *fields), tmp_path, monkeypatch)
-    expected = numpy_ref.run(position, mass, velocity, affine, valid, KERNEL_ORIGIN, KERNEL_SPACING,
+    expected = numpy_ref.run(position, mass, velocity, affine, valid, KERNEL_ORIGIN, spacing,
                              model.grid_shape, model.periodic, dt, counts)
     actual = kernel.unpack(result)
     assert actual.updated.all()
@@ -477,7 +485,7 @@ def test_seams(level, tmp_path, monkeypatch):
     np.testing.assert_array_equal(actual.particle_position, expected.particle_position, strict=True)
     np.testing.assert_array_equal(actual.crossings, expected.crossings, strict=True)
     origin = np.float32(KERNEL_ORIGIN)
-    period = (np.asarray(model.grid_shape) * np.float32(KERNEL_SPACING)).astype(np.float32)
+    period = (np.asarray(model.grid_shape) * np.float32(spacing)).astype(np.float32)
     wrapped = actual.particle_position
     assert ((wrapped >= origin) & (wrapped < origin + period)).all()
     unwrapped = (wrapped - origin).astype(float) + (actual.crossings - counts) * period

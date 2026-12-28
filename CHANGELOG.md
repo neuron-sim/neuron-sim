@@ -629,6 +629,22 @@ simulator or a chip.
 
 ### Fixed
 
+- `mpm_mixed_boundary` and `mpm_periodic_transfer`: the reference wraps a periodic coordinate with the kernel's
+  float32 operations in the kernel's order (a count of periods floored from the product with the rounded reciprocal
+  of the period, the remainder `x - turns * period` with that product rounded, a period back either way, the seam
+  folded to 0), instead of the exact remainder of `np.remainder` / `np.divmod`. With a spacing that is not a float32
+  number the two can differ by a whole period at a seam: spacing (0.1, 0.3, 0.7), 7 x 5 x 3 nodes, all axes
+  periodic, a face several periods out lies within an ulp of the rounded product turns * period, where the exact
+  remainder is the period minus an ulp (0.7 - 6e-8) and the kernel's 0. The old reference left 207 of 2322 periodic
+  coordinates a period from the NKI simulator's (crossing counts one apart in `mpm_periodic_transfer`,
+  `weight_gradient` at 5.6 times its tolerance in `mpm_mixed_boundary`); spacing (0.2, 0.6, 1.3) the same. Now the
+  reference, the simulator and trn2 wrap these inputs bit for bit alike; interior particles keep their bits. New
+  seam cases with those spacings, and two mixed-boundary transfer cases at a fifth of the lengths (spacing 0.1 on
+  x). In one of them a particle's exact path ends on a seam and the simulator samples the constant velocity 0.2 as
+  0.19999999 where the reference and trn2 give 0.20000002, so the simulator stops 1.5e-8 inside the face and the
+  reference wraps it to the origin; off the chip the comparison reads such a pair at the reference's image only
+  when both lie within the position tolerance of a face, and on trn2, where the position is the reference's bit for
+  bit, it compares without that reading. Both statuses stay "chip".
 - `narrowphase_sphere_ellipsoid` and `narrowphase_capsule_ellipsoid` on `"trainium"` (status `simulator` -> `chip`):
   the GJK and EPA loops of the ellipsoid pairs seed their inverse square roots and reciprocals with the values the
   NKI simulator's tables give, NumPy's `1 / np.sqrt(x)` and `1 / x` (a GpSimd square root corrected by its exact
