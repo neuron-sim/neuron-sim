@@ -188,4 +188,5 @@ class EpisodeCheckpoint:
             snapshot.write_bytes(state)
             checkpoint_step_extension.restore_state(self.batch.sim, snapshot, env_ids=targets, selected=selected)
         _stale_frames(self.batch.sim, selected)
+        self.batch.sim._restored_hooks(selected)
         self._replace(updates)

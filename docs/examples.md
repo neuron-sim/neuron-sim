@@ -65,7 +65,7 @@ shown are the ones worth trying first.
 | `examples/pbd/elastic_bar.py` | A position-based elastic bar pinned at one face sags under gravity | cpu, simulator, trainium | `python examples/pbd/elastic_bar.py` |
 | `examples/fem/beam.py` | An FEM beam pinned at one face: the solver tables, `ns.deformables.fem_tables` and the tip sag | cpu, simulator, trainium | `python examples/fem/beam.py --resolution 0.025 --steps 4000` |
 | `examples/cloth/hanging_cloth.py` | A square cloth pinned along one edge swings down | cpu, simulator | `python examples/cloth/hanging_cloth.py` |
-| `examples/cable/cable_hang.py` | A cable held at one end swings like a pendulum; stepped with `advance`, which a cable needs | simulator, trainium | `python examples/cable/cable_hang.py` |
+| `examples/cable/cable_hang.py` | A cable held at one end swings like a pendulum; stepped with `advance` (one `sim.step(n)`) | simulator, trainium | `python examples/cable/cable_hang.py` |
 
 ### Coupling
 

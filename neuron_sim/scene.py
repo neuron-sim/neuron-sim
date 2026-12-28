@@ -2219,9 +2219,8 @@ class Scene:
                 sim._handles[("camera", name)] = camera
             sim.forward()
             if warmup and deformables is not None and not deformables.warmup:
-                warnings.warn("build skipped the warm-up: a deformable body of the scene needs host work after "
-                              "every step (a cable binds its next frame), which a warm-up step would leave behind; "
-                              "the first step() compiles the step program", stacklevel=2)
+                warnings.warn("build skipped the warm-up: a deformable body of the scene cannot take a warm-up "
+                              "step (Built.warmup); the first step() compiles the step program", stacklevel=2)
                 warmup = False
             if warmup:
                 sim._warmup(stacklevel=3)        # a skip warning points at the caller of build
@@ -2266,9 +2265,8 @@ class Scene:
     def step(self, n: int = 1) -> None:
         """Advance every environment by ``n`` steps: ``scene.sim.step(n)``.
 
-        When a deformable body needs host work after each step (a cable binds its next frame), the steps run
-        one at a time with that work after each. ``sim.step(n)`` gives the same cable: it binds the next frame
-        from the last commit before every step that no bind preceded.
+        A free cable (a cable not tied to rigid bodies) binds its next frame from its last commit before every
+        step that no ``sim.solver("cable").write`` preceded; ``sim.step`` does that itself, on every device.
 
         Parameters
         ----------
@@ -2284,21 +2282,7 @@ class Scene:
         InvalidArgumentError
             ``n`` is negative (also a ValueError).
         """
-        sim = self.sim
-        if not self._deformables or not self._deformables.stepwise:
-            sim.step(n)
-            return
-        if isinstance(n, (bool, np.bool_)) or not isinstance(n, (int, np.integer)):
-            from neuron_sim.errors import InvalidTypeError
-
-            raise InvalidTypeError("n must be a nonnegative integer")
-        if n < 0:
-            from neuron_sim.errors import InvalidArgumentError
-
-            raise InvalidArgumentError("n must be a nonnegative integer")
-        for _ in range(int(n)):
-            sim.step(1)
-            self._deformables.after_step(sim)
+        self.sim.step(n)
 
     def reset(self, env_ids: Sequence[int] | None = None, **overrides: Any) -> None:
         """Reset environments: ``scene.sim.reset(env_ids, **overrides)``.

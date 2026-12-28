@@ -254,7 +254,7 @@ class GymStep(GymBatch):
             try:
                 if stepwise:
                     # The host work a deformable body needs after every step (a cable binds its next frame),
-                    # on the live Sim as Scene.step does.
+                    # on the live Sim: the staged copy's sim.step runs the topic handles of the live Sim.
                     _after_step(self.sim, self.scene)
                 if autoreset and done.any():
                     obs, elapsed = self._reset(np.flatnonzero(done), snapshot)

@@ -29,7 +29,7 @@ rope = scene.add_deformable("cable", nd.Polyline.line((0.0, 0.0, 1.0), (0.5, 0.0
                                               linear_density=0.1),
                             resolution=0.1, pin=[0])                        # node 0 is held
 scene.build(nenv=4, device="simulator")
-rope.advance(200)                     # sim.step(1) and the frame bind, each step
+rope.advance(200)                     # sim.step(200): a frame bind before each step
 x = rope.get_positions()              # (4, rope.count, 3)
 ```
 
@@ -42,9 +42,10 @@ spring acts in compression only. See [Deformable bodies](../guide/deformables.md
 
 The cable advance binds one frame per step. Every step starts from the last commit, on every device:
 `sim.step(n)` binds the next frame from the last commit before a step when no `write` bound one since the last
-step (on the simulator it then runs one step at a time), and `scene.step(n)` and `entity.advance(n)` bind it after
-each step. The three give the same cable. Bind a frame yourself with `sim.solver("cable").write(...)` to give a
-new grid or new controls.
+step (on the simulator it then runs one step at a time). `scene.step(n)` and `entity.advance(n)` are that same
+`sim.step(n)`. Bind a frame yourself with `sim.solver("cable").write(...)` between steps to give a new grid or new
+controls. After a restore, `set_state`, fork or load the first step binds the restored rows with the controls of
+the Sim that steps them (a saved state does not hold them; see [State](../guide/state.md)).
 
 A cable tied to rigid bodies with `attach=` is advanced by the cable-rigid link, which carries its grid in its
 own step. It needs no frame bind, and `sim.step(n)` works.
@@ -76,9 +77,9 @@ with the MJCF custom numerics `cable_ncable` and `cable_capacity`.
 - `read(*fields, env_ids=None)` returns the cable snapshot after a step.
 - `write(env_ids=None, **fields)` binds the next frame for the whole batch (`env_ids` must stay `None`):
   `target=` a new grid, other names are controls; with no arguments it binds the next frame from the last
-  committed one. A step with no write before it binds that frame itself (the handle's `advance` and
-  `scene.step` call `write()` after every step), so a write is needed only to change the grid or the
-  controls, and only once per step: a second write before the frame has advanced raises `RuntimeError`. A bad
+  committed one. A step with no write before it binds that frame itself (`sim.step`, which the handle's
+  `advance` and `scene.step` call), so a write is needed only to change the grid or the controls, and only
+  once per step: a second write before the frame has advanced raises `RuntimeError`. A bad
   control (unknown name, wrong shape, not finite, negative where it must not be, `min_length > max_length`)
   raises `OptionsError` and binds nothing; `Options(controls=...)` is checked the same way at attach.
 - `committed(*fields)` returns the last committed snapshot; a body handle reads its nodes from it.
@@ -164,8 +165,8 @@ bad value raises `ns.errors.OptionsError` naming the term and the constant.
 ## Limits
 
 - No cpu step; float32 only.
-- A scene with a cable not tied to rigid bodies skips the warm-up step of `scene.build`, and on the simulator
-  its `sim.step(n)` runs one step at a time with a host frame bind before each.
+- On the simulator `sim.step(n)` runs a cable not tied to rigid bodies one step at a time, with a host frame
+  bind before each.
 - A cable has no contact with the ground, rigid bodies or itself; it meets rigid bodies only through `attach=`.
 - `attach=` refuses the world body, mocap bodies and bodies fixed to a mocap body with no joint between them (also
   as an entity's first body). The rigid state carries no velocity for them, so the tether damping would resist their

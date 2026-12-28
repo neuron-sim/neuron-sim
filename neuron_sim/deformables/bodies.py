@@ -706,8 +706,8 @@ class Built:
     coupled : bool
         True when ``options`` hold a coupling link with its own step.
     warmup : bool
-        False when ``Scene.build`` must not run its warm-up step (a view needs :meth:`View.after_step` after
-        every step: a cable binds its next frame).
+        False when ``Scene.build`` must not run its warm-up step. Every builder sets True: a cable, whose
+        frame is bound between steps, takes the warm-up like any body, since ``sim.step`` binds it.
     """
 
     options: tuple

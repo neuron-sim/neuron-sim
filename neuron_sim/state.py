@@ -435,6 +435,7 @@ def restore(sim: Sim, path: PathLike, *, labels: Sequence[int] | np.ndarray | No
             raise
         raise _state_error(error, restoring=True) from error
     _stale_frames(sim, selected)
+    sim._restored_hooks(selected)
 
 
 def _stale_frames(sim: Sim, selected) -> None:

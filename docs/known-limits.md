@@ -166,9 +166,7 @@ is a way. The topic and guide pages give more detail.
   used directly, `ns.coupling.Options(ns.coupling.Link("cable", "rigid", ...))`, also runs on the reference
   device, in float32.
 - A cable that is not tied to rigid bodies binds its next frame on the host between steps. On the simulator
-  `sim.step(n)` therefore runs it one step at a time, and `scene.build` skips its warm-up step. A state saved after
-  a step with no `write` since, restored into a Sim whose cable controls differ from the saved ones, takes this
-  Sim's controls at its first step on the simulator and the saved ones on trainium.
+  `sim.step(n)` therefore runs it one step at a time.
 - Only one deformable kind of a scene may couple or attach to rigid bodies: a Sim steps one coupling link.
 - An MPM body cannot be pinned, attached (`attach=`) or coupled (`couple=`) to rigid bodies. It meets only
   the walls of its grid domain and the scene's ground planes. Only `MpmElastic` is listed for trainium;
