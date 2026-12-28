@@ -344,14 +344,28 @@ def _seam_shift(model, actual, expected):
     within the velocity tolerance), so the chip advects to -1.50000012 and wraps to 0.49999988 with crossing count
     -3, the reference to -1.49999988, which stays at -0.49999988 with -2. Shifted by its count difference, the chip
     position is -0.50000012: 2.4e-7 from the reference, ratio 0.08 of the position tolerance. A count difference
-    other than 0 or 1, on a bounded axis or of a particle the step leaves alone, still fails; and a particle the
-    shift does not bring within the position tolerance of the reference (one that is not at a seam) fails below.
+    other than 0 or 1, on a bounded axis or of a particle the step leaves alone, still fails; and :func:`_at_seam` fails a
+    count difference unless both positions lie within the position tolerance of a face.
     """
     periodic = np.asarray(model.periodic)
     shift = actual.crossings - expected.crossings
     assert np.all(np.abs(shift) <= periodic) and not shift[~expected.updated].any(), 'crossings differ off a seam'
     spacing = np.broadcast_to(np.asarray(model.spacing, np.float32), (3,))
     return shift * (np.asarray(model.grid_shape) * spacing).astype(np.float32)
+
+
+def _at_seam(model, shift, value, ref, tolerance):
+    """A crossing difference is a seam ambiguity only: both positions within the position tolerance of a face."""
+    seam = shift != 0
+    if not seam.any():
+        return
+    spacing = np.broadcast_to(np.asarray(model.spacing, np.float32), (3,))
+    period = (np.asarray(model.grid_shape) * spacing).astype(np.float32).astype(float)
+    origin = np.asarray(model.origin, np.float32).astype(float)
+    for position in (value, ref):
+        local = position.astype(float) - origin
+        distance = np.minimum(np.abs(local), np.abs(local - period))
+        assert (distance <= tolerance)[seam].all(), ('crossings differ away from a seam', distance[seam].max())
 
 
 def _compare(actual, expected, scales, steps, model):
@@ -368,9 +382,12 @@ def _compare(actual, expected, scales, steps, model):
         assert np.isfinite(value).all()
         scale = steps * (scales[name] + 1) if name in scales else np.abs(ref.astype(float)) + 1
         read = value.astype(float) + (shift if name == 'particle_position' else 0)
-        ratio = np.abs(read - ref) / (16 * np.finfo(np.float32).eps * scale)
+        tolerance = 16 * np.finfo(np.float32).eps * scale
+        ratio = np.abs(read - ref) / tolerance
         peak = max(peak, ratio.max(initial=0.))
         assert peak <= 1, (name, peak, np.unravel_index(ratio.argmax(), ratio.shape))
+        if name == 'particle_position':
+            _at_seam(model, shift, value, ref, tolerance)
         if name.startswith('particle_'):
             inactive = ~expected.updated
             np.testing.assert_array_equal(value[inactive].view(np.uint32), ref[inactive].view(np.uint32))
@@ -458,6 +475,7 @@ def test_seams(level, tmp_path, monkeypatch):
     np.testing.assert_array_equal(actual.particle_velocity_new, 0)
     _compare(actual, expected, _sum_scales(model, expected, *fields[:5]), 1, model)
     np.testing.assert_array_equal(actual.particle_position, expected.particle_position, strict=True)
+    np.testing.assert_array_equal(actual.crossings, expected.crossings, strict=True)
     origin = np.float32(KERNEL_ORIGIN)
     period = (np.asarray(model.grid_shape) * np.float32(KERNEL_SPACING)).astype(np.float32)
     wrapped = actual.particle_position

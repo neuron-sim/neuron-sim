@@ -590,7 +590,9 @@ simulator or a chip.
   status is now "chip": its simulator cases pass on trn2, the history case included. That case had failed because a
   particle lands exactly on the z seam in exact arithmetic and the chip's fitted velocity is 1 ulp from the
   reference's (-0.68750006 against -0.68749994), so they wrap it to opposite faces with crossing counts -3 and -2;
-  the comparison now reads the chip position at the reference's image (2.4e-7 apart) instead of a period apart. A
+  the comparison now reads the chip position at the reference's image (2.4e-7 apart) instead of a period apart,
+  and accepts a crossing difference of one only where both positions lie within the position tolerance of a face
+  (a kernel that left a particle a period outside the domain with a compensating count would pass otherwise). A
   new case puts particles on, one ulp beside and several periods out of every face; the chip matches the reference
   bit for bit there.
 - `joint_state_delta` on `"trainium"`: the velocity divides with `prim_recip.emit_div_rounded`, so -14 / 2 reads -7.
