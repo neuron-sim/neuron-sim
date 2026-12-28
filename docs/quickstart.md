@@ -13,7 +13,7 @@ scene = ns.Scene()
 scene.add_plane()
 arm = scene.add_robot(ns.asset("arm"), name="arm", kp=50.0, kv=5.0)
 camera = scene.add_camera("front", pos=(2.0, 0.0, 1.0), lookat=(0.0, 0.0, 0.3), resolution=(320, 240))
-sim = scene.build(nenv=16, device="cpu")       # "simulator" or "trainium" run the NKI kernels
+sim = scene.build(nenv=16, device="cpu")       # the NumPy reference device; see below for the chip
 
 for _ in range(100):
     arm.control_dofs_position(0.3)
@@ -23,6 +23,10 @@ qpos = arm.get_qpos()                           # (16, arm.n_qpos)
 rgb = camera.render()["rgb"]                    # uint8, (16, 240, 320, 3)
 print(qpos.shape, rgb.shape)
 ```
+
+This hand scene runs on the cpu device. On `device="simulator"` or `"trainium"` it does not fit one NeuronCore
+yet: its contact rows against the ground plane need more on-chip memory than a partition has, and the build raises
+`CapacityError` naming the sizes. [Tutorial 8](tutorials/08-trainium.md) runs a scene on the chip.
 
 Line by line:
 

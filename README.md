@@ -65,7 +65,7 @@ scene = ns.Scene()
 scene.add_plane()
 arm = scene.add_robot(ns.asset("arm"), name="arm", kp=50.0, kv=5.0)  # a fixed forearm, a 24-joint hand and a loose ball
 camera = scene.add_camera("front", pos=(2.0, 0.0, 1.0), lookat=(0.0, 0.0, 0.3), resolution=(320, 240))
-sim = scene.build(nenv=16, device="cpu")       # "simulator" or "trainium" run the NKI kernels
+sim = scene.build(nenv=16, device="cpu")       # the NumPy reference device; see below for the chip
 
 for _ in range(100):
     arm.control_dofs_position(0.3)
