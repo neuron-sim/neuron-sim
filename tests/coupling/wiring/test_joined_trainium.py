@@ -3,21 +3,23 @@
 A joined-link term runs before or after each step on the host: it reads the state of the joined topics through
 their handles, runs its operator on the Sim's device and writes the state back through the handles. On trainium
 the handles copy that state from and into the resident batch (as each topic's own after terms do), so the same
-path runs there. Nineteen terms need something the trainium programs do not have; ``Options.attach`` refuses them
-on trainium and the message says what (``coupling.solver._trainium_refusals``):
-
-- the cloth load or thermal fields (``cloth_applied_force``, ``cloth_temperature``): only cloth terms that run on
-  cpu and the simulator keep them, and the trainium cloth program has a fixed layout;
-- the cable node temperatures (``cable_node_temperature``): added state the resident cable program does not keep;
-- pbd_fem_interface: a stage inside the step that runs on the host and has no kernel;
-- rigid_fem_cable_joint: the bodies at the start of the coming step, from a forward pass on a copy of the state.
+path runs there. The state a term needs is carried there too: the cloth's ``cloth_applied_force`` (which the
+resident cloth program adds to the step and zeroes, ``cloth_resident.build(applied=True)``) and its optional
+fields such as ``cloth_temperature``, and the cable's ``cable_node_temperature``, each allocated only when a cloth
+or cable term that keeps it is attached; the stage of pbd_fem_interface inside the step has a kernel
+(``pbd_fem_interface.start_kernel``). Two terms are refused on trainium, and ``Options.attach`` says why
+(``coupling.solver._trainium_refusals``): rigid_fem_cable_joint and rigid_cloth_cable_joint take the bodies as the
+coming step starts from a forward pass on a copy of the state, and the poses the resident batch holds after a step
+are those the step started from.
 
 ``SCENES`` holds one scene per term that runs on trainium: the topics' Options, the term, the fields it writes
 and the device the run is compared with (cpu; the simulator for the scenes with a cable, which has no cpu step).
 ``compare`` runs a scene on two devices: one call of the row, then coupled steps, each written field within the
 operators' kernel bound, 16 float32 eps times (1 + |value|), of the other device. The simulator tests below run
 the scenes that no other simulator test compares with cpu; tests/chip/coupling/test_joined_resident.py runs every
-scene on a NeuronCore with the resident batch.
+scene on a NeuronCore with the resident batch. ``test_trainium_layout`` attaches every scene on a trainium Sim
+backed by the in-memory runtime of tests/runtime (no launch): the terms are not refused and the resident batch
+holds the fields the terms read.
 """
 
 from types import SimpleNamespace
@@ -33,16 +35,21 @@ from neuron_sim.runtime import attach
 from tests.cable.core import test_cable_step_entry as cases
 from tests.cable.core.test_step_cable_behaviour import XML as CABLE_XML
 from tests.cloth.wiring import case as cloth_case
-from tests.coupling.wiring import (test_cable_fem_attachment, test_fem_cable_coupling, test_fem_pbd_binding,
-                                   test_fem_pbd_heat, test_mpm_cable_exchange, test_mpm_fem_coupling,
+from tests.coupling.wiring import (test_cable_fem_attachment, test_cable_pbd_heat, test_cloth_cable_coupling,
+                                   test_cloth_cable_eyelet, test_cloth_cable_heat, test_cloth_pbd_heat,
+                                   test_fem_cable_coupling, test_fem_cable_heat, test_fem_pbd_binding,
+                                   test_fem_pbd_heat, test_mpm_cable_exchange, test_mpm_cable_heat,
+                                   test_mpm_cloth_exchange, test_mpm_cloth_heat, test_mpm_fem_coupling,
                                    test_mpm_fem_heat_exchange, test_mpm_fem_surface_heat, test_mpm_pbd_attachment,
-                                   test_mpm_pbd_exchange, test_mpm_pbd_heat, test_mpm_sph_heat,
-                                   test_sph_cable_exchange, test_sph_cable_load, test_sph_fem_heat_exchange,
-                                   test_sph_fem_permeation, test_sph_mpm_drag, test_sph_mpm_heat_exchange,
-                                   test_sph_pbd_heat)
+                                   test_mpm_pbd_exchange, test_mpm_pbd_heat, test_mpm_sph_heat, test_pbd_fem_interface,
+                                   test_rigid_cloth_cable_heat, test_sph_cable_exchange, test_sph_cable_heat,
+                                   test_sph_cable_load, test_sph_cloth_cable_step, test_sph_cloth_heat,
+                                   test_sph_cloth_pressure, test_sph_fem_heat_exchange, test_sph_fem_permeation,
+                                   test_sph_mpm_drag, test_sph_mpm_heat_exchange, test_sph_pbd_heat,
+                                   test_sph_porous_cloth, test_wet_cloth_cable)
 from tests.coupling.wiring.test_cloth_cable_coupling import call
 from tests.coupling.wiring.test_cloth_pbd_heat import NENV as THREE
-from tests.coupling.wiring.test_cloth_pbd_heat import pbd_options
+from tests.coupling.wiring.test_cloth_pbd_heat import ZERO_LOAD, cloth_options, pbd_options
 from tests.coupling.wiring.test_fem_pbd_binding import NENV
 from tests.coupling.wiring.test_mpm_fem_heat_exchange import fem_options
 from tests.coupling.wiring.test_mpm_sph_heat import XML as MPM_XML
@@ -52,19 +59,9 @@ from tests.fem.core.test_step_fem_behaviour import XML as FEM_XML
 from tests.mpm.wiring.test_advance import _values
 from tests.sph.wiring.test_sph_compression_loss import CONFIG, state
 
-# what each refused term lacks on trainium, by a phrase of its message
-CLOTH_FORCE, CLOTH_HEAT = 'cloth_applied_force', 'cloth_temperature'
-CABLE_HEAT = 'cable_node_temperature'
-REFUSED = {
-    'cable_pbd_heat': (CABLE_HEAT,), 'cloth_cable_coupling': (CLOTH_FORCE,), 'cloth_cable_eyelet': (CLOTH_FORCE,),
-    'cloth_cable_heat': (CLOTH_HEAT, CABLE_HEAT), 'cloth_pbd_heat': (CLOTH_HEAT,), 'fem_cable_heat': (CABLE_HEAT,),
-    'mpm_cable_heat': (CABLE_HEAT,), 'mpm_cloth_exchange': (CLOTH_FORCE,), 'mpm_cloth_heat': (CLOTH_HEAT,),
-    'pbd_fem_interface': ('a stage inside the step on the host',),
-    'rigid_cloth_cable_heat': (CLOTH_HEAT, CABLE_HEAT), 'rigid_cloth_cable_joint': (CLOTH_FORCE,),
-    'rigid_fem_cable_joint': ('forward pass on a copy of the state',), 'sph_cable_heat': (CABLE_HEAT,),
-    'sph_cloth_cable_step': (CLOTH_FORCE,), 'sph_cloth_heat': (CLOTH_HEAT,), 'sph_cloth_pressure': (CLOTH_FORCE,),
-    'sph_porous_cloth': (CLOTH_FORCE,), 'wet_cloth_cable': (CLOTH_FORCE,),
-}
+# the refused terms, by a phrase of their message
+REFUSED = {'rigid_cloth_cable_joint': ('forward pass on a copy of the state', 'one step behind'),
+           'rigid_fem_cable_joint': ('forward pass on a copy of the state', 'one step behind')}
 
 
 class Scene(NamedTuple):
@@ -99,6 +96,17 @@ def cable_options():
 def cable_fem_options():
     """The FEM unit case with ``dt`` the timestep of the cable model."""
     return test_cable_fem_attachment.fem_options()
+
+
+def heated_cable():
+    """The cable of ``cable_options`` keeping node temperatures (cable_heat and ``cable_node_temperature``), the
+    one added field the resident cable batch carries."""
+    return test_cable_pbd_heat.cable_options()
+
+
+def cable_cloth(*terms):
+    """The cloth panel keeping ``cloth_temperature`` (and ``terms``) with ``dt`` the timestep of the cable model."""
+    return cloth_options(*terms, dt=cases.DT)
 
 
 CABLE = ('position', 'velocity', 'controls')
@@ -150,7 +158,74 @@ SCENES = {
                           ops.Use('sph_pbd_heat', **test_sph_pbd_heat.CONSTANTS),
                           {'sph': ('temperature',), 'pbd': ('thermal_temperature',)}, cloth_case.XML, steps=1,
                           nenv=THREE),
+    'cloth_pbd_heat': Scene(lambda: (cloth_options(), pbd_options(THREE)),
+                            ops.Use('cloth_pbd_heat', **test_cloth_pbd_heat.CONSTANTS),
+                            {'cloth': ('cloth_temperature',), 'pbd': ('thermal_temperature',)}, cloth_case.XML,
+                            steps=1, nenv=THREE),
+    'mpm_cloth_exchange': Scene(lambda: (ns.mpm.Options(state=_values(THREE)),
+                                         cloth_options(ZERO_LOAD, dt=test_mpm_cloth_exchange.DT)),
+                                test_mpm_cloth_exchange.USE,
+                                {'mpm': ('particle_velocity',), 'cloth': ('cloth_applied_force', 'position', 'velocity')},
+                                test_mpm_cloth_exchange.XML, nenv=THREE),
+    'mpm_cloth_heat': Scene(lambda: (mpm_options(), cloth_options(nenv=NENV, dt=test_fem_pbd_binding.DT)),
+                            ops.Use('mpm_cloth_heat', **test_mpm_cloth_heat.CONSTANTS),
+                            {'mpm': ('temperature',), 'cloth': ('cloth_temperature',)}, MPM_XML),
+    'pbd_fem_interface': Scene(test_fem_pbd_binding.topics,
+                               ops.Use('pbd_fem_interface', **test_pbd_fem_interface.CONSTANTS),
+                               {'fem': ('position', 'velocity'), 'pbd': ('position', 'velocity'),
+                                'coupling': ('fem_start_position', 'interface_multiplier')}, FEM_XML, steps=1,
+                               first=1, synced=True),
+    'sph_cloth_heat': Scene(lambda: (sph_options(THREE), cloth_options()),
+                            ops.Use('sph_cloth_heat', **test_sph_cloth_heat.CONSTANTS),
+                            {'sph': ('temperature',), 'cloth': ('cloth_temperature',)}, cloth_case.XML, nenv=THREE),
+    'sph_cloth_pressure': Scene(lambda: (sph_options(THREE), cloth_options(ZERO_LOAD)), test_sph_cloth_pressure.USE,
+                                {'sph': ('vel',), 'cloth': ('cloth_applied_force', 'position', 'velocity')},
+                                cloth_case.XML, nenv=THREE, first=1),
+    'sph_porous_cloth': Scene(lambda: (sph_options(THREE), cloth_options(ZERO_LOAD)),
+                              ops.Use('sph_porous_cloth', **test_sph_porous_cloth.CONSTANTS),
+                              {'sph': ('vel',), 'cloth': ('cloth_applied_force', 'position', 'velocity')},
+                              cloth_case.XML, nenv=THREE, first=1),
     # the cable has no cpu step: these scenes are compared with the simulator
+    'cable_pbd_heat': Scene(lambda: (pbd_options(THREE), heated_cable()),
+                            ops.Use('cable_pbd_heat', **test_cable_pbd_heat.CONSTANTS),
+                            {'pbd': ('thermal_temperature',), 'cable': ('cable_node_temperature',)}, CABLE_XML,
+                            steps=1, against='sim', nenv=THREE),
+    'cloth_cable_coupling': Scene(lambda: (cable_cloth(ZERO_LOAD), cable_options()), test_cloth_cable_coupling.USE,
+                                  {'cloth': ('cloth_applied_force', 'position', 'velocity'), 'cable': CABLE},
+                                  CABLE_XML, against='sim', nenv=THREE),
+    'cloth_cable_eyelet': Scene(lambda: (cable_cloth(ZERO_LOAD), cable_options()), test_cloth_cable_eyelet.USE,
+                                {'cloth': ('cloth_applied_force', 'position', 'velocity'), 'cable': CABLE,
+                                 'coupling': ('eyelet_coordinate',)}, CABLE_XML, against='sim', nenv=THREE),
+    'cloth_cable_heat': Scene(lambda: (cable_cloth(), heated_cable()),
+                              ops.Use('cloth_cable_heat', **test_cloth_cable_heat.CONSTANTS),
+                              {'cloth': ('cloth_temperature',), 'cable': ('cable_node_temperature',)}, CABLE_XML,
+                              against='sim', nenv=THREE),
+    'fem_cable_heat': Scene(lambda: (cable_fem_options(), heated_cable()),
+                            ops.Use('fem_cable_heat', **test_fem_cable_heat.CONSTANTS),
+                            {'fem': ('temperature',), 'cable': ('cable_node_temperature',)}, CABLE_XML, against='sim',
+                            nenv=THREE),
+    'mpm_cable_heat': Scene(lambda: (ns.mpm.Options(state=_values(THREE), terms=(test_mpm_cable_heat.KEEP,),
+                                                    added={'temperature': test_mpm_cable_heat.TEMPERATURE.copy()}),
+                                     heated_cable()),
+                            ops.Use('mpm_cable_heat', **test_mpm_cable_heat.CONSTANTS),
+                            {'mpm': ('temperature',), 'cable': ('cable_node_temperature',)},
+                            test_mpm_cable_exchange.XML, against='sim', nenv=THREE),
+    'rigid_cloth_cable_heat': Scene(lambda: (cable_cloth(), heated_cable()),
+                                    ops.Use('rigid_cloth_cable_heat', **test_rigid_cloth_cable_heat.CONSTANTS),
+                                    {'cloth': ('cloth_temperature',), 'cable': ('cable_node_temperature',),
+                                     'coupling': ('junction_body_temperature', 'junction_temperature')}, CABLE_XML,
+                                    against='sim', nenv=THREE),
+    'sph_cable_heat': Scene(lambda: (sph_options(THREE), heated_cable()),
+                            ops.Use('sph_cable_heat', **test_sph_cable_heat.CONSTANTS),
+                            {'sph': ('temperature',), 'cable': ('cable_node_temperature',)}, CABLE_XML,
+                            against='sim', nenv=THREE, first=1),
+    'sph_cloth_cable_step': Scene(lambda: (sph_options(THREE), cable_cloth(ZERO_LOAD), cable_options()),
+                                  test_sph_cloth_cable_step.USE,
+                                  {'sph': ('vel',), 'cloth': ('cloth_applied_force', 'position', 'velocity'),
+                                   'cable': CABLE}, CABLE_XML, against='sim', nenv=THREE, first=1),
+    'wet_cloth_cable': Scene(lambda: (cable_cloth(ZERO_LOAD), cable_options()), test_wet_cloth_cable.USE,
+                             {'cloth': ('cloth_applied_force', 'position', 'velocity'), 'cable': CABLE}, CABLE_XML,
+                             against='sim', nenv=THREE),
     'cable_fem_attachment': Scene(lambda: (cable_fem_options(), cable_options()), test_cable_fem_attachment.USE,
                                   {'fem': ('velocity', 'position'), 'cable': CABLE}, CABLE_XML, against='sim',
                                   nenv=THREE),
@@ -175,8 +250,8 @@ def build(scene, device):
     from neuron_sim.sim import Sim
 
     sim = Sim(scene.xml, scene.nenv, device)
-    link = ns.coupling.Link(*solver._TERMS[scene.use.name][0])
-    sim.attach(*scene.options(), ns.coupling.Options(link, terms=(scene.use,)))
+    links = (ns.coupling.Link(*link) for link in _links(scene.use.name))
+    sim.attach(*scene.options(), ns.coupling.Options(*links, terms=(scene.use,)))
     return sim
 
 
@@ -186,8 +261,13 @@ def read(sim, fields):
     values = {}
     for topic, names in fields.items():
         if topic == 'cable':
-            snapshot = sim.solver('cable').committed(*(name for name in names if name != 'controls'))
-            values.update({(topic, name): value for name, value in snapshot.items()})
+            handle = sim.solver('cable')
+            added = [name for name in names if name in handle._added]
+            committed = [name for name in names if name != 'controls' and name not in added]
+            if committed:
+                values.update({(topic, name): value for name, value in handle.committed(*committed).items()})
+            if added:
+                values.update({(topic, name): value for name, value in handle.read(*added).items()})
             if 'controls' in names:
                 stored = attach.field(sim, 'cable', 'controls')
                 values[(topic, 'controls')] = np.array(sim.read(stored)[stored], copy=True)
@@ -267,11 +347,12 @@ def test_refused_on_trainium_with_what_it_lacks(name):
 
 
 def test_one_message_names_every_refused_term():
-    names = ['fem_pbd_heat', 'pbd_fem_interface', 'fem_cable_heat']
-    options = ns.coupling.Options(ns.coupling.Link('fem', 'pbd'), ns.coupling.Link('fem', 'cable'), terms=names)
-    with pytest.raises(NotImplementedError, match='pbd_fem_interface runs a stage.*; fem_cable_heat needs') as raised:
+    names = ['fem_cable_heat', 'rigid_fem_cable_joint', 'cloth_cable_heat', 'rigid_cloth_cable_joint']
+    options = ns.coupling.Options(ns.coupling.Link('fem', 'cable'), ns.coupling.Link('cloth', 'cable'), terms=names)
+    with pytest.raises(NotImplementedError, match='rigid_fem_cable_joint takes .*; rigid_cloth_cable_joint takes') \
+            as raised:
         options.attach(SimpleNamespace(_device='trn'))
-    assert 'fem_pbd_heat' not in str(raised.value)
+    assert 'heat' not in str(raised.value)
 
 
 @pytest.mark.parametrize('name', sorted(set(SCENES) - set(COMPARED)
@@ -284,20 +365,121 @@ def test_runs_on_the_simulator_as_on_cpu(name):
 @pytest.mark.parametrize('name', sorted(name for name, scene in SCENES.items() if scene.against == 'sim'))
 @pytest.mark.simulator
 def test_cable_scene_runs_on_the_simulator(name):
-    """The cable scenes of the chip test, as trainium takes them (no added cable state): the row writes the other
-    topic and loads the cable's bound frame, and the coupled steps stay finite. On the chip they are compared with
-    these simulator runs."""
+    """The cable scenes of the chip test, as trainium takes them (no added cable state but the node temperatures):
+    the row writes another topic and the cable (its bound frame takes the loads, or its node temperatures change),
+    and the coupled steps stay finite. On the chip they are compared with these simulator runs."""
     scene = SCENES[name]
     sim = build(scene, 'sim')
     sim.step(scene.first)
     before = read(sim, scene.fields)
     call(sim, scene.use)
     after = read(sim, scene.fields)
-    other = next(topic for topic in scene.fields if topic != 'cable')
-    assert any(not np.array_equal(after[key], before[key]) for key in before if key[0] == other)
-    assert not np.array_equal(after[('cable', 'controls')], before[('cable', 'controls')])
+    changed = {key[0] for key in before if not np.array_equal(after[key], before[key])}
+    assert 'cable' in changed and changed - {'cable', 'coupling'}, changed
     for _ in range(scene.steps):
         sim.step()
     for key, value in read(sim, scene.fields).items():
         if value.dtype.kind == 'f':
             assert np.isfinite(value).all(), key
+
+
+@pytest.fixture
+def trainium(monkeypatch, tmp_path):
+    """Route device.py to the in-memory runtime of tests/runtime: a trainium Sim is placed and read there, and
+    nothing is launched."""
+    from neuron_sim.runtime import device as _device
+    from neuron_sim.runtime import launcher
+    from tests.runtime.test_device_envs_per_partition import Runtime
+
+    node = tmp_path / 'neuron0'
+    node.touch()
+    runtime = Runtime()
+    monkeypatch.setattr(_device, '_DEVICE', node)
+    monkeypatch.setattr(_device, '_runtime', lambda: (runtime, runtime))
+    monkeypatch.setattr(_device, 'topology', lambda: dict(lnc=1, visible=2, cores_per_chip=8))
+    monkeypatch.setattr(launcher, '_recorder', None)
+    return runtime
+
+
+def _item(sim, segment):
+    from neuron_sim.runtime import plan
+
+    return next(item for item in plan.declarations(sim._model)
+                if isinstance(item, plan.StepExtension) and item.binding.segment == segment)
+
+
+@pytest.mark.parametrize('name', sorted(SCENES))
+@pytest.mark.simulator
+def test_trainium_layout(name, trainium):
+    """Every scene attaches on a trainium Sim: no refusal, and every field the scene compares is read from the
+    resident batch through the topic handles. A cloth that keeps ``cloth_applied_force`` steps with the resident cloth program that takes it (the
+    launcher builds that program for the declared step and it commits the field); the cable reads its node
+    temperatures from the resident batch; the start stage of pbd_fem_interface has its kernel."""
+    from neuron_sim.runtime import launcher
+
+    scene = SCENES[name]
+    if 'mpm' in scene.fields:
+        pytest.importorskip('neuronxcc', reason='a trainium MPM frame is placed with the compiler')
+    sim = build(scene, 'trn')
+    values = read(sim, scene.fields)
+    assert values.keys() == {(topic, field) for topic, names in scene.fields.items() for field in names}
+    assert all(len(value) == scene.nenv for value in values.values())
+    if 'cloth_applied_force' in scene.fields.get('cloth', ()):
+        item = _item(sim, 'cloth_step_entry')
+        assert 'cloth_applied_force' in item.binding.reads and item.implementation.build_resident is not None
+        program = launcher._resident_kernel(sim._model, sim._data, item.binding)
+        assert program.commits['cloth_applied_force'] == 'next_cloth_applied_force'
+    if 'cable_node_temperature' in scene.fields.get('cable', ()):
+        handle = sim.solver('cable')
+        np.testing.assert_array_equal(handle.read('cable_node_temperature')['cable_node_temperature'],
+                                      handle._added['cable_node_temperature'])
+        assert not handle.diverged().any()
+    if name == 'pbd_fem_interface':
+        item = _item(sim, 'pbd_fem_interface_start')
+        kernel = launcher._kernel(sim._model, item.binding)
+        stored = attach.field(sim, 'fem', 'position')
+        assert kernel.shapes == ((128, 3 * sim._data.fields[stored][0][0]),)
+
+
+@pytest.mark.simulator
+def test_trainium_cloth_without_terms_pays_nothing(trainium):
+    """A cloth without terms keeps the plain resident cloth program: no optional field in the batch and no
+    implementation of its own (the trainium step builds ``cloth_step_entry.build_resident``)."""
+    from neuron_sim.sim import Sim
+
+    model, snapshot = cloth_case.panel(THREE)
+    sim = Sim(cloth_case.XML, THREE, 'trn')
+    sim.attach(ns.cloth.Options(model, snapshot))
+    item = _item(sim, 'cloth_step_entry')
+    assert item.implementation is None and 'cloth_applied_force' not in item.binding.reads
+    assert not {'cloth_applied_force', 'cloth_temperature'} & set(sim._data.fields)
+
+
+@pytest.mark.simulator
+def test_trainium_refuses_what_the_resident_programs_lack(trainium):
+    """What is still refused on trainium, with its reason: a cloth step variant, a cloth term that writes state the
+    step owns, a cable added field other than the node temperatures, and cable_plastic_heat."""
+    from neuron_sim.sim import Sim
+    from tests.cable.wiring.test_cable_heat import HEAT
+
+    model, snapshot = cloth_case.panel(THREE)
+    sim = Sim(cloth_case.XML, THREE, 'trn')
+    with pytest.raises(NotImplementedError, match="membrane='orthotropic' run in the wired cloth step"):
+        sim.attach(ns.cloth.Options(model, snapshot, membrane='orthotropic', uv=cloth_case.PANEL_UV,
+                                    parameters={'cloth_orthotropic': dict(warp=1., weft=1., shear=1.)}))
+    sim = Sim(cloth_case.XML, THREE, 'trn')
+    with pytest.raises(NotImplementedError, match='cloth_strain_limit write cloth state'):
+        sim.attach(ns.cloth.Options(model, snapshot, uv=cloth_case.PANEL_UV, terms=(
+            ops.Use('cloth_strain_limit', lower=.9, upper=1.1, iterations=1),)))
+    target, controls = cases.inputs(THREE, 0, None)
+    sim = Sim(CABLE_XML, THREE, 'trn')
+    with pytest.raises(NotImplementedError, match='cable_twist needs the added step state cable_material'):
+        sim.attach(ns.cable.Options(target, cases.MATERIALS, controls,
+                                    terms=(ops.Use('cable_twist', stiffness=1., damping=0., inv_inertia=1.),)))
+    sim = Sim(CABLE_XML, THREE, 'trn')
+    with pytest.raises(NotImplementedError, match='cable_plastic_heat writes the committed plastic stretch'):
+        sim.attach(ns.cable.Options(target, cases.MATERIALS, controls, terms=(
+            ops.Use('cable_heat', **HEAT), ops.Use('cable_plastic_heat', yield_tension=1., hardening=0.,
+                                                   heat_capacity=1., heat_fraction=.5, expansion=0.,
+                                                   reference_temperature=0.)),
+            state={'cable_node_temperature': np.zeros((THREE, *target['position'].shape[1:3]), np.float32)}))

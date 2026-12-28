@@ -2,6 +2,7 @@
 of the step and the ones they just advanced to."""
 
 import numpy as np
+import pytest
 from numpy.testing import assert_array_equal
 
 import neuron_sim as ns
@@ -135,3 +136,24 @@ def test_a_nan_kept_multiplier_holds_its_row():
         assert_array_equal(after[name][0], kept[name][0])
         assert_array_equal(after[name][1], expected[name][1])
     assert np.isfinite(held.solver('fem').read('position')['position']).all()
+
+
+@pytest.mark.simulator
+def test_start_stage_kernel_on_the_simulator():
+    """On the simulator (as on trainium) the start stage launches its one-copy kernel inside the step: the link's
+    ``fem_start_position`` is the FEM position the step started from, bit for bit."""
+    from unittest import mock
+
+    from neuron_sim.coupling.wiring import pbd_fem_interface
+    from neuron_sim.sim import Sim
+    from tests.coupling.wiring.test_fem_pbd_binding import XML, topics
+
+    with mock.patch.object(pbd_fem_interface, 'start_kernel', wraps=pbd_fem_interface.start_kernel) as built:
+        sim = Sim(XML, NENV, 'sim')
+        sim.attach(*topics(), ns.coupling.Options(ns.coupling.Link('fem', 'pbd'),
+                                                  terms=(ops.Use('pbd_fem_interface', **CONSTANTS),)))
+        for _ in range(2):
+            start = sim.solver('fem').read('position')['position']
+            sim.step()
+            assert_array_equal(sim.solver('coupling').read('fem_start_position')['fem_start_position'], start)
+    assert built.called

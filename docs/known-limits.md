@@ -232,9 +232,10 @@ is a way. The topic and guide pages give more detail.
 ## Coupling
 
 - The terms, temperature, variant and slider of a link with a coupling step are refused on trainium.
-- Of the terms of joined links, trainium refuses those that need the cloth load or thermal fields or the cable
-  node temperatures, `pbd_fem_interface` and `rigid_fem_cable_joint`. The others run on trainium; that is
-  checked on the simulator, and the chip test has not run yet.
+- Of the terms of joined links, trainium refuses `rigid_fem_cable_joint` and `rigid_cloth_cable_joint`: they take
+  the bodies as the coming step starts from a forward pass on a copy of the state, and the resident batch can
+  neither be copied nor give those poses (a step leaves the poses it started from). The others run on trainium;
+  that is checked on the simulator, and the chip test has not run yet.
 - The links fem-cloth, cloth-pbd, cable-pbd, sph-cloth, sph-fem and sph-pbd, and the triples, run on the reference
   device and the simulator only.
 

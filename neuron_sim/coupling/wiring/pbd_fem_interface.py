@@ -2,8 +2,9 @@
 
 Both topics advance in the step as they do alone; their advanced positions are the predictions the operator
 projects, from the positions both had when the step started. The PBD start positions are its
-``original_position``; the FEM start positions are kept by the link: a host stage at the start of every step
-copies the FEM ``position`` into the link's ``fem_start_position``. The stage names the FEM field as
+``original_position``; the FEM start positions are kept by the link: a stage at the start of every step copies
+the FEM ``position`` into the link's ``fem_start_position``, with a one-copy kernel on the simulator and trainium
+devices (:func:`start_kernel`) and on the host on cpu. The stage names the FEM field as
 ``fem.position`` (``StepExtension.stored_as``), so it reads ``fem_position`` when FEM is attached next to another
 topic that declares ``position`` (cloth, mpm). The projected positions and the velocities
 recovered from them over the step are written to both topics. A fixed FEM node, and a PBD node that is fixed
@@ -26,9 +27,8 @@ alone.
 import numpy as np
 
 from neuron_sim import ops
-from neuron_sim.coupling.wiring import _carried
 from neuron_sim.pbd.wiring.common import finite_rows, merge
-from neuron_sim.runtime import attach
+from neuron_sim.runtime import attach, layout
 from neuron_sim.runtime.layout import FieldSpec
 from neuron_sim.runtime.plan import Implementation, StepExtension
 from neuron_sim.types import Binding
@@ -40,12 +40,45 @@ def _start(model, data):
     return data.replace(**{START: data.position.copy()})
 
 
+START_BINDING = Binding('pbd_fem_interface_start', ('position',), (START,))
+_START_SPEC = FieldSpec(START, ('nnode', 3), 'real', 'pre_step', START)
+
+
+def start_kernel(model, G=1):
+    """The kernel of the start stage: one copy of the FEM ``position`` (nnode, 3) of every environment into
+    ``fem_start_position``, a batch of 128 environments per launch, through SBUF (one partition per environment).
+
+    The kernel moves the float32 bits unchanged, so the start positions equal the FEM positions exactly, as the
+    host copy of device "cpu" does."""
+    import nki
+    import nki.isa as nisa
+    import nki.language as nl
+
+    from neuron_sim.runtime import conv as _conv
+
+    if G != 1:
+        raise ValueError('pbd_fem_interface_start: G must be 1')
+    shape = (128, 3 * int(layout.field_shapes(_START_SPEC, model)[0][0]))
+    if shape[1] * 4 > _conv.CAPACITY:
+        raise _conv.CapacityError(f'pbd_fem_interface_start: {shape[1] * 4} bytes per partition')
+
+    @nki.jit
+    def start(position):
+        tile = nl.ndarray(shape, dtype=nl.float32, buffer=nl.sbuf)
+        nisa.dma_copy(dst=tile, src=position)
+        out = nl.ndarray(shape, dtype=nl.float32, buffer=nl.shared_hbm)
+        nisa.dma_copy(dst=out, src=tile)
+        return out
+
+    return _conv.Kernel(START_BINDING.segment, START_BINDING.reads, START_BINDING.writes, 1, {'DMA': 2},
+                        shape[1] * 4, start, (shape,))
+
+
 def start_stage():
-    """The host stage that keeps the FEM positions of the start of the step as the link's ``fem_start_position``."""
-    binding = Binding('pbd_fem_interface_start', ('position',), (START,))
-    spec = FieldSpec(START, ('nnode', 3), 'real', 'pre_step', START)
-    return StepExtension(binding, 'pre_step', (spec,),
-                         implementation=Implementation(binding, _start, _carried.no_kernel, host=True),
+    """The stage that keeps the FEM positions of the start of the step as the link's ``fem_start_position``: its
+    host copy on device "cpu", :func:`start_kernel` on the simulator and trainium devices."""
+    return StepExtension(START_BINDING, 'pre_step', (_START_SPEC,),
+                         implementation=Implementation(START_BINDING, _start, start_kernel),
                          stored_as=(('position', 'fem.position'),))
 
 

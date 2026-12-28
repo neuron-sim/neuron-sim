@@ -40,6 +40,14 @@ release is made.
   path ends on it while standing at a wall land in [origin, origin + period) on every device, with the stencil of
   the lower face on the upper one and the bounded coordinates unchanged (`test_seam_fold` of both units, cpu and
   simulator; not yet run on a chip).
+- On `"trainium"` 17 of those 19 now attach too, 36 of 38 in all: the resident cloth program takes `cloth_applied_force`
+  and the resident batch carries the optional cloth fields (so the cloth load, thermal, chamber and seam terms that
+  write only those attach there), the resident cable batch carries `cable_node_temperature` (`cable_heat`,
+  `cable_convection`, `cable_radiation`, `cable_dissipation_heat`, `cable_bending_heat`), each only when a term needs
+  it, and `pbd_fem_interface`'s start stage has a kernel (it also runs on the simulator). `rigid_fem_cable_joint` and
+  `rigid_cloth_cable_joint` stay refused: they need the bodies at the start of the coming step, and the poses a
+  trainium step leaves in the batch are one step behind. The resident cloth program is checked against the host
+  step on the simulator; the chip tests have not run yet.
 
 ## [0.1.0] - 2026-12-28
 

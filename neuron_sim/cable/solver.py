@@ -29,7 +29,11 @@ The thermal operators keep node temperatures in the added step field ``cable_nod
 ``cable_convection``, ``cable_radiation``, ``cable_dissipation_heat`` (heat of the axial damping),
 ``cable_plastic_heat`` (plastic stretching and its heat) and ``cable_thermal_junction`` (exchange with
 lumped junctions, ``cable_junction_temperature``); before every step ``cable_bending_heat`` (viscous
-hinges: nodal loads and their heat). Added step fields are kept on the host path only.
+hinges: nodal loads and their heat). Added step fields are kept on the host path; on trainium the resident batch
+carries ``cable_node_temperature`` (declared only when a thermal term is selected, which the resident program
+neither reads nor writes), so ``cable_heat``, ``cable_convection``, ``cable_radiation``, ``cable_dissipation_heat``
+and ``cable_bending_heat`` run there; the other added fields, and ``cable_plastic_heat`` (it writes the committed
+plastic stretch), run on the simulator only.
 
 The rotational operators keep what the node positions do not hold in added step fields: material directors
 and axial spins of the segments (``cable_material``, ``cable_spin``) and rigid sections
@@ -419,6 +423,15 @@ _STATE = {
 _HISTORY_OWNERS = ('cable_plastic_stretch', 'cable_axial_creep')
 # snapshot fields whose live values cable_step_state.nonfinite_rows looks at
 _VALUES = frozenset(('arc', *cable_step_state.BATCH[5:], 'length', 'node_id'))
+# added state fields the resident (trainium) cable batch carries: fields the step does not read, which only host
+# terms read and write between steps, so the resident program is unchanged; a term needing another added field is
+# refused on trainium
+_RESIDENT_ADDED = frozenset({'cable_node_temperature'})
+# terms refused on trainium for what they write, with the reason
+_HOST_ONLY = MappingProxyType({
+    'cable_plastic_heat': 'writes the committed plastic stretch (the restored frame of the last step), which the '
+                          'resident cable program owns on trainium',
+})
 # axes of the added state fields whose values Solver.diverged looks at
 _CHECKED = frozenset(('node', 'slider', 'cable', 'env', 'wrap'))
 # terms that advance cable state (sliders, added step state, plastic stretch): each may be listed only once
@@ -793,8 +806,8 @@ class Options:
             ``controls`` is not a mapping, the target does not match the simulation's ``nenv``, or the material
             table size does not match ``cable_ncable``.
         NotImplementedError
-            Device ``"cpu"``, or on device ``"trainium"`` a selected operator or one that needs added step
-            state.
+            Device ``"cpu"``, or on device ``"trainium"`` a selected operator, an operator that needs added step
+            state other than ``cable_node_temperature``, or ``cable_plastic_heat``.
         """
         if getattr(sim, '_adapter', None) is None and sim._device != 'sim':
             raise NotImplementedError('cable runs on devices "simulator" and "trainium" only')
@@ -830,21 +843,28 @@ class Options:
             if selected:
                 operator = next(iter(selected.values()))
                 raise NotImplementedError(f'cable: {operator} is not in the resident cable program')
-            users = sorted(name for added in _STATE.values() for name in added.users & names)
-            if users:
-                raise NotImplementedError(f'cable: {users[0]} needs added step state, which the resident cable '
-                                          'program does not keep')
+            refused = sorted(names & _HOST_ONLY.keys())
+            if refused:
+                raise NotImplementedError(f'cable: {refused[0]} {_HOST_ONLY[refused[0]]}')
+            missing = sorted((name, field) for field, added in _STATE.items() if field not in _RESIDENT_ADDED
+                             for name in added.users & names)
+            if missing:
+                name, field = missing[0]
+                raise NotImplementedError(f'cable: {name} needs the added step state {field}, which the resident '
+                                          'cable program does not keep (it keeps '
+                                          f'{", ".join(sorted(_RESIDENT_ADDED))})')
             if len(target['arc']) != sim._data.nenv:
                 raise OptionsError(f'cable Options.target: target arc holds {len(target["arc"])} environments; '
                                    f'the Sim has {sim._data.nenv}')
+            specs, added = self._added(sim, names)
             frames = cable_resident.Frames(sim._model, target, bindings, **controls)
-            advance = step_cable.extension(sim._model, device=sim._device)
-            solver = Solver(sim, self)
+            advance = step_cable.extension(sim._model, device=sim._device, state=specs)
+            solver = Solver(sim, self, added)
 
             def finish(sim):
                 solver._cable = step_cable.Cable(sim, target, bindings, controls, frames)
 
-            return Attachment(solver, extensions=(advance,), initial=frames.seed, finish=finish)
+            return Attachment(solver, extensions=(advance,), initial=frames.seed | added, finish=finish)
         if 'cable_dual_reel' in names:
             _insert('cable_dual_reel').check(target)
         specs, added = self._added(sim, names)
@@ -1490,8 +1510,7 @@ class Solver(attach.Solver):
             raise ValueError(f'cable solver: unknown field {", ".join(unknown)}')
         self._note_resets()
         snapshot = {} if set(names) <= set(self._added) else self._cable.read()
-        values = {name: snapshot[name] if name in snapshot else
-                  getattr(self._sim._data, attach.field(self._sim, self.topic, name)).copy() for name in names}
+        values = {name: snapshot[name] if name in snapshot else self._batch(name) for name in names}
         if env_ids is None:
             return values
         ids = self._sim._env_ids(env_ids)
@@ -1548,7 +1567,7 @@ class Solver(attach.Solver):
         self._note_resets()
         last = self._cable.read()
         bad = cable_step_state.nonfinite_rows(last)
-        previous = {name: getattr(self._sim._data, attach.field(self._sim, self.topic, name)) for name in self._added}
+        previous = {name: self._batch(name) for name in self._added}
         self._cable.prepare(target, **fields)
         self._last = last
         updates = {}
@@ -1650,9 +1669,17 @@ class Solver(attach.Solver):
         bad = cable_step_state.nonfinite_rows(snapshot)
         for name in self._added:
             if _STATE[name].axes in _CHECKED:
-                value = np.asarray(getattr(self._sim._data, attach.field(self._sim, self.topic, name)))
+                value = self._batch(name)
                 bad = bad | ~np.isfinite(value).reshape(len(value), -1).all(axis=1)
         return bad
+
+    def _batch(self, name):
+        """A copy of the added state field ``name`` from the batch: the host arrays, or on trainium the resident
+        batch (``sim.read``)."""
+        stored = attach.field(self._sim, self.topic, name)
+        if getattr(self._sim, '_adapter', None):
+            return self._sim.read(stored)[stored]
+        return np.array(getattr(self._sim._data, stored), copy=True)
 
     def bound_ids(self):
         """Node identities of the bound frame, the grid the coming step and the added node fields use.

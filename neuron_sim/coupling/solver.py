@@ -1146,39 +1146,22 @@ def _joined_state(sim, terms, names):
 # Why a joined-link term cannot run on device "trainium". Every other joined-link term runs there as on the
 # simulator: before or after each step on the host, reading and writing the state of the joined topics through
 # their handles (which copy it from and into the resident batch, as each topic's own after terms do) and launching
-# its kernels on the NeuronCore. The refusals below are what the trainium programs lack, by the state a term needs
-# (its _JOINED_CHECKS), by a stage inside the step (_JOINED_STAGES) or by name.
-_TRAINIUM_STATE = {
-    _joined.check_cloth_force: 'needs the cloth added node forces (cloth_applied_force), which only the cloth load '
-                               'terms keep; those run on the cpu and simulator devices, and the trainium cloth '
-                               'program has a fixed layout without them',
-    _joined.check_cloth_temperature: 'needs the cloth temperatures (cloth_temperature), which only the cloth thermal '
-                                     'terms keep; those run on the cpu and simulator devices, and the trainium cloth '
-                                     'program has a fixed layout without them',
-    _joined.check_cable_temperature: 'needs the cable node temperatures (cable_node_temperature), added state that '
-                                     'the resident cable program does not keep',
-}
-_TRAINIUM_STAGE = ('runs a stage inside the step on the host (it keeps the FEM positions of the start of the step); '
-                   'the trainium step program runs only stages that have a kernel, and this one has none')
-_TRAINIUM_NAMED = {
-    'rigid_fem_cable_joint': 'takes the bodies as the coming step starts from a forward pass on a copy of the state, '
-                             'and the resident trainium batch cannot be copied (kernels write into its published '
-                             'tensors), as for the rigid load terms',
-}
+# its kernels on the NeuronCore. The cloth fields such terms need (cloth_applied_force, cloth_temperature) and the
+# cable node temperatures (cable_node_temperature) are carried by the resident cloth and cable batches once a cloth
+# or cable term that keeps them is attached, and the stage of pbd_fem_interface inside the step has a kernel
+# (pbd_fem_interface.start_kernel). The two terms below take the bodies as the coming step starts.
+_FORWARD = ('takes the bodies as the coming step starts (xipos, xquat, cvel, subtree_com) from a forward pass on a '
+            'copy of the state; the poses a trainium step leaves in the resident batch are those that step started '
+            'from (one step behind, zero before the first step, stale after a write of qpos or qvel), so they '
+            'cannot stand in for it, and the resident batch cannot be copied for that forward pass (kernels write '
+            'into its published tensors), as for the rigid load terms')
+_TRAINIUM_NAMED = {'rigid_fem_cable_joint': _FORWARD, 'rigid_cloth_cable_joint': _FORWARD}
 
 
 def _trainium_refusals(names):
     """``{term: reason}`` for the joined-link terms ``names`` that cannot run on device ``"trainium"``, in order;
     a term that runs there is left out."""
-    refused = {}
-    for name in names:
-        reasons = [_TRAINIUM_NAMED[name]] if name in _TRAINIUM_NAMED else []
-        if name in _JOINED_STAGES:
-            reasons.append(_TRAINIUM_STAGE)
-        reasons += [_TRAINIUM_STATE[check] for check in _JOINED_CHECKS.get(name, ()) if check in _TRAINIUM_STATE]
-        if reasons:
-            refused[name] = ' and '.join(dict.fromkeys(reasons))
-    return refused
+    return {name: _TRAINIUM_NAMED[name] for name in names if name in _TRAINIUM_NAMED}
 
 
 # terms of joined links whose constants are checked against the state of the attached topics: name -> check
@@ -1686,8 +1669,8 @@ class Options:
     Terms, temperatures, variants and sliders of a link with a coupling step run on the cpu and simulator
     devices; on trainium they are refused. The terms of joined links run on every device, on trainium with the
     joined topics' state copied from and into the resident batch, except those ``_trainium_refusals`` names
-    (the ones that need cloth load or thermal fields or cable node temperatures, pbd_fem_interface and
-    rigid_fem_cable_joint); the refusal gives the reason. Beyond these options, ``sim.tool`` runs cloth_attachment_binding, cloth_coupling_shard,
+    (rigid_fem_cable_joint and rigid_cloth_cable_joint, which take the bodies from a forward pass on a copy of
+    the state); the refusal gives the reason. Beyond these options, ``sim.tool`` runs cloth_attachment_binding, cloth_coupling_shard,
     fem_coupling_shard, mpm_coupling_shard, mpm_rigid_restore, pbd_coupling_shard, pbd_rigid_restore,
     sph_coupling_shard, sph_wall_binding and scene_fem_rigid_links, and ``sim.query`` runs
     fluid_reaction_sources (see the module docstring). The operators of ``OPERATORS`` marked standalone

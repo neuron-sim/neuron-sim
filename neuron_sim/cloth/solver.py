@@ -6,7 +6,11 @@ timestep. ``sim.solver('cloth')`` reads the declared fields, writes the optional
 Trainium, writes positions and resets environments.
 
 What can be switched on (``cpu`` and ``simulator`` devices, where the wired step runs on the host; the glue is in
-``neuron_sim/cloth/wiring``):
+``neuron_sim/cloth/wiring``). On ``trainium`` the terms that only add force to ``cloth_applied_force`` or write the
+optional fields run too (the load terms, the thermal terms, the chamber and seam terms that write optional fields
+only): the resident cloth program takes the added force and carries the optional fields, both allocated only when a
+selected term needs them. The step variants and the terms that write the cloth state the step owns are refused
+there:
 
 - ``Options(membrane=...)``: ``'orthotropic'`` (cloth_orthotropic), ``'tension_field'`` (cloth_orthotropic
   through cloth_tension_field), ``'prestress'`` (cloth_prestress), ``'plastic_metric'``
@@ -511,8 +515,11 @@ class Options:
     fields         initial values of the optional state fields the selection declares, by field name:
                    a scalar, an array in material order, or an array with one row per environment.
 
-    A variant other than the default, and a term that adds force, run in the wired step, on the host,
-    on the cpu and simulator devices. ``cloth_restart``, ``cloth_shard_layout`` and ``scene_cloth_chambers`` are tools
+    A variant other than the default runs in the wired step, on the host, on the cpu and simulator devices. A
+    term that adds force (to ``cloth_applied_force``) runs there in the wired step too, and on trainium in the
+    resident cloth program, which then carries that field; the optional fields of the terms (temperatures,
+    water, gas and the like) are carried in the resident batch on trainium, allocated only when a selected term
+    needs them. The terms themselves run their operators on the host on every device. ``cloth_restart``, ``cloth_shard_layout`` and ``scene_cloth_chambers`` are tools
     (``sim.tool``), not options. The operators of ``OPERATORS`` marked standalone are not part of the
     step; call them by name through ``ns.ops``.
     """
@@ -572,8 +579,10 @@ class Options:
             moisture, chamber and seam terms), or ``dt`` is zero or not finite with ``cloth_strain_limit``
             or ``integrator='implicit'``.
         NotImplementedError
-            On device ``"trainium"``: a selection that needs the wired host step, extra state fields or a
-            term that writes cloth state; these run on devices ``"cpu"`` and ``"simulator"``.
+            On device ``"trainium"``: a step variant (``membrane``, ``bending``, ``stitch``, ``integrator``,
+            ``friction_heat`` other than the default), which runs in the wired host step, or a term that writes
+            cloth state the trainium step owns (``position``, ``mass`` and the like); these run on devices
+            ``"cpu"`` and ``"simulator"``.
         """
         model, snapshot = self.panel, self.state
         if (snapshot.dtype != np.float32 or not snapshot.nenv or not model.nnode
@@ -587,18 +596,11 @@ class Options:
         _refuse_repeated(rows)
         wiring = _glue.wire(self, model, snapshot, rows, OPERATORS, timestep=advance.material[1]['dt'])
         _check_timestep(wiring.selection, rows, advance.material[1]['dt'])
-        if wiring.config is not None and sim._device == 'trn':
+        if wiring.selection and sim._device == 'trn':
             selected = [f'{field}={getattr(self, field)!r}' for field in wiring.selection]
-            selected += sorted({name for field in wiring.step for name in wiring.users[field]} - set(
-                wiring.selection.values()))
             raise NotImplementedError(f'cloth options: {", ".join(selected)} run in the wired cloth step, which '
                                       'runs on the host (cpu and simulator devices); the trainium cloth program '
                                       'does not include it')
-        if wiring.specs and sim._device == 'trn':
-            users = sorted({name for names in wiring.users.values() for name in names})
-            raise NotImplementedError(f'cloth Options.terms: {", ".join(users)} need state fields '
-                                      f'{", ".join(spec.name for spec in wiring.specs)}; the trainium cloth layout '
-                                      'is fixed')
         owned = sorted(name for name, stage, _ in rows for target in stage.writes.values()
                        if target.startswith('state.') and target.partition('.')[2] not in _glue.OPTIONAL)
         if owned and sim._device == 'trn':
@@ -612,8 +614,11 @@ class Options:
         if wiring.config is not None:
             wired = replace(advance.binding, reads=advance.binding.reads + wiring.step,
                             writes=advance.binding.writes + wiring.step)
+            # without a step variant the wired step only takes cloth_applied_force, which the resident cloth
+            # program takes too: that program is the trainium form of this step
             advance = replace(advance, binding=wired, implementation=plan.Implementation(
-                wired, run=cloth_step_entry_reference.run, build=_glue.no_kernel, host=True))
+                wired, run=cloth_step_entry_reference.run, build=_glue.no_kernel,
+                build_resident=None if wiring.selection else _resident_step(advance.material), host=True))
         binding = advance.binding
         solver = Solver(sim, self, advance, wiring.uv)
         if sim._device == 'reference' or wiring.config is not None:
@@ -644,6 +649,20 @@ class Options:
             sim._model.cache((_conv.__name__, binding.segment, 1), lambda: _conv.LocalPlan(run))
 
         return Attachment(solver, extensions=(advance,), initial=initial, finish=finish)
+
+
+def _resident_step(material):
+    """The ``build_resident`` of the cloth step that takes ``cloth_applied_force`` (a load term, no step variant):
+    the resident cloth program of ``material`` with that field (``cloth_resident.build(..., applied=True)``)."""
+
+    def build_resident(model, G=1):
+        # the kernel modules need the kernel toolchain, which only the device step loads
+        from neuron_sim.cloth.core import cloth_resident
+        from neuron_sim.cloth.core.cloth_batch_state import kernel as cloth_batch_state
+
+        return cloth_resident.public_plan(cloth_resident.build(cloth_batch_state.Bound(material), G, applied=True))
+
+    return build_resident
 
 
 def _strain_limit_constants(sim, options, constants):
@@ -693,7 +712,7 @@ class Solver(attach.Solver):
     history. ``reset`` restores the selected rows, history included, from the material model and leaves
     rigid state alone. Both exist on Trainium only.
     ``write`` also replaces the optional state fields the selection declared (``cloth_applied_force``
-    and the like), on the host.
+    and the like), on every device (on trainium in the resident batch).
 
     ``Options.attach`` builds the handle; reach it with ``sim.solver('cloth')``.
 

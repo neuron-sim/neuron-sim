@@ -244,14 +244,15 @@ they first run.
   `cable_rigid_slider`) are listed as verified in the NKI simulator, not on Trainium.
 - The terms of joined links run before or after each step on the host. They read and write the state of the
   joined topics, and on trainium that state is copied from and into device memory. Their operators run on the
-  Sim's device. On trainium a Sim attaches them, except these, which are refused with the reason:
-  - the terms that need the cloth load or thermal fields (`cloth_applied_force`, `cloth_temperature`): only cloth
-    terms that run on cpu and the simulator keep those fields;
-  - the terms that need the cable node temperatures (`cable_node_temperature`): the trainium cable program keeps
-    no added state;
-  - `pbd_fem_interface`: its stage inside the step runs on the host and has no kernel;
-  - `rigid_fem_cable_joint`: it takes the bodies from a forward pass on a copy of the state, which the trainium
-    state cannot give.
+  Sim's device. On trainium the state such a term needs is carried in device memory once the topic term that
+  keeps it is attached: the cloth's `cloth_applied_force` (a cloth load term; the trainium cloth program adds it to
+  the step and zeroes it) and `cloth_temperature` (a cloth thermal term), and the cable's `cable_node_temperature`
+  (a cable thermal term). `pbd_fem_interface` keeps the FEM positions of the start of the step with a one-copy
+  kernel inside the step (also on the simulator). On trainium a Sim attaches every term of a joined link except
+  `rigid_fem_cable_joint` and `rigid_cloth_cable_joint`, which are refused with the reason: they take the bodies as
+  the coming step starts (`xipos`, `xquat`, `cvel`, `subtree_com`) from a forward pass on a copy of the state. A
+  trainium step leaves in device memory the poses it started from, one step behind (zero before the first step),
+  so they cannot stand in for it, and the device state cannot be copied for that pass.
 
   The terms that run on trainium are checked against cpu (the simulator, for those with a cable) on the
   simulator; the same check on a NeuronCore is `tests/chip/coupling/test_joined_resident.py`, not yet run on a
