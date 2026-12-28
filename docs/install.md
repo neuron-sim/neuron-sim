@@ -24,6 +24,14 @@ neuron_sim runs the same simulation on three devices. You choose one with `devic
 - MuJoCo 4.1 (any 4.1.x). MuJoCo compiles the model files.
 - For non-convex meshes: SciPy (the `mesh` extra).
 
+## Install from PyPI
+
+```bash
+pip install neuron-sim            # the cpu (reference) device
+pip install "neuron-sim[simulator]" --extra-index-url https://pip.repos.neuron.amazonaws.com
+pip install "neuron-sim[trn]" --extra-index-url https://pip.repos.neuron.amazonaws.com
+```
+
 ## Install from a checkout
 
 Run these commands in the root of the source tree (the folder that holds `pyproject.toml`).

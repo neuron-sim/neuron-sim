@@ -8,25 +8,27 @@ kernels, and most features have a NumPy reference beside the kernel, so a step r
 listed under [status and known limits](#status-and-known-limits). One model, many environments stepped
 together, with the environment axis first.
 
-Documentation: https://neuron-sim.readthedocs.io
+Documentation: https://neuron-sim.github.io/docs/
 
-Status: pre-release, version 0.2.0 (`neuron_sim.__version__`). Interfaces may change while the version is 0.x.
-Test and benchmark results for each device are published with each release (see
-[docs/release-process.md](docs/release-process.md)).
+Status: version 0.1.0, the first public release. Interfaces may change while the version is 0.x. Every test
+tier ran on Trainium2 for this release; measured speed and test results are on the
+[measured performance](https://neuron-sim.github.io/docs/performance/) page.
 
 ## Install
 
-Run these commands in the root of the source tree (the folder that holds `pyproject.toml`). Python 3.12 or newer
-is needed; the simulator and Trainium devices need Python 3.12, 3.13 or 3.14.
+Python 3.12 or newer is needed; the simulator and Trainium devices need Python 3.12, 3.13 or 3.14.
 
 ```bash
-pip install .                # the reference device (device="cpu"): NumPy and MuJoCo 4.1.x
-pip install ".[simulator]" --extra-index-url https://pip.repos.neuron.amazonaws.com   # the NKI simulator
-pip install ".[trn]" --extra-index-url https://pip.repos.neuron.amazonaws.com         # a Trainium instance
+pip install neuron-sim                # the reference device (device="cpu"): NumPy and MuJoCo 4.1.x
+pip install "neuron-sim[simulator]" --extra-index-url https://pip.repos.neuron.amazonaws.com   # the NKI simulator
+pip install "neuron-sim[trn]" --extra-index-url https://pip.repos.neuron.amazonaws.com         # a Trainium instance
 ```
 
+From a checkout, run the same commands in the root of the source tree with `.` in place of `neuron-sim`
+(`pip install .`, `pip install ".[trn]" ...`).
+
 The NKI toolchain comes from the AWS Neuron package index, not from PyPI, so the simulator and Trainium extras
-need `--extra-index-url`. Extras combine: `pip install ".[simulator,mesh]"`.
+need `--extra-index-url`. Extras combine: `pip install "neuron-sim[simulator,mesh]"`.
 
 | Extra | Adds | For |
 |---|---|---|
@@ -331,7 +333,7 @@ A paper or report will be cited here once it is out. Until then:
   title   = {neuron-sim: batched physics and rendering on AWS Trainium},
   author  = {Deng, Hokin},
   year    = {2026},
-  version = {0.2.0}
+  version = {0.1.0}
 }
 ```
 

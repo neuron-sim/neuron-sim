@@ -93,17 +93,14 @@ The engine has 1,764 operators: 1,319 public (1,162 verified on Trainium, 9 veri
 
 ## Status of verification
 
-- The project is pre-release. The version is in `neuron_sim/__init__.py` (`ns.__version__`). While the version
-  is 0.x, the public interface may change between minor releases.
-- The code in this tree has not run on a Trainium chip yet. The first run on the chip is the
-  [chip day](chip-day.md).
+- Version 0.1.0 is the first public release. The version is in `neuron_sim/__init__.py` (`ns.__version__`).
+  While the version is 0.x, the public interface may change between minor releases.
+- Every test tier ran for this release: the reference tests on the CPU, the simulator and compiled tests, and the
+  chip tests on Trainium2. The results and measured speed are on the [measured performance](performance.md) page.
 - Each operator status above is copied from a fixed table in the operator's declaration. Nothing at run time
-  changes it, and the chip day is what checks it for this tree.
-- No speed numbers are published yet. They come with each release, together with the method (see the
-  [release process](release-process.md)).
-- [Known limits](known-limits.md) lists what the engine does not do today, and the paths that have not run
-  yet.
-- The licence is in `LICENSE`. Files adapted from other projects keep their original headers; see
+  changes it; the chip tests check it.
+- [Known limits](known-limits.md) lists what the engine does not do today.
+- The licence is Apache 2.0 (`LICENSE`). Files adapted from other projects keep their original headers; see
   `THIRD_PARTY_NOTICES.md`.
 
 ## Citation
