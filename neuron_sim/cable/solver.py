@@ -3,7 +3,8 @@
 ``Options(target, materials, controls)`` declares the cable advance over the grid ``target`` with one
 material binding per cable (model numerics ``cable_ncable`` and ``cable_capacity``). It runs on
 devices ``"simulator"`` and ``"trainium"``. ``sim.solver('cable')`` reads the cable snapshot
-after a step and binds the next frame with ``write``, which must be called before every further step.
+after a step and binds the next frame with ``write``. A step that no ``write`` preceded binds the next frame from
+the last commit itself (``Solver.before_step``), so ``sim.step(n)`` advances the cable on every device.
 ``OPERATORS`` says which operators of the topic run inside the step; the others are not part of the
 step and are called by name through ``ns.ops``. ``TERM_STATE`` lists, for each row, the ``Options`` fields it
 needs besides its own selection.
@@ -1423,6 +1424,7 @@ class Solver(attach.Solver):
         self._added = added
         self._carried = {name: value for name, value in added.items() if _STATE[name].axes == 'node'}
         self._seen = None
+        self._loaded = False     # load() changed the bound frame since the last bind
 
     def _note_resets(self):
         """Take in the rows reset (``Sim.reset``) since the handle last looked.
@@ -1561,14 +1563,62 @@ class Solver(attach.Solver):
         if env_ids is not None:
             raise NotImplementedError('cable solver: write binds the whole batch; env_ids is not available')
         target = fields.pop('target', None)
-        options = self.options
-        if target is not None and options.reel == 'dual':
+        if target is not None and self.options.reel == 'dual':
             _insert('cable_dual_reel').check(target)
+        self._bind(target, fields)
+
+    @property
+    def needs_before_step(self):
+        """True when :meth:`before_step` may bind a frame before a step, so ``Sim.step`` runs one step at a time.
+
+        Always on the host path (``"simulator"``), whose step reads the previous state the frame was bound with.
+        On trainium the resident program reads its own last commit, so only a frame that :meth:`load` changed
+        for one step needs the host bind.
+        """
+        cable = self._cable
+        return cable is not None and (cable._frames is None or self._loaded)
+
+    def before_step(self):
+        """Bind the next frame from the last commit when no ``write`` did since the last step; ``Sim.step`` calls
+        this before every step (and before the ``before`` terms), so ``sim.step(n)`` advances the cable on every
+        device as ``scene.step(n)`` does.
+
+        On the host path the environments that stepped since their frame was bound (``Cable.stepped``) get the
+        bind of ``write()``; the others keep their bound frame. On trainium the resident program goes on from its
+        last commit by itself, which equals that bind, so the bind runs only when :meth:`load` changed the frame
+        that stepped (its loads are for one step).
+
+        Returns
+        -------
+        bool
+            True when a frame was bound.
+        """
+        cable = self._cable
+        # no step (and no restore of another batch) since the last bind: nothing to bind; a diverged row that the
+        # bind kept still holds its commit
+        if cable is None or cable._pending is cable._commit():
+            return False
+        if cable._frames is not None:
+            if not self._loaded:
+                return False
+            self._bind(None, {})
+            return True
+        stepped = cable.stepped()
+        if not stepped.any():
+            return False
+        self._bind(None, {}, keep=~stepped)
+        return True
+
+    def _bind(self, target, fields, keep=None):
+        """:meth:`write` of ``target`` and the controls ``fields``; the rows ``keep`` ((env,) bool, host path)
+        keep their bound frame, controls, commit and added fields."""
+        options = self.options
         self._note_resets()
         last = self._cable.read()
         bad = cable_step_state.nonfinite_rows(last)
         previous = {name: self._batch(name) for name in self._added}
-        self._cable.prepare(target, **fields)
+        self._cable.bind(target, fields, keep)
+        self._loaded = False
         self._last = last
         updates = {}
         if self._carried:
@@ -1582,8 +1632,9 @@ class Solver(attach.Solver):
             updates |= cable_material_transport.transfer(
                 source, frame, previous['cable_marker'], previous['cable_scalar'], updates,
                 self._sim._device, options.parameters.get('cable_material_transport', {}))
-        if updates and bad.any():
-            updates = cable_step_state.with_rows(updates, previous, bad)
+        held = bad if keep is None else bad | keep
+        if updates and held.any():
+            updates = cable_step_state.with_rows(updates, previous, held)
         if updates:
             attach.write_state(self._sim, **attach.qualified(self._sim, self.topic, updates))
 
@@ -1745,3 +1796,4 @@ class Solver(attach.Solver):
                 given = np.isfinite(value)
                 controls[env, row, new[given], column] = value[given]
         attach.write_state(sim, **{name: controls})
+        self._loaded = True

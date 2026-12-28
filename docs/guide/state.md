@@ -495,9 +495,11 @@ step program on the reference device, the simulator and trainium.
   saved before its first step, or between `sim.solver("cable").write()` and the next step, reports its bound
   frame and refuses a second write until it steps. On trainium only the first case holds.
 - A saved state does not hold the controls a free cable keeps on the host (those given to
-  `sim.solver("cable").write(...)` or `ns.cable.Options(controls=...)`). The first step after a restore or
-  `set_state` uses the saved batch controls; later frames are bound with this Sim's controls. A fork or load
-  starts from the controls of the Sim it was made from.
+  `sim.solver("cable").write(...)` or `ns.cable.Options(controls=...)`). After a restore or `set_state` of a
+  state saved between a write and the next step, the first step uses the saved batch controls; later frames are
+  bound with this Sim's controls. A state saved after a step, with no write since, binds its next frame with this
+  Sim's controls on the simulator, while trainium steps once more with the saved batch controls; the two agree
+  when the controls are the same. A fork or load starts from the controls of the Sim it was made from.
 
 See also: the API pages [Sim](../api/sim.md), [State](../api/state.md), [load](../api/load.md),
 [reset](../api/reset.md) and [randomize](../api/randomize.md), and the [io operators](../operators/io.md).

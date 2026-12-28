@@ -129,9 +129,9 @@ def _after_step(sim: Sim, scene: Scene | None) -> None:
     With a Scene whose deformable bodies need it (``DeformableSet.stepwise``: a cable not tied to rigid
     bodies), their ``after_step`` runs. Otherwise, when ``sim`` has the cable topic attached (a Sim built
     from a Scene, or a Sim made with ``ns.cable.Options``), the next cable frame is bound with
-    ``sim.solver('cable').write()``; ``sim.step`` alone repeats the same frame on the simulator (on trainium it
-    goes on from the last commit). A cable tied to rigid bodies is advanced by the cable-rigid link, which does
-    not attach the cable topic, so nothing is done for it.
+    ``sim.solver('cable').write()`` (the next ``sim.step`` would bind it from the last commit as well, on every
+    device; binding it here keeps ``Scene.step``'s order). A cable tied to rigid bodies is advanced by the
+    cable-rigid link, which does not attach the cable topic, so nothing is done for it.
 
     Parameters
     ----------
@@ -559,7 +559,7 @@ class GymBatch:
             self._action(action)
         sim.step()
         # The host work a deformable body needs after every step (a cable binds its next frame), as
-        # Scene.step does; sim.step alone does not do it. Also for a Sim source with a free cable.
+        # Scene.step does. Also for a Sim source with a free cable.
         _after_step(sim, self.scene)
         self._elapsed += 1
         state = sim.read(*self._fields)

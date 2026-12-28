@@ -4,7 +4,8 @@ The public route is sim.attach(ns.cable.Options(...)) and sim.solver('cable'), w
 each next frame. enable(sim, target, bindings, **controls) is the lower-level function: it declares
 the same advance on a Sim with nothing else attached and returns the Cable frame owner instead of a
 solver handle; before each subsequent sim.step(), call cable.prepare() or
-cable.prepare(new_target, **controls). A new grid owns its own payout lengths.
+cable.prepare(new_target, **controls) (the public route binds cable.prepare() itself when no write did). A new
+grid owns its own payout lengths.
 """
 
 from copy import copy, deepcopy
@@ -283,6 +284,18 @@ class Cable:
             value[fresh] = bound[name][fresh]
         return snapshot
 
+    def stepped(self):
+        """``(env,)`` bool: the rows that hold a cable node and have a commit, so stepped since their frame was
+        bound (host path): the next step binds their next frame from that commit first (``Solver.before_step``).
+
+        The mark is the one of :meth:`_fresh`, in the rows, so a row restored, set, loaded, cloned or forked from
+        a state saved after a step without a bind is stepped from its commit too.
+        """
+        values = self._rows('restored', *_IDS)
+        node_id = np.asarray(self._bound(values, identities=True)['node_id'])
+        held = (node_id >= 0).reshape(len(node_id), -1).any(axis=1)
+        return held & ~self._fresh(values['restored'], node_id)
+
     def read(self):
         """Return an independent cable snapshot after a successful step.
 
@@ -308,7 +321,14 @@ class Cable:
         return schema.nonfinite_rows(self._snapshot(strict=False))
 
     def prepare(self, target=None, **controls):
+        """Bind one new frame, retaining unspecified controls and the last commit (see :meth:`bind`)."""
+        self.bind(target, controls)
+
+    def bind(self, target, controls, keep=None):
         """Bind one new frame, retaining unspecified controls and the last commit.
+
+        ``keep`` ((env,) bool, host path only) names rows whose bound frame, controls and commit stay as they are,
+        as a diverged row's do: ``Solver.before_step`` keeps the rows that have not stepped since their bind.
 
         A row whose last commit diverged (NaN or Inf, :meth:`diverged`) does not stop the other rows, and a
         ``target`` may hold that row as it is (a grid from :meth:`read`). The same rule holds on every device: a
@@ -364,8 +384,10 @@ class Cable:
             target = previous
         bad = schema.nonfinite_rows(previous)
         schema.refuse_nonfinite_target(schema.nonfinite_rows(target) & ~bad)
+        if keep is not None:
+            bad = bad | keep
         if bad.any():
-            # bind the diverged rows from their own bound frame (finite), then put their batch rows back
+            # bind the diverged (and kept) rows from their own bound frame (finite), then put their batch rows back
             bound = self._bound()
             previous, target = (schema.with_rows(values, bound, bad) for values in (previous, target))
         settings = self._controls | deepcopy(controls)

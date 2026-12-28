@@ -10,9 +10,10 @@ Shapes
     the simulation dtype and broadcast a value without the environment axis over the selected environments.
 
 Stepping
-    ``sim.step`` advances the solvers only. Some bodies need host work after each step (a cable binds its
-    next frame); :meth:`DeformableEntity.advance` and ``Scene.step`` do it for every deformable body of the
-    scene.
+    Some bodies need host work after each step (a cable binds its next frame);
+    :meth:`DeformableEntity.advance` and ``Scene.step`` do it for every deformable body of the scene.
+    ``sim.step`` gives the same result: it binds the next cable frame from the last commit before a step that
+    no bind preceded.
 
 Example::
 

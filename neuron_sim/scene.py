@@ -2267,7 +2267,8 @@ class Scene:
         """Advance every environment by ``n`` steps: ``scene.sim.step(n)``.
 
         When a deformable body needs host work after each step (a cable binds its next frame), the steps run
-        one at a time with that work after each; ``sim.step`` alone does not do it.
+        one at a time with that work after each. ``sim.step(n)`` gives the same cable: it binds the next frame
+        from the last commit before every step that no bind preceded.
 
         Parameters
         ----------
