@@ -58,3 +58,27 @@ def test_observation_decimator_refuses_a_coefficient_not_finite_in_the_sim_preci
     with pytest.raises(ValueError, match='coeff'):
         ops.reference('observation_decimator')(np.zeros((1, 2), np.float32), np.tile(coeff, (2, 1)), 1,
                                                np.ones((1, 2), np.bool_))
+
+
+@pytest.mark.parametrize('device', ('reference', pytest.param('sim', marks=pytest.mark.simulator)))
+def test_observation_decimator_period_fits_the_int32_phase(device):
+    """The phase is int32 state on every device and the kernel counts in int32: a period above 2**31 - 1 is
+    refused when the options attach, with the same OptionsError on cpu and on the simulator; 2**31 - 1 attaches
+    and delivers its emit phase."""
+    from neuron_sim.errors import OptionsError
+    from neuron_sim.sensors.wiring.observation_decimator import PERIOD_LIMIT
+    from neuron_sim.sim import Sim
+    from tests.sensors.wiring.test_observation_noise import SCENE
+
+    assert PERIOD_LIMIT == 2**31 - 1
+    for period in (2**31, 2**40):
+        with pytest.raises(OptionsError, match=rf'period {period} exceeds 2147483647 frames \(2\*\*31 - 1\); the '
+                                               'phase is int32 state on every device'):
+            Sim(SCENE, NENV, device, np.float32,
+                options=(sensors.Options(observation_decimator=dict(coeff=COEFF, period=period)),))
+    sim = Sim(SCENE, NENV, device, np.float32, options=(sensors.Options(observation_decimator=dict(
+        coeff=COEFF, period=PERIOD_LIMIT, emit_phase=1)),))
+    sim.step(2)
+    state = sim.solver('sensors').read('sensor_decimator_phase', 'sensor_decimator_valid')
+    assert_array_equal(state['sensor_decimator_phase'], 2)
+    assert state['sensor_decimator_valid'].all()

@@ -401,3 +401,30 @@ def _kernel_check(level, case, folder, nenv):
                                    pytest.param("trn2", marks=pytest.mark.compiled)))
 def test_resident_history(level, case, tmp_path):
     _kernel_check(level, case, tmp_path, {"rest": 1, "tail": 129}.get(case, 7))
+
+
+@pytest.mark.simulator
+@pytest.mark.parametrize("case", ("tail", "initial", "absent"))
+def test_ops_run_on_simulator(case, monkeypatch):
+    """``ops.run("tgs_stick", <bind arguments>, device="simulator")``, the ``prepared`` adapter: ``bind``, ``build``
+    from the declared build arguments, ``Kernel.simulate``. It returns every output port as ``[env, step, slot,
+    ...]`` in its host dtype, equal to the NumPy reference within the kernel tests' bound."""
+    from neuron_sim import ops
+    from neuron_sim.solver.tgs.tgs_stick import kernel as tgs_stick
+
+    calls = []
+    bind = tgs_stick.bind
+    monkeypatch.setattr(tgs_stick, "bind", lambda *args: calls.append(args) or bind(*args))
+    data = _kernel_inputs(case, 129 if case == "tail" else 7)
+    monkeypatch.setattr(tgs_stick, "bind", bind)
+    outputs = ops.run("tgs_stick", *calls[0], device="simulator")
+    assert list(outputs) == list(tgs_stick.BINDING.writes)
+    for name, wanted in zip(tgs_stick.BINDING.writes, _expected(data), strict=True):
+        actual = outputs[name]
+        assert actual.shape == wanted.shape, (name, actual.shape, wanted.shape)
+        if wanted.dtype != np.float32:
+            np.testing.assert_array_equal(actual, wanted.astype(actual.dtype), err_msg=name)
+            continue
+        assert actual.dtype == np.float32, name
+        error = np.abs(actual.astype(np.float64) - wanted) / (1 + np.abs(wanted.astype(np.float64)))
+        assert np.all(error <= 16 * np.finfo(np.float32).eps), (name, float(error.max()))

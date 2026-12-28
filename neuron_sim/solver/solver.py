@@ -35,9 +35,8 @@ The terms and tools of this topic, and the hooks of the PGS, TGS, NoSlip and sle
 their operator on the Sim's device: on ``"cpu"`` its NumPy reference, on ``"simulator"`` its kernel
 (``ops.run`` for an operator with an array-level entry, ``ops.build`` and ``ops.launch`` on its ports
 otherwise, ``neuron_sim.solver.wiring._kernel_ports``). The glue around them (the host solve the hooks
-run in, the row and body layouts) stays on the host. Two TGS inserts, tgs_joint_loss and
-tgs_distance_range, run their reference on every device: their kernels take no starting impulse, which the
-insert needs (the impulses of the substep's earlier sweeps).
+run in, the row and body layouts) stays on the host. The TGS inserts tgs_joint_loss and tgs_distance_range
+pass the impulses of the substep's earlier sweeps (``accumulated``) to the reference and the kernel alike.
 
 Twelve step rows run only in part of the steps, and their rows say when by a reason, not by an option.
 The default constraint solve is chosen by the model, not by an option: its solver (its own
@@ -117,7 +116,7 @@ and rolling friction of the contacts) after its sweeps.
 island sleep decision (island_sleep_update), ``wake="excitation"`` (sleep_excitation) the wake by any
 applied wrench, and ``joints`` (loop_sleep_transition) builds the sleep edges from declared joints.
 With ``Sleep(supports=...)`` the term sleep_moving_frame carries sleeping bodies with the support
-they rest on.
+they rest on (a before term, on every device).
 
 ``Sleep(decision="impulse_memory", contacts=Q)`` decides island sleep from the decaying impulse memory of
 the contact slots ``sleep_contact_*`` (sleep_impulse_memory). The terms that wake sleeping islands before
@@ -126,7 +125,9 @@ each step read slots the caller writes: island_impulse_wake (contact impulses) a
 ``Sleep(targets=T)`` and sleep_gravity_change (a changed gravity field, state ``sleep_gravity``)
 ``Sleep(gravity=True)``. ``Sleep(source="noslip", bodies=...)`` with ``noslip_iterations`` runs
 sleep_after_noslip in place of the NoSlip pass: the sleep step takes the mapped model bodies' velocities
-after the correction. All of them run on the host (cpu or simulator).
+after the correction. The sleep_impulse_memory decision and sleep_after_noslip run inside the step, on the
+host (cpu or simulator); the four wake terms run before the step on every device, trainium included (the
+plain resident sleep advance carries their state).
 """
 
 from collections.abc import Mapping
@@ -1667,10 +1668,21 @@ def _refuse_row_sensors(sim, *, setting, fix):
 
 
 def _host(sim, setting, names):
+    """Refuse on trainium a variant that runs inside the step as a host segment.
+
+    The variant's hooks run inside the host form of a stage of the step (the PGS, TGS or NoSlip solve, the
+    sleep advance); on the simulator the launcher runs that host segment on the host batch and the hooks launch
+    their kernels. On trainium every stage of a step with declared extensions is a resident program launched on
+    the device batch, one after the other, and the launcher has no host segment (copy the stage's ports off the
+    device, run its host form, write its outputs back). A device form of the stage with the variant in it (a
+    resident segment) does not exist either.
+    """
     if sim._device == 'trn':
-        raise NotImplementedError(f'solver options: {setting} ({names}) runs in the reference solve on the host '
-                                  '(devices "cpu" and "simulator"); device "trainium" runs the resident step '
-                                  'program, which has no such variant')
+        raise NotImplementedError(f'solver options: {setting} ({names}) runs inside the step, in the host form of '
+                                  'its stage (devices "cpu" and "simulator", where its kernels launch from that '
+                                  'host stage); on device "trainium" each stage of the step is a resident program '
+                                  'on the device batch and the launcher has no host stage, nor does a resident '
+                                  'program of the stage with this variant exist')
 
 
 def _bind_noslip(sim):
@@ -1807,6 +1819,12 @@ def _sleep_variant(sim, sleep, item, *, noslip=False):
         terms.append('sleep_gravity_change')
     if sleep.source == 'noslip':
         terms.append('sleep_after_noslip')
+    if not hooks and sleep.source != 'noslip':
+        # Only before terms (supports, contacts, targets, gravity) and their state: the terms run on the host
+        # before the step and read and write the sleep fields through this topic's handle (sim.read / sim.write
+        # of the resident batch on trainium), the step only carries their state. The plain advance (its kernel,
+        # its resident program on trainium) runs with the extra fields as carried state, on every device.
+        return step_sleep._Advance(item.binding, item.phase, (*item.state, *state), sleep=item.sleep), initial
     names = ', '.join(dict.fromkeys([name for _, name, _ in hooks] + terms))
     _host(sim, 'sleep', names)
     return step_sleep._variant(item, tuple(hooks), tuple(state), reads), initial

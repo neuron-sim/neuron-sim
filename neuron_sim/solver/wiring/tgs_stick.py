@@ -6,11 +6,10 @@ the friction disk of the substep's normal impulse; tgs_apply_tangent applies the
 anchors are the extra state ``tgs_stick_*`` (the operator's StickHistory), carried across substeps
 and frames.
 
-Both operators run on the Sim's device: on ``"cpu"`` their NumPy references, on ``"simulator"`` their
-kernels (tgs_stick bound with its ``bind``, built once per slot and snapshot size and launched with\n``ops.launch``, one substep and one slot per launch).
+Both operators run on the Sim's device: on ``"cpu"`` their NumPy references, on ``"simulator"`` and
+``"trainium"`` their kernels through ``ops.run`` (tgs_stick is a ``prepared`` operator: its ``bind`` packs one
+substep and one slot per call, the adapter builds and launches the kernel).
 """
-
-from functools import lru_cache
 
 import numpy as np
 
@@ -18,12 +17,6 @@ from neuron_sim import ops
 from neuron_sim.solver.wiring import _tgs
 
 STATE = _tgs.STICK
-
-
-@lru_cache(maxsize=16)
-def _kernel(nslot, nold):
-    """The tgs_stick kernel of one substep over ``nslot`` slots with an ``nold``-slot snapshot."""
-    return ops.build('tgs_stick', nslot=nslot, steps=1, nold=max(nold, 1))
 
 
 def _stick(device, history, contact_id, valid, tangent, velocity, response, old_impulse, normal_impulse, friction,
@@ -35,22 +28,16 @@ def _stick(device, history, contact_id, valid, tangent, velocity, response, old_
         return result.impulse, result.delta, result.history
     nenv, nslot = valid.shape
     step = (nenv, 1, nslot)
-    # the kernel's ports: [env, substep, slot, ...], identities as int32; the snapshot is [env, old slot, ...]
-    snapshot = (kept.contact_id.astype(np.int32), kept.valid, kept.tangent.astype(np.float32),
-                kept.offset.astype(np.float32))
-    data = ops.locate('tgs_stick', 'kernel').bind(
-        contact_id.astype(np.int32).reshape(step), valid.reshape(step), tangent.reshape(*step, 2, 3),
-        velocity.reshape(*step, 3), response.reshape(*step, 2, 2), old_impulse.reshape(*step, 2),
-        normal_impulse.reshape(step), friction.reshape(step), duration, snapshot)
-    kernel = _kernel(nslot, kept.valid.shape[1])
-    outputs = ops.launch(kernel, device=device, **{name: getattr(data, name) for name in kernel.reads})
+    # the kernel's bind takes [env, substep, slot, ...] and the snapshot [env, old slot, ...]
+    snapshot = (kept.contact_id, kept.valid, kept.tangent, kept.offset)
+    outputs = ops.run('tgs_stick', contact_id.reshape(step), valid.reshape(step), tangent.reshape(*step, 2, 3),
+                      velocity.reshape(*step, 3), response.reshape(*step, 2, 2), old_impulse.reshape(*step, 2),
+                      normal_impulse.reshape(step), friction.reshape(step), duration, snapshot, device=device)
     dtype = tangent.dtype
-    impulse = np.asarray(outputs['impulse'], dtype).reshape(nenv, nslot, 2)
-    delta = np.asarray(outputs['delta'], dtype).reshape(nenv, nslot, 2)
-    cache = history(np.asarray(outputs['history_id']).reshape(nenv, nslot).astype(contact_id.dtype),
-                    np.asarray(outputs['history_valid']).reshape(nenv, nslot).astype(bool),
-                    np.asarray(outputs['history_tangent'], dtype).reshape(nenv, nslot, 2, 3),
-                    np.asarray(outputs['history_offset'], dtype).reshape(nenv, nslot, 2))
+    impulse = outputs['impulse'][:, 0].astype(dtype)
+    delta = outputs['delta'][:, 0].astype(dtype)
+    cache = history(outputs['history_id'][:, 0].astype(contact_id.dtype), outputs['history_valid'][:, 0],
+                    outputs['history_tangent'][:, 0].astype(dtype), outputs['history_offset'][:, 0].astype(dtype))
     return impulse, delta, cache
 
 

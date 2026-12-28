@@ -237,7 +237,7 @@ def test_dynamic_rows(dtype, count, sweeps):
 
 def _inputs(count=1):
     data = _scene(np.float32, count=count, slots=2)
-    data.update(substeps=2, iterations=2)
+    data.update(substeps=2, iterations=2, accumulated=np.zeros((count, 2), np.float32))
     return data
 
 
@@ -335,14 +335,16 @@ def run(request, tmp_path_factory):
 
 
 @pytest.mark.simulator
-@pytest.mark.parametrize('slots', [0, 1])
-def test_nki_array_wrapper(slots):
+@pytest.mark.parametrize('slots,started', [(0, False), (1, False), (1, True)])
+def test_nki_array_wrapper(slots, started):
     from neuron_sim.solver.tgs.tgs_joint_loss import kernel as device
 
     data = _scene(np.float32, count=7, slots=slots)
     data.pop('local_anchor')
     data['linear'][:, 1, 0] = 2
     data['angular'][:, 1, 0] = .5
+    if started:
+        data['accumulated'] = np.linspace(-.25, .25, 7, dtype=np.float32)[:, None]
     result = device.tgs_joint_loss(**data, G=2)
     for actual, expected in zip(result, reference(**data), strict=True):
         assert actual.shape == expected.shape and actual.dtype == np.float32
@@ -449,3 +451,18 @@ def test_mixed_tail(run):
     data['frictionloss'][:] = rng.uniform(0, 3, data['valid'].shape)
     result = run(data)
     assert not np.array_equal(result.xquat[0], result.xquat[128])
+
+
+def test_accumulated_start(run):
+    """The first substep's accumulator starts from ``accumulated`` (impulses of earlier sweeps the velocities
+    already hold): the clamp bounds it plus this call's changes, padding slots ignore it."""
+    data = _inputs(7)
+    data['valid'][:, 1] = False
+    data['linear'][:, 1, 0] = [0, .125, -.125, 2, -2, .75, -.75]
+    data['accumulated'][:, 0] = [.5, -.5, .25, -.375, .375, .5, -.5]
+    data['accumulated'][:, 1] = np.nan
+    result = run(data)
+    zero = reference(**{**data, 'accumulated': None})
+    assert not np.array_equal(result.impulse[:, 0, 0], zero.impulse[:, 0, 0])
+    np.testing.assert_array_equal(result.impulse[:, 1], 0)
+    assert np.all(np.abs(result.impulse) <= .5)

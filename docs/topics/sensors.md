@@ -68,7 +68,9 @@ The random samples of the noise operators are yours to draw: write fresh samples
 `sensor_noise_sample`) with `sim.solver("sensors").write(...)` before a step; an unwritten sample keeps its
 last value. The `ns.sensors.Options` docstring lists the parameters of each operator. The parameters of
 `observation_noise` (`noise_scale`, `drift_scale`, `retention`) and the `coeff` of `observation_decimator` must
-be finite in the Sim's dtype; a value such as `1e39` on a float32 Sim is refused when the options attach.
+be finite in the Sim's dtype; a value such as `1e39` on a float32 Sim is refused when the options attach. The
+`period` of `observation_decimator` is at most 2**31 - 1 frames on every device (its phase is int32 state); a
+larger one raises `OptionsError` when the options attach.
 
 The IMU queries `view_imu_preintegration` and `gravity_attitude_fusion` take `gyro_sensor` and
 `accelerometer_sensor` by the same names. Left out, each picks the model's first gyro or accelerometer, which in
@@ -230,7 +232,8 @@ runs the NKI kernels in the NKI simulator and `"trainium"` on a NeuronCore. See 
 - The operators on the raw readings (`imu_noise_process` and the other fields of that group, the decimator
   and the clock randomization) run between the step's stages, on `"cpu"` and `"simulator"`: on `"cpu"` their
   NumPy references, on `"simulator"` their kernels. On `"trainium"` attaching one raises `NotImplementedError`
-  naming them.
+  naming them: they run in the host stage `sensor_terms` inside the step, and the trainium step runs each stage
+  as a resident program with no host stage.
 - `writeback` is a kernel: it runs on `"simulator"` and `"trainium"`; on the reference device it raises
   `NotImplementedError`.
 - `tactile_taxels` runs its contact query on the Sim's own device; the binning into taxels is done on the
