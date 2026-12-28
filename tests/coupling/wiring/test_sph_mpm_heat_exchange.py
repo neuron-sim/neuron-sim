@@ -22,6 +22,42 @@ def test_sph_mpm_heat_exchange_on_simulator():
                       ops.Use('sph_mpm_heat_exchange', **CONSTANTS), {'mpm': ('temperature',), 'sph': ('temperature',)})
 
 
+@pytest.mark.simulator
+def test_sph_mpm_heat_exchange_grid_on_simulator():
+    """On the simulator the row forms the node capacity and temperature and gathers the node heat with the kernel of
+    mpm_heat_transfer (two builds per set of environments sharing a grid), never with its NumPy reference, so no part
+    of the row runs on the host; the temperatures it writes are those of the cpu row within 16 float32 eps of
+    1 + |value|, the bound of against_reference."""
+    from unittest import mock
+
+    from neuron_sim.coupling.wiring import _joined
+    from neuron_sim.sim import Sim
+    from tests.coupling.wiring.test_cloth_cable_coupling import call
+    from tests.coupling.wiring.test_mpm_sph_heat import XML
+
+    use = ops.Use('sph_mpm_heat_exchange', **CONSTANTS)
+    kernel, reference = ops.locate('mpm_heat_transfer', 'kernel'), ops.locate('mpm_heat_transfer', 'reference')
+    written = []
+    for device in ('sim', 'reference'):
+        sim = Sim(XML, NENV, device)
+        sim.attach(mpm_options(), ns.sph.Options(CONFIG, state(nenv=NENV)),
+                   ns.coupling.Options(ns.coupling.Link('mpm', 'sph'), terms=(use,)))
+        sim.step()
+        _, groups = _joined.mpm_grids(sim, sim.solver('mpm').read('grid_position')['grid_position'])
+        with (mock.patch.object(kernel, 'build', wraps=kernel.build) as build,
+              mock.patch.object(reference, 'run', wraps=reference.run) as numpy):
+            call(sim, use)
+        if device == 'sim':
+            assert build.call_count == 2 * len(groups) and not numpy.called, (build.call_count, numpy.call_count)
+        else:
+            assert numpy.call_count == 2 * len(groups) and not build.called
+        written.append([sim.solver(topic).read('temperature')['temperature'] for topic in ('mpm', 'sph')])
+    for actual, expected in zip(*written, strict=True):
+        expected = expected.astype(np.float64)
+        error = np.abs(actual - expected) / (16 * np.finfo(np.float32).eps * (1 + np.abs(expected)))
+        assert np.isfinite(actual).all() and error.max() <= 1, float(error.max())
+
+
 def test_sph_mpm_heat_exchange():
     from neuron_sim.mpm.core.mpm_affine_transfer.reference import _stencil
 

@@ -629,6 +629,19 @@ simulator or a chip.
 
 ### Fixed
 
+- `sph_mpm_heat_exchange` on `"simulator"` ran half of its row on the host: the coupling wrapper formed the node
+  capacity and temperature and gathered the node heat back to the MPM particles with
+  `ops.reference('mpm_heat_transfer')` on every device, and only the exchange itself went to `ops.run` with the
+  Sim's device. Both `mpm_heat_transfer` calls now go through `ops.run(..., device=device)` like the exchange, so on
+  the simulator the row builds the `mpm_heat_transfer` kernel twice per set of environments sharing a grid and
+  never calls its reference (`test_sph_mpm_heat_exchange_grid_on_simulator`, which also compares the written
+  temperatures with the cpu row within 16 float32 eps of 1 + |value|). The chip file reruns that test with every
+  launch on a trn2 core. On `"trainium"` the term stays refused at attach, as every joined-link term is, and terms
+  run outside the step's plan, so `Sim.last_run()` holds no record of them on any device. Status stays `"chip"`.
+  The PBD unit scene alone (no MPM, no term) departs from cpu by the same amount on the simulator and on a trn2
+  chip: PBD velocity 0.163, 93.3, 312.2 and 71.4 bounds off after steps 1 to 4 (largest |difference| 1.5e-5,
+  8.4e-3, 3.2e-3, 2.1e-3 m/s, all in environment 1), with the chip within 5.6e-9 m/s (0.003 bounds) of the
+  simulator over those steps; not fixed here.
 - `narrowphase_sphere_ellipsoid` and `narrowphase_capsule_ellipsoid` on `"trainium"` (status `simulator` -> `chip`):
   the GJK and EPA loops of the ellipsoid pairs seed their inverse square roots and reciprocals with the values the
   NKI simulator's tables give, NumPy's `1 / np.sqrt(x)` and `1 / x` (a GpSimd square root corrected by its exact
