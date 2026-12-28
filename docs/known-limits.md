@@ -163,7 +163,9 @@ is a way. The topic and guide pages give more detail.
   used directly, `ns.coupling.Options(ns.coupling.Link("cable", "rigid", ...))`, also runs on the reference
   device, in float32.
 - A cable that is not tied to rigid bodies binds its next frame on the host after every step. Step it with
-  `scene.step(n)` or `entity.advance(n)`; `sim.step` alone does not do that work.
+  `scene.step(n)` or `entity.advance(n)`; `sim.step` alone does not do that work. Without it the simulator
+  repeats the bound frame, while trainium goes on from the last commit, so the two devices differ from the
+  second step.
 - Only one deformable kind of a scene may couple or attach to rigid bodies: a Sim steps one coupling link.
 - An MPM body cannot be pinned, attached (`attach=`) or coupled (`couple=`) to rigid bodies. It meets only
   the walls of its grid domain and the scene's ground planes. Only `MpmElastic` runs on trainium;
@@ -246,10 +248,8 @@ is a way. The topic and guide pages give more detail.
 
 - The terms, temperature, variant and slider of a link with a coupling step are refused on trainium.
 - Every term of a joined link runs on trainium. That is checked on the simulator, and the chip test has not run
-  yet. `rigid_fem_cable_joint` and `rigid_cloth_cable_joint` were checked on trainium code whose launches ran in the
-  NKI simulator (`tests/support/simulated_trainium.py`). There the resident cable program departs from the
-  simulator's from its second step, with or without a term, so their scenes compare one coupled step. Their
-  multi-step check starts each step from the simulator's state.
+  yet. `rigid_fem_cable_joint` and `rigid_cloth_cable_joint` were also checked over twenty coupled steps on
+  trainium code whose launches ran in the NKI simulator (`tests/support/simulated_trainium.py`).
 - The links fem-cloth, cloth-pbd, cable-pbd, sph-cloth, sph-fem and sph-pbd, and the triples, run on the reference
   device and the simulator only.
 

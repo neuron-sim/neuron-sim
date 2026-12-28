@@ -129,8 +129,9 @@ def _after_step(sim: Sim, scene: Scene | None) -> None:
     With a Scene whose deformable bodies need it (``DeformableSet.stepwise``: a cable not tied to rigid
     bodies), their ``after_step`` runs. Otherwise, when ``sim`` has the cable topic attached (a Sim built
     from a Scene, or a Sim made with ``ns.cable.Options``), the next cable frame is bound with
-    ``sim.solver('cable').write()``; ``sim.step`` alone repeats the same frame. A cable tied to rigid bodies
-    is advanced by the cable-rigid link, which does not attach the cable topic, so nothing is done for it.
+    ``sim.solver('cable').write()``; ``sim.step`` alone repeats the same frame on the simulator (on trainium it
+    goes on from the last commit). A cable tied to rigid bodies is advanced by the cable-rigid link, which does
+    not attach the cable topic, so nothing is done for it.
 
     Parameters
     ----------

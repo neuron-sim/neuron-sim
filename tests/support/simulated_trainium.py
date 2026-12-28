@@ -127,8 +127,16 @@ def _compile(kernel):
 
 
 def _compile_leaf(step, specs):
-    return (SimpleNamespace(model_ref=SimpleNamespace(kernel=step.kernel)), {name: name for name in step.inputs},
-            {name: name for name in step.outputs})
+    """The executable of a resident program leaf: its ports by name, each sized as the program value it is bound to
+    (``specs``), as ``resident_plan._compile`` checks them. A program that hands its leaf to the step scheduler
+    (the MPM step, ``step_mpm._bind_resident``) is checked there again against the batch."""
+    def ports(names):
+        return {port: SimpleNamespace(shape=specs[value].stored_shape, size=specs[value].size, dtype=specs[value].dtype)
+                for port, value in names.items()}
+
+    executable = SimpleNamespace(model_ref=SimpleNamespace(kernel=step.kernel), input_tensors_info=ports(step.inputs),
+                                 output_tensors_info=ports(step.outputs))
+    return executable, {name: name for name in step.inputs}, {name: name for name in step.outputs}
 
 
 @contextmanager

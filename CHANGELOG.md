@@ -91,6 +91,10 @@ release is made.
 - On the simulator and trainium, a model whose contact slots' constraint rows do not fit one NeuronCore
   partition, and that has no `max_contact_points` numeric, gets an automatic cap (the most slots that fit; the
   deepest contacts are kept and `CONTACT_OVERFLOW` is set past it) instead of a `CapacityError` at build.
+- The cable docs said `sim.step(n)` without a frame bind repeats the same frame. That holds on `"simulator"`; on
+  `"trainium"` the cable goes on from its last commit, as a bind with no change would. With a bind after every
+  step (`scene.step`, `advance`) the trainium cable gives the simulator's commit over 20 steps, checked on trainium
+  code whose launches run in the NKI simulator; the chip test has not run yet.
 
 ## [0.1.0] - 2026-12-28
 

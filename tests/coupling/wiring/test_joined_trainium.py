@@ -20,7 +20,8 @@ scene on a NeuronCore with the resident batch. ``test_trainium_layout`` attaches
 backed by the in-memory runtime of tests/runtime (no launch): the terms are not refused and the resident batch
 holds the fields the terms read. The two terms that act on the bodies also run on
 ``tests.support.simulated_trainium`` (the trainium code with its launches in the NKI simulator): ``compare`` against
-the simulator, and ``follow``, the row over several coupled steps with moving bodies.
+the simulator, and ``follow``, the row over many coupled steps with moving bodies. Every compared run binds the
+next cable frame after each step (``advance``), as ``Scene.step`` does.
 """
 
 from typing import NamedTuple
@@ -89,9 +90,12 @@ def cable_options():
     return ns.cable.Options(target, cases.MATERIALS, controls)
 
 
-def cable_fem_options():
-    """The FEM unit case with ``dt`` the timestep of the cable model."""
-    return test_cable_fem_attachment.fem_options()
+def cable_fem_options(dt=None):
+    """The FEM unit case with ``dt`` the timestep of the cable model (``cases.DT``), or ``dt``."""
+    options = test_cable_fem_attachment.fem_options()
+    if dt is not None:
+        options.state.dt.fill(dt)
+    return options
 
 
 def heated_cable():
@@ -100,12 +104,17 @@ def heated_cable():
     return test_cable_pbd_heat.cable_options()
 
 
-def cable_cloth(*terms):
+def cable_cloth(*terms, dt=cases.DT):
     """The cloth panel keeping ``cloth_temperature`` (and ``terms``) with ``dt`` the timestep of the cable model."""
-    return cloth_options(*terms, dt=cases.DT)
+    return cloth_options(*terms, dt=dt)
 
 
-CABLE = ('position', 'velocity', 'controls')
+# the cable's committed nodes and payout, and the bound frame's controls (see ``read``)
+CABLE = ('position', 'velocity', 'length', 'controls')
+# the timestep of the scenes of the two terms that act on the bodies, and their model
+STEADY = 1 / 32
+STEADY_XML = CABLE_XML.replace(f'timestep="{cases.DT}"', f'timestep="{STEADY}"')
+assert STEADY_XML != CABLE_XML
 # The PBD unit scene departs from cpu on the simulator by itself from its second step (CHANGELOG 0.1.0), so the
 # scenes with PBD take one coupled step. fem_pbd_binding moves the PBD positions, and the PBD step makes its
 # velocities from the change of position over the step (dt 1/64), so the rounding of the call, within the bound,
@@ -235,21 +244,25 @@ SCENES = {
                                 {'sph': ('vel',), 'cable': CABLE}, CABLE_XML, against='sim', nenv=THREE, first=1),
     'sph_cable_load': Scene(lambda: (sph_options(THREE), cable_options()), test_sph_cable_load.USE,
                             {'sph': ('vel',), 'cable': CABLE}, CABLE_XML, against='sim', nenv=THREE, first=1),
-    # the terms that act on the bodies: one coupled step here, since the resident cable program departs from the
-    # simulator's by itself from its second step on the simulated trainium of tests/support (a cable alone, with no
-    # term, does so too); ``follow`` takes them over several steps, each from the same state
-    'rigid_cloth_cable_joint': Scene(lambda: (cable_cloth(ZERO_LOAD), cable_options()),
+    # the terms that act on the bodies, over twenty coupled steps with the next cable frame bound after each; at the
+    # timestep of the cable model (0.75) these scenes blow up after four to eight steps, on every device
+    'rigid_cloth_cable_joint': Scene(lambda: (cable_cloth(ZERO_LOAD, dt=STEADY), cable_options()),
                                      test_rigid_cloth_cable_joint.USE,
                                      {'cloth': ('cloth_applied_force', 'position', 'velocity'), 'cable': CABLE,
-                                      'coupling': ('cloth_cable_joint_load',)}, CABLE_XML, steps=1, against='sim',
+                                      'coupling': ('cloth_cable_joint_load',)}, STEADY_XML, steps=20, against='sim',
                                      nenv=THREE),
-    'rigid_fem_cable_joint': Scene(lambda: (cable_fem_options(), cable_options()), test_rigid_fem_cable_joint.USE,
+    'rigid_fem_cable_joint': Scene(lambda: (cable_fem_options(STEADY), cable_options()), test_rigid_fem_cable_joint.USE,
                                    {'fem': ('velocity', 'position'), 'cable': CABLE,
-                                    'coupling': ('fem_cable_joint_load',)}, CABLE_XML, steps=1, against='sim',
+                                    'coupling': ('fem_cable_joint_load',)}, STEADY_XML, steps=20, against='sim',
                                    nenv=THREE),
 }
 # the terms that take the bodies as the coming step starts
 BODY_TERMS = ('rigid_cloth_cable_joint', 'rigid_fem_cable_joint')
+# the coupled steps ``follow`` takes with a moving body. The cloth steps with its resident program on trainium and
+# with the wired host step on the simulator (the cloth keeps a term): the two agree within 0.013 bounds after five
+# steps of the cloth alone. Through the joint load that difference reaches the cable, and 1.12 bounds after 17 steps
+# (0.21 at most up to step 15); the same Sim on the simulator with qvel one float32 ulp apart stays within 0.27.
+FOLLOW = {'rigid_cloth_cable_joint': 15, 'rigid_fem_cable_joint': 20}
 # the scenes another simulator test already compares with cpu (test_<term>_on_simulator)
 COMPARED = ('mpm_fem_coupling', 'mpm_fem_heat_exchange', 'mpm_pbd_exchange', 'sph_fem_heat_exchange', 'sph_mpm_drag',
             'sph_mpm_heat_exchange')
@@ -267,7 +280,10 @@ def build(scene, device):
 
 def read(sim, fields):
     """The fields of ``scene.fields`` ({topic: names}) by (topic, name), copies. The cable gives its last commit
-    (its target before the first step) and ``controls``, the bound frame its loads go to, read from the batch."""
+    (its target before the first step) and ``controls``, the bound frame its loads go to, read from the batch,
+    without column 10, the payout length the frame was bound with: a bind on trainium keeps the target's there and
+    the resident program steps from the payout of its last commit, while the simulator binds that commit's payout
+    into it. The payout a step uses is the committed ``length`` on both devices."""
     values = {}
     for topic, names in fields.items():
         if topic == 'cable':
@@ -280,7 +296,7 @@ def read(sim, fields):
                 values.update({(topic, name): value for name, value in handle.read(*added).items()})
             if 'controls' in names:
                 stored = attach.field(sim, 'cable', 'controls')
-                values[(topic, 'controls')] = np.array(sim.read(stored)[stored], copy=True)
+                values[(topic, 'controls')] = np.delete(sim.read(stored)[stored], 10, axis=-1)
         else:
             values.update({(topic, name): np.array(value, copy=True)
                            for name, value in sim.solver(topic).read(*names).items()})
@@ -293,6 +309,17 @@ def sync(sim, source):
 
     attach.write_state(sim, **step_extension.read_state(source))
     sim.write(**source.read('qpos', 'qvel', 'time'))
+
+
+def advance(sim, count=1):
+    """``count`` steps of ``sim``, each followed, when the cable topic is attached, by the bind of the next cable
+    frame (``sim.solver('cable').write()``, what ``Scene.step`` does). ``sim.step`` alone does not bind it: the
+    simulator then repeats the bound frame, while the resident cable program of trainium goes on from its last commit,
+    as a bind with no change would (docs/topics/cable.md). So the two devices are compared on bound frames."""
+    for _ in range(count):
+        sim.step()
+        if 'cable' in sim._solvers:
+            sim.solver('cable').write()
 
 
 def compare(scene, device):
@@ -308,7 +335,7 @@ def compare(scene, device):
     kernel = ops.locate(scene.use.name, 'kernel')
     sims = [build(scene, device), build(scene, scene.against)]
     for sim in sims:
-        sim.step(scene.first)
+        advance(sim, scene.first)
     before = read(sims[1], scene.fields)
     for stage in range(scene.steps + 1):
         for sim in sims:
@@ -316,7 +343,7 @@ def compare(scene, device):
                 sync(sim, sims[1])
             with mock.patch.object(kernel, 'build', wraps=kernel.build) as built:
                 if stage:
-                    sim.step()
+                    advance(sim)
                 else:
                     call(sim, scene.use)
             assert built.called == (sim._device != 'reference'), (stage, sim._device)
@@ -334,25 +361,18 @@ def compare(scene, device):
             assert error.max() <= 1, (stage, key, float(error.max()))
 
 
-def follow(name, device, steps=3):
-    """The body term ``name`` over ``steps`` coupled steps on ``device`` next to the simulator, each step from the
-    same state: the slide body starts moving (``qvel`` 0.5) and the term's load moves it on. Before each call of the
-    row the declared state both Sims keep and ``qpos``, ``qvel`` and ``time`` of the simulator Sim are written into
-    the Sim on ``device`` (the resident cable program departs from the simulator's after its first step by itself).
-    After each call every field the row writes (the scene's fields and ``xfrc_applied``) is the simulator's within
-    16 float32 eps of 1 + |value|, and the bodies the term took are those of a forward of the state: the body has
-    moved, so the poses the batch holds (those of the start of the last step) would give another load."""
-    from neuron_sim.runtime import step_extension
-
+def follow(name, device, steps=20):
+    """The body term ``name`` over ``steps`` coupled steps on ``device`` next to the simulator: the slide body
+    starts moving (``qvel`` 0.5) and the term's load moves it on; the next cable frame is bound after every step
+    (``advance``). After each call of the row every field the row writes (the scene's fields and ``xfrc_applied``)
+    is the simulator's within 16 float32 eps of 1 + |value|, and the bodies the term took are those of a forward of
+    the state: the body has moved, so the poses the batch holds (those of the start of the last step) would give
+    another load. Each Sim runs on its own: no state is carried from one to the other."""
     scene = SCENES[name]
     sims = [build(scene, device), build(scene, 'sim')]
     for sim in sims:
         sim.write(qvel=np.full((scene.nenv, 1), .5, np.float32))
     for stage in range(steps):
-        if stage:
-            kept, given = step_extension.read_state(sims[0]), step_extension.read_state(sims[1])
-            attach.write_state(sims[0], **{key: value for key, value in given.items() if key in kept})
-            sims[0].write(**sims[1].read('qpos', 'qvel', 'time'))
         for sim in sims:
             call(sim, scene.use)
         actual, expected = (read(sim, scene.fields) | {('rigid', 'xfrc_applied'): sim.read('xfrc_applied')[
@@ -363,7 +383,7 @@ def follow(name, device, steps=3):
             error = np.abs(actual[key] - value) / (16 * np.finfo(np.float32).eps * (1 + np.abs(value)))
             assert error.max() <= 1, (stage, key, float(error.max()))
         for sim in sims:
-            sim.step()
+            advance(sim)
     assert not np.allclose(sims[1].read('qpos')['qpos'], 0)
 
 
@@ -393,14 +413,13 @@ def test_cable_scene_runs_on_the_simulator(name):
     and the coupled steps stay finite. On the chip they are compared with these simulator runs."""
     scene = SCENES[name]
     sim = build(scene, 'sim')
-    sim.step(scene.first)
+    advance(sim, scene.first)
     before = read(sim, scene.fields)
     call(sim, scene.use)
     after = read(sim, scene.fields)
     changed = {key[0] for key in before if not np.array_equal(after[key], before[key])}
     assert 'cable' in changed and changed - {'cable', 'coupling'}, changed
-    for _ in range(scene.steps):
-        sim.step()
+    advance(sim, scene.steps)
     for key, value in read(sim, scene.fields).items():
         if value.dtype.kind == 'f':
             assert np.isfinite(value).all(), key
@@ -512,11 +531,11 @@ def test_trainium_refuses_what_the_resident_programs_lack(trainium):
 @pytest.mark.parametrize('name', BODY_TERMS)
 def test_body_term_on_simulated_trainium(name):
     """The terms that act on the bodies on a trainium Sim (the trainium code with its launches in the NKI
-    simulator): the call and the first coupled step as on the simulator, and the row over three coupled steps from
-    the same state (``follow``)."""
+    simulator): the call and twenty coupled steps as on the simulator (``compare``), and the row over ``FOLLOW``
+    coupled steps with a moving body (``follow``), each Sim stepping on its own."""
     from tests.support.simulated_trainium import trainium
 
     with trainium() as runtime:
         compare(SCENES[name], 'trn')
-        follow(name, 'trn')
+        follow(name, 'trn', FOLLOW[name])
     assert {'kinematics', 'com_pos', 'com_vel'} <= set(runtime.executed) and runtime.operators

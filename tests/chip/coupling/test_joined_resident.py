@@ -8,10 +8,9 @@ every written field within 16 float32 eps of 1 + |value|, the bound of the simul
 step the resident cloth program that takes ``cloth_applied_force``, the cable scenes with node temperatures carry
 ``cable_node_temperature`` in the resident cable batch, and pbd_fem_interface launches the kernel of its start stage
 inside the trainium step. rigid_fem_cable_joint and rigid_cloth_cable_joint take the bodies from the kinematics
-passes of the step run on the resident batch into scratch storage; ``follow`` runs them over three coupled steps
-with a moving body. Their scenes take one coupled step: on trainium code whose launches run in the NKI simulator
-the resident cable program departs from the simulator's from its second step, with no term too (the cable scenes
-with two coupled steps here meet that as well, if the chip does the same).
+passes of the step run on the resident batch into scratch storage; their scenes take twenty coupled steps, and
+``follow`` runs them over ``FOLLOW`` coupled steps with a moving body. Every run binds the next cable frame after
+each step, as ``Scene.step`` does (``advance``).
 
 Written before a chip run: none of these cases has run on a NeuronCore yet.
 """
@@ -23,7 +22,7 @@ import neuron_sim as ns
 from neuron_sim import ops
 from tests.cloth.wiring import case as cloth_case
 from tests.cloth.wiring.test_cloth_mass_load import LOAD
-from tests.coupling.wiring.test_joined_trainium import BODY_TERMS, SCENES, compare, follow, heated_cable
+from tests.coupling.wiring.test_joined_trainium import BODY_TERMS, FOLLOW, SCENES, compare, follow, heated_cable
 from tests.cable.core.test_step_cable_behaviour import XML as CABLE_XML
 from tests.coupling.wiring.test_cloth_pbd_heat import NENV as THREE
 
@@ -38,9 +37,9 @@ def test_joined_term_on_trainium(name):
 @pytest.mark.parametrize('name', BODY_TERMS)
 def test_body_term_follows_the_bodies_on_trainium(name):
     """The two terms that take the bodies as the coming step starts (from the kinematics passes of the step, run on
-    the resident batch into scratch storage) over three coupled steps with a moving body, each step from the state
-    of the simulator Sim (``follow``): every field the row writes within the kernel bound of the simulator's."""
-    follow(name, 'trainium')
+    the resident batch into scratch storage) over ``FOLLOW`` coupled steps with a moving body, each Sim stepping on
+    its own (``follow``): every field the row writes within the kernel bound of the simulator's."""
+    follow(name, 'trainium', FOLLOW[name])
 
 
 def _cloth_steps(device, steps=2):
