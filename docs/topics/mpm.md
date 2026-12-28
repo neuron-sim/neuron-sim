@@ -160,16 +160,15 @@ NumPy reference and in the kernels.
   simulator and trainium. On trainium it is one fused program.
 - Any other value of `transfer`, `stress`, `grid_solve` or `gradient`, and any force, velocity or particle
   term, makes the step a host composition. It runs on cpu and the simulator; attaching it on trainium raises
-  `NotImplementedError` naming the operators. On the simulator a stage whose operator has an array-level
-  kernel entry launches that kernel (the affine transfer, the domain, recentred, periodic and mixed-boundary
-  transfers, and most stress models and force and velocity terms); the others run their NumPy reference on the
-  host. The list is in the docstring of `neuron_sim.mpm.solver`.
+  `NotImplementedError` naming the operators. On the simulator every stage launches its operators' kernels:
+  the selected transfers, stress models, grid solves, force, velocity and particle terms and the gradient fit,
+  and the default sub-stages the selection keeps (stress, grid update, boundary, gather, advection, F update).
+  The trilinear stencil and deposit, and the per-phase deposit of the two-field grid solves, stay host code
+  (`mpm_particle_grid` has no kernel of its own). The docstring of `neuron_sim.mpm.solver` has the details.
 - Terms after the step run on every device. On trainium they read the MPM frame from the resident batch and
-  write it back. The heat and species terms (`mpm_heat_transfer`, `mpm_directional_heat`, `mpm_gap_conductance`,
-  `mpm_contact_heat_network`, `mpm_radiative_boundary`, `mpm_combined_heat_boundary`, `mpm_convective_heat`,
-  `mpm_source_boundary_path`, `mpm_thermal_subcycle`, `mpm_thermal_boundary`, `mpm_species_transport`,
-  `mpm_species_partition`) launch their kernel on the simulator and trainium; the other terms run their NumPy
-  reference on the host.
+  write it back. Every term launches its operator on the Sim's device: the NumPy reference on cpu, the kernel
+  on the simulator and trainium. `sim.query` and the resampling and remeshing tools of `sim.tool` do the same;
+  they still read and write the frame on the host.
 - Of the materials, only `MpmElastic` runs on trainium. `MpmLiquid`, `MpmPlastic` and `MpmSand` select other
   stress models and run on cpu and the simulator.
 - On the simulator and trainium the build picks the path of the default step by the scene's size. A scene

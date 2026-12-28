@@ -20,7 +20,7 @@ from functools import partial
 import numpy as np
 
 from neuron_sim import ops
-from neuron_sim.mpm.wiring import _transfers
+from neuron_sim.mpm.wiring import _ports, _transfers
 
 __all__ = ['CONSTANTS', 'NEIGHBORS', 'OPTIONAL', 'READS', 'WHOLE', 'run']
 
@@ -47,6 +47,5 @@ def run(step):
 
     result = _transfers.per_environment(step, call, _FIELDS)
     active = frame.particle_valid & (frame.particle_mass > 0)
-    result['particle_position'] = ops.reference('mpm_particle_advection')(
-        frame.particle_position, result['particle_velocity_new'], step.dt, active)
+    result['particle_position'] = _ports.advect(step, frame.particle_position, result['particle_velocity_new'], active)
     return _transfers.commit(step, result, active, affine=result['affine_new'], origin_cell=result['origin_cell'])

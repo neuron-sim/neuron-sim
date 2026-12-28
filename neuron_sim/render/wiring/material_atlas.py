@@ -13,8 +13,7 @@ from types import MappingProxyType
 
 import numpy as np
 
-from neuron_sim import ops
-from neuron_sim.render.wiring import frame
+from neuron_sim.render.wiring import frame, statics, tiles
 from neuron_sim.render.wiring.statics import geom_count, geom_rows
 
 _KEYS = ('atlas', 'layout', 'bindings', 'constants', 'matid', 'lod')
@@ -79,7 +78,7 @@ def run(chosen, m, d, hit):
     """Colour (E,C,H,W,3) and sampled (E,C,H,W) of the material colour bindings at ``raster_uv``."""
     uv, geomid = d.raster_uv, d.raster_geomid
     dtype = uv.dtype
-    values, _, sampled = ops.reference('material_atlas')(
-        chosen['atlas'], chosen['layout'], chosen['bindings'], chosen['constants'].astype(dtype),
+    values, _, sampled = tiles.run(
+        'material_atlas', statics.device(m), hit, chosen['atlas'], chosen['layout'], chosen['bindings'], chosen['constants'].astype(dtype),
         pixel_ids(chosen['matid'], geomid, hit), uv, frame.per_geom(chosen['lod'], geomid, m.ngeom, dtype), hit)
     return values[..., 0, :], sampled[..., 0]

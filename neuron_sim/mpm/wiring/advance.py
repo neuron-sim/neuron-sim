@@ -22,6 +22,13 @@ arguments, and at each sub-stage calls the operators that ``ns.mpm.Options`` sel
 With nothing selected it gives the arrays of ``mpm_step_entry``'s reference. Each selected operator
 is called through its glue in ``neuron_sim.mpm.wiring.<operator>``, with a :class:`Step`.
 
+On a device (``'simulator'``; attach refuses the host advance on ``'trainium'``) the sub-stages launch their
+operators' kernels (``neuron_sim.mpm.wiring._ports``): the stress of ``mpm_stress_scatter`` (its kernel entry, on
+the batch's exchange layout), ``mpm_grid_update``, ``mpm_grid_boundary``, ``mpm_grid_to_particle``,
+``mpm_particle_advection`` and ``mpm_deformation_update``, per phase field when there are phases. The trilinear
+stencil and deposit of sub-stage 2 run on the host on every device: ``mpm_particle_grid`` has no kernel of its own
+(the default step fuses it into ``mpm_step_entry``).
+
 A transfer that advances the whole step in one call (``Insert.whole``: a force-free transfer with
 its own stencil) replaces sub-stages 2 to 11: its glue receives the exchanged frame and returns
 the frame at the end of the step. A transfer with its own deposit (``Insert.deposit``) replaces the
@@ -47,6 +54,7 @@ from neuron_sim.mpm.core.mpm_grid_update.static import mass_floor
 from neuron_sim.mpm.core.mpm_particle_advection.reference import mpm_particle_advection
 from neuron_sim.mpm.domain.mpm_grid_boundary.reference import mpm_grid_boundary
 from neuron_sim.mpm.material.mpm_stress_scatter.reference import mpm_stress_scatter
+from neuron_sim.mpm.wiring import _ports
 
 __all__ = ['Insert', 'Phases', 'Plan', 'Step', 'environment_table', 'run']
 
@@ -112,9 +120,9 @@ class Step:
     """One advance between its sub-stages, as the selected operators see it.
 
     model, dt, gravity   the model, its timestep and gravity in the frame precision
-    device               the Sim's device code: ``'reference'`` (cpu) or ``'sim'``; a transfer with a device path
-                         (``mpm_affine_transfer``) launches its kernel on ``'sim'``, every other stage runs its
-                         reference on both
+    device               the Sim's device code: ``'reference'`` (cpu) or ``'sim'``; on ``'sim'`` the sub-stages
+                         and the selected operators launch their kernels, on ``'reference'`` they run their
+                         NumPy references
     nnode                grid nodes per environment
     frame                the exchanged batch: inputs, history at the start of the step, scratch so far
     active               particles that have a grid stencil this step, (nenv, nparticle)
@@ -192,9 +200,8 @@ def _phase_boundary(step, frame):
     reaction = np.zeros_like(frame.reaction)
     for phase in range(phases.mass.shape[-1]):
         mass = np.ascontiguousarray(phases.mass[..., phase])
-        _, bounded[..., phase, :], part, plane = mpm_grid_boundary(
-            frame.grid_position, mass, mass[..., None] * phases.velocity[..., phase, :],
-            frame.point, frame.normal, frame.wall_velocity, frame.distance, frame.friction, frame.enabled)
+        _, bounded[..., phase, :], part, plane = _boundary(step, frame, mass, mass[..., None] * phases.velocity[
+            ..., phase, :])
         impulse += part
         reaction += plane
     step.phases = Phases(phases.material, phases.mass, bounded)
@@ -217,8 +224,7 @@ def _phase_gather(step, frame):
     recovered = np.zeros_like(frame.particle_velocity)
     for phase in range(phases.mass.shape[-1]):
         mask = step.active & (phases.material == phase)
-        recovered += mpm_grid_to_particle(np.ascontiguousarray(phases.velocity[..., phase, :]), frame.node_index,
-                                          frame.weight, mask, frame.neighbor_valid)
+        recovered += _gather(step, frame, np.ascontiguousarray(phases.velocity[..., phase, :]), mask)
     return recovered
 
 
@@ -228,15 +234,64 @@ def _phase_gradient(step, frame, dt):
     merged = None
     for phase in range(phases.mass.shape[-1]):
         mask = step.active & (phases.material == phase)
-        result = mpm_deformation_update(
-            np.ascontiguousarray(phases.velocity[..., phase, :]), frame.node_index, frame.weight_gradient,
-            frame.deformation_gradient, dt, mask, frame.neighbor_valid)
+        result = _gradient(step, frame, np.ascontiguousarray(phases.velocity[..., phase, :]), dt, mask)
         if merged is None:
             merged = [np.array(value) for value in result]
             continue
         for target, value in zip(merged, result, strict=True):
             target[mask] = value[mask]
     return tuple(merged)
+
+
+def _stress(step, frame, active):
+    """``mpm_stress_scatter`` on the step's device: ``(piola, tau, slot_force, grid_force, material_valid)``."""
+    inputs = (frame.deformation_gradient, frame.reference_volume, frame.lame_lambda, frame.shear_modulus,
+              frame.node_index, frame.weight_gradient, active, frame.neighbor_valid)
+    if step.device == 'reference':
+        return mpm_stress_scatter(*inputs, step.nnode)
+    from neuron_sim import ops
+    from neuron_sim.mpm.core.mpm_layout import Layout
+
+    # the kernel entry takes the batch's exchange layout in place of the node count
+    layout = step.layout
+    return ops.run('mpm_stress_scatter', Layout(layout.nenv, layout.nparticle, layout.grid_shape, layout.nneighbor,
+                                                frame.deformation_gradient.dtype), *inputs, device=step.device)
+
+
+def _boundary(step, frame, mass, momentum):
+    """``mpm_grid_boundary`` of the model's planes on the step's device: ``(momentum, velocity, impulse, reaction)``."""
+    inputs = (frame.grid_position, mass, momentum, frame.point, frame.normal, frame.wall_velocity, frame.distance,
+              frame.friction, frame.enabled)
+    if step.device == 'reference':
+        return mpm_grid_boundary(*inputs)
+    return _ports.call('mpm_grid_boundary', step.device, len(mass), {'nnode': step.nnode, 'nplane': step.layout.nplane},
+                       *inputs, momentum=momentum, velocity=momentum, impulse=frame.impulse, reaction=frame.reaction)
+
+
+def _gather(step, frame, velocity, active):
+    """``mpm_grid_to_particle`` on the step's device: the particle velocity sampled from the grid ``velocity``."""
+    inputs = (velocity, frame.node_index, frame.weight, active, frame.neighbor_valid)
+    if step.device == 'reference':
+        return mpm_grid_to_particle(*inputs)
+    return _ports.stage(step, 'mpm_grid_to_particle', inputs, particle_velocity=frame.particle_velocity).particle_velocity
+
+
+def _gradient(step, frame, velocity, dt, active):
+    """``mpm_deformation_update`` on the step's device: ``(rate, updated, ratio, valid, flipped)``."""
+    inputs = (velocity, frame.node_index, frame.weight_gradient, frame.deformation_gradient, dt, active,
+              frame.neighbor_valid)
+    if step.device == 'reference':
+        return mpm_deformation_update(*inputs)
+    return tuple(_ports.stage(step, 'mpm_deformation_update', inputs, velocity_gradient=frame.velocity_gradient,
+                              deformation_gradient_new=frame.deformation_gradient, volume_ratio=frame.volume_ratio,
+                              valid=frame.deformation_valid, flipped=frame.flipped))
+
+
+def _advect(step, frame, recovered, dt, moving):
+    """``mpm_particle_advection`` on the step's device."""
+    if step.device == 'reference':
+        return mpm_particle_advection(frame.particle_position, recovered, dt, moving)
+    return _ports.advect(step, frame.particle_position, recovered, moving)
 
 
 def run(model, data, plan=Plan(), device='reference'):
@@ -273,9 +328,7 @@ def run(model, data, plan=Plan(), device='reference'):
             plan.transfer.call(step, **plan.transfer.constants)
             frame = step.frame
     if plan.stress is None:
-        piola, tau, slots, force, material_valid = mpm_stress_scatter(
-            frame.deformation_gradient, frame.reference_volume, frame.lame_lambda, frame.shear_modulus,
-            frame.node_index, frame.weight_gradient, active, frame.neighbor_valid, batch.nnode)
+        piola, tau, slots, force, material_valid = _stress(step, frame, active)
     else:
         piola, tau, slots, force, material_valid = plan.stress.call(step, **plan.stress.constants)
     step.set(piola=piola, tau=tau, slot_force=slots, material_valid=material_valid)
@@ -283,8 +336,12 @@ def run(model, data, plan=Plan(), device='reference'):
     for term in plan.force_terms:
         term.call(step, **term.constants)
     force, frame = step.force, step.frame
-    free = mpm_grid_update(frame.grid_mass, frame.grid_momentum, force + frame.external_force, gravity, dt,
-                           mass_floor(model))
+    if device == 'reference':
+        free = mpm_grid_update(frame.grid_mass, frame.grid_momentum, force + frame.external_force, gravity, dt,
+                               mass_floor(model))
+    else:
+        free = _ports.grid_update(step, frame.grid_mass, frame.grid_momentum, force + frame.external_force, gravity,
+                                  mass_floor(model))
     velocity = free.copy()
     if plan.grid_solve is not None:
         plan.grid_solve.call(step, **plan.grid_solve.constants)
@@ -295,9 +352,7 @@ def run(model, data, plan=Plan(), device='reference'):
             velocity, impulse, reaction = _phase_boundary(step, frame)
             frame = frame.replace(impulse=impulse, reaction=reaction)
     elif batch.nplane:
-        _, velocity, impulse, reaction = mpm_grid_boundary(
-            frame.grid_position, frame.grid_mass, frame.grid_mass[..., None] * free,
-            frame.point, frame.normal, frame.wall_velocity, frame.distance, frame.friction, frame.enabled)
+        _, velocity, impulse, reaction = _boundary(step, frame, frame.grid_mass, frame.grid_mass[..., None] * free)
         frame = frame.replace(impulse=impulse, reaction=reaction)
     step.frame, step.velocity = frame, velocity
     for term in plan.velocity_terms:
@@ -310,7 +365,7 @@ def run(model, data, plan=Plan(), device='reference'):
     elif step.phases is not None:
         recovered = _phase_gather(step, frame)
     else:
-        recovered = mpm_grid_to_particle(velocity, frame.node_index, frame.weight, active, frame.neighbor_valid)
+        recovered = _gather(step, frame, velocity, active)
     step.recovered = recovered
     for term in plan.particle_terms:
         term.call(step, **term.constants)
@@ -318,13 +373,11 @@ def run(model, data, plan=Plan(), device='reference'):
     if step.position is not None and not plan.particle_terms:
         position = step.position
     else:
-        position = mpm_particle_advection(frame.particle_position, recovered, dt, moving)
+        position = _advect(step, frame, recovered, dt, moving)
     if plan.gradient is None and step.phases is not None:
         rate, updated, ratio, valid, flipped = _phase_gradient(step, frame, dt)
     elif plan.gradient is None:
-        rate, updated, ratio, valid, flipped = mpm_deformation_update(
-            velocity, frame.node_index, frame.weight_gradient, frame.deformation_gradient, dt, active,
-            frame.neighbor_valid)
+        rate, updated, ratio, valid, flipped = _gradient(step, frame, velocity, dt, active)
     else:
         rate, updated, ratio, valid, flipped = plan.gradient.call(step, **plan.gradient.constants)
         frame = step.frame

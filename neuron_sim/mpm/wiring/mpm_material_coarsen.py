@@ -9,8 +9,13 @@ in ``deformation_gradient`` and in every field carried as history (the operator'
 The result replaces the frame for subsequent steps (whole batch): survivors keep their slot and
 ``particle_id``, retired slots get -1.
 
+The operator runs on the Sim's device: its NumPy reference on ``'cpu'``, its kernel on ``'simulator'`` and
+``'trainium'``.
+
 Returns the ``mpm_material_coarsen`` Result.
 """
+
+from functools import partial
 
 import numpy as np
 
@@ -25,7 +30,7 @@ def run(sim, cell, material, count):
     particle_fraction, names = mpm_joint_resample.species(current)
     particles = _resample.pack(current, names)
     requests = (np.asarray(cell, np.int64), np.asarray(material, np.int64), np.asarray(count, np.int64))
-    result = _resample.batched(current, ops.reference('mpm_material_coarsen'),
+    result = _resample.batched(current, partial(ops.run, 'mpm_material_coarsen', device=current.device),
                                (particles, current.fields['particle_id'], particle_fraction, *requests))
     fields = _resample.unpack(current, result.particles, names)
     fields['particle_id'] = result.particle_id

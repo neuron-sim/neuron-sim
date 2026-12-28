@@ -18,6 +18,7 @@ from types import MappingProxyType
 import numpy as np
 
 from neuron_sim import ops
+from neuron_sim.render.wiring import tiles
 from neuron_sim.render.wiring.statics import geom_count, geom_rows
 
 _SHAPES = {'two_sided': (), 'back_rgb': (3,), 'back_specular': (), 'back_shininess': (), 'transmission': (3,),
@@ -87,8 +88,11 @@ def _pixels(values, geomid, dtype=None):
     return np.concatenate((values, np.zeros_like(values[:1])))[geomid]
 
 
-def run(chosen, geomid, position, view, valid, rgb, specular, shininess, normal, visibility, lights):
-    """Linear RGB (E,...,3) of the two_sided_material shading."""
+def run(chosen, geomid, position, view, valid, rgb, specular, shininess, normal, visibility, lights,
+        device='reference'):
+    """Linear RGB (E,...,3) of the two_sided_material shading on ``device``: the NumPy reference on
+    ``'reference'``, else the kernel on tiles of pixels (``tiles.run``). The front and back sides are the
+    reference's ``MaterialSide`` records, which both forms take."""
     dtype = position.dtype
     side = ops.reference('two_sided_material', 'MaterialSide')
     neutral = np.full_like(rgb, .5)
@@ -100,7 +104,8 @@ def run(chosen, geomid, position, view, valid, rgb, specular, shininess, normal,
     front = side(rgb, _pixels(chosen['transmission'], geomid, dtype), specular, shininess, neutral, unsampled)
     reverse = side(back('back_rgb', rgb), _pixels(chosen['back_transmission'], geomid, dtype),
                    back('back_specular', specular), back('back_shininess', shininess), neutral, unsampled)
-    shaded = ops.reference('two_sided_material')(
-        position, normal, np.zeros_like(position), np.ones(valid.shape, dtype), view, valid,
-        _pixels(chosen['two_sided'], geomid), front, reverse, visibility, **lights)
+    shaded = tiles.run(
+        'two_sided_material', device, valid, position, normal, np.zeros_like(position), np.ones(valid.shape, dtype),
+        view, valid, _pixels(chosen['two_sided'], geomid), front, reverse, visibility, **lights,
+        env=('light_xpos', 'light_xdir'))
     return shaded.rgb

@@ -15,8 +15,8 @@ simulation time over the timestep; ``port_last_step`` and ``port_generation`` ke
 state and ``port_start_position`` becomes the position each particle starts the next step from (a
 frame written between steps should write it too). Every valid particle needs a ``particle_id``. The
 frame is written for the whole batch. Returns the operator's ``Result`` (exits, entries, fluxes,
-domain, queue and external balances). The NumPy reference runs on the host
-on every device.
+domain, queue and external balances). The operator runs on the Sim's device: its NumPy reference on ``'cpu'``,
+its kernel on ``'simulator'`` and ``'trainium'``.
 """
 
 import numpy as np
@@ -54,9 +54,9 @@ def run(sim, time, bounds, inlet, delay, origin, basis, velocity, capacity):
         environment_table(inlet, nenv, np.int32, 2), environment_table(delay, nenv, np.int64, 2),
         environment_table(origin, nenv, dtype, 3), environment_table(basis, nenv, dtype, 4),
         environment_table(velocity, nenv, dtype, 3))
-    result = ops.reference('mpm_recirculation')(layout, state, fields['port_start_position'],
-                                                environment_table(bounds, nenv, dtype, 3), ports,
-                                                _sources.step_index(sim, time, dtype))
+    result = ops.run('mpm_recirculation', layout, state, fields['port_start_position'],
+                     environment_table(bounds, nenv, dtype, 3), ports, _sources.step_index(sim, time, dtype),
+                     device=sim._device)
     domain, after = result.state.domain, result.state.queue
     written = _sources.commit(current, domain.particles, names, result.entry_face >= 0, identity=result.state.identity)
     written['port_start_position'] = np.ascontiguousarray(domain.particles.particle_position)

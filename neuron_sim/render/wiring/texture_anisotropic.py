@@ -14,7 +14,7 @@ from types import MappingProxyType
 
 import numpy as np
 
-from neuron_sim import ops
+from neuron_sim.render.wiring import statics, tiles
 from neuron_sim.render.wiring.material_atlas import check_keys, per_geom, pixel_ids
 from neuron_sim.runtime.layout_render import _hw
 
@@ -55,6 +55,6 @@ def run(chosen, m, d, hit):
             raise ValueError(f'render texture: {key} has {len(array)} environments, the Sim {d.nenv}')
         return np.broadcast_to(array.astype(dtype), uv.shape)
 
-    return ops.reference('texture_anisotropic')(
-        chosen['atlas'], chosen['layout'], pixel_ids(chosen['texid'], d.raster_geomid, hit), uv,
+    return tiles.run(
+        'texture_anisotropic', statics.device(m), hit, chosen['atlas'], chosen['layout'], pixel_ids(chosen['texid'], d.raster_geomid, hit), uv,
         derivative('duvdx'), derivative('duvdy'), hit, modes=chosen['modes'], max_samples=chosen['max_samples'])

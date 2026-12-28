@@ -15,7 +15,7 @@ from types import MappingProxyType
 
 import numpy as np
 
-from neuron_sim import ops
+from neuron_sim.render.wiring import statics, tiles
 from neuron_sim.render.wiring.material_atlas import check_keys, per_geom
 
 _KEYS = ('frame_time', 'rgb', 'alpha', 'normal_rgb', 'layer_valid', 'period', 'rate', 'offset', 'loop', 'geoms')
@@ -122,8 +122,8 @@ def run(chosen, m, d, hit):
         return array if array.dtype == np.uint8 else array.astype(dtype)
 
     valid = hit & np.where(hit, chosen['geoms'][np.where(hit, geomid, 0)], False)
-    sample = ops.reference('texture_sequence')(
-        chosen['frame_time'].astype(dtype), layer('rgb'), layer('alpha'), layer('normal_rgb'), chosen['layer_valid'],
+    sample = tiles.run(
+        'texture_sequence', statics.device(m), valid, chosen['frame_time'].astype(dtype), layer('rgb'), layer('alpha'), layer('normal_rgb'), chosen['layer_valid'],
         np.asarray(d.time, dtype), uv, valid, period=chosen['period'], rate=chosen['rate'], offset=chosen['offset'],
-        loop=chosen['loop'])
+        loop=chosen['loop'], env=(5, 'rate', 'offset', 'loop'))
     return sample.rgb, sample.valid

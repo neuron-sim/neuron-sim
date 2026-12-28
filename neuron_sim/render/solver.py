@@ -38,8 +38,8 @@ area_lighting        direct light of one-sided rectangular emitters by fixed sam
 environment_diffuse  surface colour times the irradiance of an environment cubemap
                      (cubemap, face_valid, env_xmat).
 environment_light    diffuse and rough specular light of a latitude-longitude mip chain
-                     (levels, env_xmat, roughness per geom); its NumPy reference on the host, on cpu and
-                     simulator. Its kernel form, environment_lighting, is called by name on simulator.
+                     (levels, env_xmat, roughness per geom); on the host, on cpu (the NumPy reference) and
+                     simulator, where it launches the kernel form environment_lighting on tiles of pixels.
 light_probe_grid     surface colour times the light of a world lattice of first-order probes
                      (origin, spacing, coeff, probe_valid, occlusion).
 reflection_probe     material specular times box-projected reflections of placed cubemap probes
@@ -66,7 +66,9 @@ cascade   cascade_shadow, directional lights, maps per camera and cascade (``cas
 point     point_shadow, point lights, six cube faces per light.
 
 Inside the lighting step, with lighting, on cpu and simulator (``Options`` fields; see
-``neuron_sim.render.wiring.light_step``):
+``neuron_sim.render.wiring.light_step``). On the simulator the lighting step runs on the host and these operators
+launch their kernels there, the per-pixel ones on tiles of pixels (``neuron_sim.render.wiring.tiles``); the shadow
+maps of spotlight stay NumPy references (see the shadow maps above):
 
 layers          material_layer_blend: per-geom material layers blended per pixel (colour and shininess).
 decals          surface_decal: box decals attached to bodies (placed by render_instances), with normal maps
@@ -78,7 +80,8 @@ two_sided       two_sided_material replaces material_lighting: back materials an
 
 Inside the texture step, with texture, on cpu and simulator (``Options.texture_lookup`` with
 ``Options.texture_tables``; see ``neuron_sim.render.wiring.texture_step``), in place of the step's mip
-lookup of the model's textures:
+lookup of the model's textures; on the simulator the lookup's kernel runs on tiles of pixels, with the textures in
+on-chip memory of every partition:
 
 atlas        material_atlas: per-material bindings into a packed multi-level atlas.
 anisotropic  texture_anisotropic: atlas rectangles filtered along the footprint of given UV derivatives.
@@ -88,12 +91,12 @@ tile_set     texture_tile_set: sparse UV tiles with their own mip chains, a fixe
 
 Inside the step, with lighting or texture, on cpu and simulator: ``Options.clip`` (per-camera near and
 far) makes the raster pass of the lit and textured frame and the shadow step's frame render through
-raster_clip instead of raster. ``camera.render()`` and ``sim.query('batch_camera')`` ignore clip on
-every device.
+raster_clip instead of raster (on the simulator the raster_clip kernel). ``camera.render()`` and
+``sim.query('batch_camera')`` ignore clip on every device.
 
 Inside the lighting step, with lighting, on cpu and simulator: ``Options.samples`` (an n-by-n grid or given positions
 inside each pixel) renders and lights the frame once per sample position and render_msaa_resolve averages the samples
-into the published ``raster_rgb`` (see ``neuron_sim.render.wiring.render_msaa_resolve``).
+into the published ``raster_rgb`` (see ``neuron_sim.render.wiring.render_msaa_resolve``; on the simulator its kernel).
 
 Queries, ``sim.query(name, **arguments)``, on the current state without stepping:
 
@@ -317,12 +320,11 @@ OPERATORS = {
               constants=('levels', 'env_xmat', 'roughness'),
               entry=wiring_environment_light.run),
     'environment_lighting':
-        Stage('standalone', reason='the kernel form of the environment_light term, called by name on simulator: '
-                                   'ns.ops.run("environment_lighting", normal, view, valid, base_rgb, '
-                                   'mat_specular, roughness, env_xmat, levels, device="simulator") with float32 '
-                                   'fields; it returns a dict with the keys diffuse, specular, rgb and hit (the '
-                                   'environment_light reference returns them as a tuple); the term itself runs the '
-                                   'environment_light reference on the host'),
+        Stage('standalone', reason='the kernel form of the environment_light term, which the term launches on '
+                                   'simulator; by name: ns.ops.run("environment_lighting", normal, view, valid, '
+                                   'base_rgb, mat_specular, roughness, env_xmat, levels, device="simulator") with '
+                                   'float32 fields; it returns a dict with the keys diffuse, specular, rgb and hit '
+                                   '(the environment_light reference returns them as a tuple)'),
     'external_camera_packet':
         Stage('tool', reads={'cam_xpos': 'data.cam_xpos', 'cam_xmat': 'data.cam_xmat', 'cam_fovy': 'model.cam_fovy',
                              'cam_resolution': 'model.cam_resolution', 'cam_projection': 'model.cam_projection',
@@ -372,9 +374,9 @@ OPERATORS = {
                                    'traces their ports with the NKI compiler frontend'),
     'raster_clip':
         Stage('step', option='clip',
-              reason='with lighting or texture: Options(lighting=True, clip=...). The step renders through its '
-                     'reference on the host on cpu and simulator; trainium refuses clip. The kernel is called '
-                     'directly: kernel = ns.ops.build("raster_clip", model, intervals), then kernel.simulate(data) '
+              reason='with lighting or texture: Options(lighting=True, clip=...). The step renders through it on '
+                     'the host on cpu (its reference) and simulator (its kernel); trainium refuses clip. The kernel '
+                     'is called directly: kernel = ns.ops.build("raster_clip", model, intervals), then kernel.simulate(data) '
                      'on a float32 engine batch, inside neuron_sim.runtime.executor.using("trainium") to launch on '
                      'the chip'),
     'ray_batch_bindings':
@@ -728,13 +730,17 @@ class Options:
     it every pick and every pixel comes back invalid. The tool pose_publish_shard_layout needs ``poses``
     (without it the tool raises ``ValueError``). The tool render_world_pose is a kernel without a NumPy
     reference: it runs on simulator and raises ``DeviceUnavailable`` on cpu (use render_pose there).
-    Shadow maps are not available on trainium. The terms environment_light (it runs the NumPy reference of
-    environment_light on the host; its kernel form environment_lighting is called by name) and
-    projector_light (its maps and shading run as NumPy references on the host) and spotlight,
-    light_profiles, layers, decals, two_sided, texture_lookup, clip and samples run on cpu and simulator,
-    not on trainium: on simulator the render passes that compute them (raster, render_light_step,
-    render_texture_step) run their references on the host (``RenderChain.host``), and with clip or the
-    cascade fits 'stable' and 'union' the shadow step runs its host form.
+    Shadow maps are not available on trainium. The terms environment_light (on the host; on simulator it
+    launches its kernel form environment_lighting) and projector_light (its maps and shading run as NumPy
+    references on the host) and spotlight, light_profiles, layers, decals, two_sided, texture_lookup, clip
+    and samples run on cpu and simulator, not on trainium: on simulator the render passes that compute them
+    (raster, render_light_step, render_texture_step) run their references on the host (``RenderChain.host``),
+    and with clip or the cascade fits 'stable' and 'union' the shadow step runs its host form; inside them the
+    operators of these selections launch their kernels on the simulator (raster_clip, render_msaa_resolve,
+    the lighting inserts and the texture lookups, the per-pixel ones on tiles of pixels, and the fits
+    shadow_stable_cascades and shadow_camera_union), while the shadow maps (shadow_depth_pass and the map
+    lookups) stay NumPy references: their kernels hold whole maps, which overflow on-chip memory at the
+    default ``shadow_size``.
 
     Poses publish frame zero at attach on every device, also next to other step extensions (another
     render field or another topic): the publication runs the pose export items only.
@@ -1044,9 +1050,9 @@ class Options:
         names = wiring_statics.term_names(self.terms)
         if 'environment_light' in names and sim._device == 'trn':
             raise NotImplementedError(f'render Options.terms: the term environment_light is not available on '
-                                      f'{sim._device}: the term runs the NumPy reference of environment_light on '
-                                      'the host, on cpu and simulator; its kernel form environment_lighting is '
-                                      'called by name (ns.ops.run("environment_lighting", ..., device="simulator"))')
+                                      f'{sim._device}: the term runs on the host, on cpu (the NumPy reference of '
+                                      'environment_light) and simulator (its kernel form environment_lighting); by '
+                                      'name: ns.ops.run("environment_lighting", ..., device="simulator")')
         if 'projector_light' in names and sim._device == 'trn':
             raise NotImplementedError('render Options.terms: the term projector_light is not available on '
                                       f'{sim._device}: '
@@ -1077,6 +1083,9 @@ class Options:
         positions = wiring_render_msaa_resolve.table(self.samples)
         if positions is not None:
             chosen['samples'] = positions
+        if chosen:
+            # the inserts and variants the host passes compute launch their kernels on the Sim's device
+            chosen['device'] = sim._device
         solver = Solver(sim, self, objects=objects, state=state)
         built = {'initial': {}, 'finish': None}
 

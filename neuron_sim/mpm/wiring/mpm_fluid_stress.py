@@ -9,9 +9,7 @@ advances J itself: the step keeps the operator's J as ``volume_ratio`` (and ``vo
 ``material_valid`` is the active particles the operator does not flag.
 """
 
-import numpy as np
-
-from neuron_sim import ops
+from neuron_sim.mpm.wiring import _ports
 
 __all__ = ['CONSTANTS', 'OPTIONAL', 'READS', 'run']
 
@@ -23,12 +21,13 @@ READS = ()
 def run(step):
     """Return ``(piola, tau, slot_force, grid_force, material_valid)`` of the stress stage."""
     frame = step.frame
-    velocity = ops.reference('mpm_grid_update')(
-        frame.grid_mass, frame.grid_momentum, np.zeros_like(frame.grid_momentum), np.zeros_like(step.gravity),
-        step.dt)
-    _, ratio, _, pressure, stress, force, abnormal = ops.reference('mpm_fluid_stress')(
-        frame.particle_mass, frame.reference_volume, frame.volume_ratio, velocity, frame.node_index,
-        frame.weight_gradient, step.dt, frame.bulk_modulus, frame.viscosity, step.active, frame.neighbor_valid)
+    velocity = _ports.grid_update(step, frame.grid_mass, frame.grid_momentum)
+    _, ratio, _, pressure, stress, force, abnormal = _ports.stage(
+        step, 'mpm_fluid_stress', (
+            frame.particle_mass, frame.reference_volume, frame.volume_ratio, velocity, frame.node_index,
+            frame.weight_gradient, step.dt, frame.bulk_modulus, frame.viscosity, step.active, frame.neighbor_valid),
+        updated_volume_ratio=frame.volume_ratio, pressure=frame.pressure, stress=frame.stress, force=frame.grid_force,
+        abnormal=frame.abnormal)
     step.volume_ratio = ratio
     step.set(stress=stress, pressure=pressure, abnormal=abnormal)
     return frame.piola, frame.tau, frame.slot_force, force, step.active & ~abnormal

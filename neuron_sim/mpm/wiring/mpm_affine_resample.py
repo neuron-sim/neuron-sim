@@ -9,8 +9,13 @@ The result replaces the frame for subsequent steps (whole batch), with the per-p
 carried as history and the operator's ``grid_mass`` and ``grid_momentum`` of the new particles. New
 particles get new ``particle_id`` values above the environment's largest; retired slots get -1.
 
+The operator runs on the Sim's device: its NumPy reference on ``'cpu'``, its kernel on ``'simulator'`` and
+``'trainium'``.
+
 Returns the ``mpm_affine_resample`` Result.
 """
+
+from functools import partial
 
 import numpy as np
 
@@ -25,9 +30,9 @@ def run(sim, source_slot, target_slot, target_weight, offset):
     names = _resample.columns(current)
     particles = _resample.pack(current, names)
     dtype = particles.particle_mass.dtype
-    source_slot, target_slot = np.asarray(source_slot, np.int64), np.asarray(target_slot, np.int64)
+    source_slot, target_slot = np.asarray(source_slot, np.int32), np.asarray(target_slot, np.int32)
     target_weight = np.asarray(target_weight, dtype)
-    result = _resample.batched(current, ops.reference('mpm_affine_resample'),
+    result = _resample.batched(current, partial(ops.run, 'mpm_affine_resample', device=current.device),
                                (particles, source_slot, target_slot, target_weight, np.asarray(offset, dtype)),
                                grid_shape=current.layout.dimensions.grid_shape)
     fields = _resample.unpack(current, result.particles, names)

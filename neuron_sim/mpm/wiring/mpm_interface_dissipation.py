@@ -21,7 +21,7 @@ trilinear phase deposit would not match.
 import numpy as np
 
 from neuron_sim import ops
-from neuron_sim.mpm.wiring import _thermal
+from neuron_sim.mpm.wiring import _ports, _thermal
 
 __all__ = ['CONSTANTS', 'OPTIONAL', 'READS', 'run']
 
@@ -58,7 +58,11 @@ def run(step, nphase, specific_heat, impulse_limit):
     frame = step.frame
     capacity = frame.particle_mass * _thermal.per_particle(specific_heat, frame.particle_mass)
     mass, momentum, heat = _phases(step, int(nphase), capacity)
-    result = ops.reference('mpm_interface_dissipation')(
-        mass, momentum, heat, impulse_limit, frame.particle_velocity, frame.temperature, frame.material_id,
-        frame.node_index, frame.weight, step.active, frame.neighbor_valid)
+    sizes = dict(nnode=step.nnode, nphase=int(nphase), nparticle=frame.node_index.shape[1],
+                 nneighbor=frame.node_index.shape[2])
+    result = _ports.stage(
+        step, 'mpm_interface_dissipation', (
+            mass, momentum, heat, impulse_limit, frame.particle_velocity, frame.temperature, frame.material_id,
+            frame.node_index, frame.weight, step.active, frame.neighbor_valid), sizes=sizes,
+        temperature=frame.temperature)
     step.set(temperature=result.temperature)

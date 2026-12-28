@@ -16,7 +16,7 @@ import numpy as np
 
 from neuron_sim import ops
 from neuron_sim.mpm.core.mpm_grid_update.static import mass_floor
-from neuron_sim.mpm.wiring import _thermal
+from neuron_sim.mpm.wiring import _ports, _thermal
 
 __all__ = ['deposit', 'mass_gradient', 'solve']
 
@@ -42,7 +42,6 @@ def deposit(step, material, nphase):
 
 def solve(step, mass, momentum):
     """Free velocity (nenv, nnode, phase, 3) of each phase from its mass and momentum."""
-    update = ops.reference('mpm_grid_update')
     total = step.force + step.frame.external_force
     whole = mass.sum(axis=-1)
     light = (whole > 0) & (whole <= np.asarray(mass_floor(step.model), dtype=whole.dtype))
@@ -52,9 +51,9 @@ def solve(step, mass, momentum):
     np.divide(mass, whole[..., None], out=share, where=whole[..., None] > 0)
     velocity = np.zeros_like(momentum)
     for phase in range(mass.shape[-1]):
-        velocity[..., phase, :] = update(np.ascontiguousarray(mass[..., phase]),
-                                         np.ascontiguousarray(momentum[..., phase, :]),
-                                         share[..., phase, None] * total, step.gravity, step.dt)
+        velocity[..., phase, :] = _ports.grid_update(step, np.ascontiguousarray(mass[..., phase]),
+                                                     np.ascontiguousarray(momentum[..., phase, :]),
+                                                     share[..., phase, None] * total, step.gravity)
     return velocity
 
 

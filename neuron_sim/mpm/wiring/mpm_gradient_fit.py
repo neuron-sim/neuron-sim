@@ -8,7 +8,7 @@ keeps F and returns its determinant. ``deformation_valid`` is the operator's tra
 The fit residual is not kept.
 """
 
-from neuron_sim import ops
+from neuron_sim.mpm.wiring import _ports
 
 __all__ = ['CONSTANTS', 'OPTIONAL', 'READS', 'run']
 
@@ -20,10 +20,15 @@ READS = ()
 def run(step):
     """Return ``(velocity_gradient, deformation_gradient, volume_ratio, deformation_valid, flipped)``."""
     frame = step.frame
-    fit = ops.reference('mpm_gradient_fit')(
-        frame.particle_position, frame.grid_position, step.velocity, frame.node_index, frame.weight,
-        frame.deformation_gradient, step.dt, step.active, frame.neighbor_valid)
-    _, _, ratio, _, flipped = ops.reference('mpm_deformation_update')(
-        step.velocity, frame.node_index, frame.weight_gradient, fit.deformation_gradient, 0, step.active,
-        frame.neighbor_valid)
+    fit = _ports.stage(
+        step, 'mpm_gradient_fit', (
+            frame.particle_position, frame.grid_position, step.velocity, frame.node_index, frame.weight,
+            frame.deformation_gradient, step.dt, step.active, frame.neighbor_valid),
+        velocity_gradient=frame.velocity_gradient, deformation_gradient=frame.deformation_gradient,
+        valid=frame.deformation_valid)
+    _, _, ratio, _, flipped = _ports.stage(
+        step, 'mpm_deformation_update', (
+            step.velocity, frame.node_index, frame.weight_gradient, fit.deformation_gradient, 0, step.active,
+            frame.neighbor_valid),
+        volume_ratio=frame.volume_ratio, flipped=frame.flipped)
     return fit.velocity_gradient, fit.deformation_gradient, ratio, fit.valid, flipped

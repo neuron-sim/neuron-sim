@@ -55,24 +55,19 @@ gradient        the velocity gradient and F update, in place of ``mpm_deformatio
 
 Any of them makes the advance the host composition of ``neuron_sim.mpm.wiring.advance``, which runs
 on the host, on devices ``'cpu'`` and ``'simulator'`` (attach refuses it on ``'trainium'``). The
-glue of each operator, in ``neuron_sim.mpm.wiring``, says what it reads and writes. A stage whose
-operator has an array-level device entry launches it on the Sim's device (``advance.Step.device``: its
-kernel on ``'simulator'``): ``mpm_affine_transfer`` (deposit and fit), ``mpm_active_grid``,
-``mpm_aniso_expansion``, ``mpm_convected_domain``, ``mpm_cyclic_material``, ``mpm_damage``,
-``mpm_domain_transfer``, ``mpm_gas_energy``, ``mpm_grid_recenter`` (not its advection),
-``mpm_mixed_boundary``, ``mpm_particle_domain``, ``mpm_periodic_transfer``, ``mpm_plastic_heat``,
-``mpm_porosity_evolution``, ``mpm_pressure_work``, ``mpm_return_energy_limit``,
-``mpm_solutal_strain``, ``mpm_thermo_relaxation``, ``mpm_thermo_visco``, ``mpm_thermoelastic``,
-``mpm_velocity_constraints`` and ``mpm_viscoelastic_history``; the others run their NumPy references.
+glue of each operator, in ``neuron_sim.mpm.wiring``, says what it reads and writes. On ``'simulator'``
+every stage launches its operators' kernels (``advance.Step.device``): the selected operators through
+their array-level entry (``ops.run``) or, for a kernel without one, built for the step's sizes and
+launched port by port (``neuron_sim.mpm.wiring._ports``), and the sub-stages the selection keeps
+(``mpm_stress_scatter``, ``mpm_grid_update``, ``mpm_grid_boundary``, ``mpm_grid_to_particle``,
+``mpm_particle_advection``, ``mpm_deformation_update``). On ``'cpu'`` they run their NumPy references.
+Host code on every device: the trilinear stencil and deposit (``mpm_particle_grid`` has no kernel of its
+own) and the per-phase deposit of the two-field grid solves.
 
 ``Options(terms=...)`` names operators that run after every step, on the stencil of the step just
 taken, on the host, on every device (on ``'trainium'`` they read the MPM frame from the resident batch
-and write it back). ``mpm_heat_transfer``, ``mpm_directional_heat``, ``mpm_gap_conductance``,
-``mpm_contact_heat_network``, ``mpm_radiative_boundary``, ``mpm_combined_heat_boundary``,
-``mpm_convective_heat``, ``mpm_source_boundary_path``, ``mpm_thermal_subcycle``,
-``mpm_thermal_boundary``, ``mpm_species_transport`` and ``mpm_species_partition`` launch their operators
-on the Sim's device (their kernels on ``'simulator'`` and ``'trainium'``); the other terms run their NumPy
-references:
+and write it back). Every term launches its operator on the Sim's device: its NumPy reference on ``'cpu'``,
+its kernel on ``'simulator'`` and ``'trainium'``:
 
 after           heat terms on the particle temperature: ``mpm_heat_transfer``,
                 ``mpm_directional_heat``, ``mpm_gap_conductance``, ``mpm_contact_heat_network``,
@@ -86,7 +81,8 @@ after           heat terms on the particle temperature: ``mpm_heat_transfer``,
                 on the deformation gradient: ``mpm_volume_projection`` (det F blended toward the
                 volume ratio of the grid, per material; ``ops.Use(..., strength=...)``)
 
-``sim.query(name, ...)`` computes from the state of the last step:
+``sim.query(name, ...)`` computes from the state of the last step, with its operators launched on the Sim's
+device as the terms are:
 
 query           ``mpm_grid_transfer`` (the step's grid moved to a 2:1 finer or coarser level and
                 sampled at the particles), ``mpm_angular_ledger`` (angular momentum of the particles
@@ -96,7 +92,8 @@ query           ``mpm_grid_transfer`` (the step's grid moved to a 2:1 finer or c
 
 ``sim.tool(name, ...)`` works on the attached frame on the host and installs the result for the next
 step (on ``'trainium'`` the frame is read from and written into the resident batch;
-``mpm_shard_layout``, ``scene_mpm_boundary`` and the checkpoint of ``mpm_base_restart`` only read it):
+``mpm_shard_layout``, ``scene_mpm_boundary`` and the checkpoint of ``mpm_base_restart`` only read it). The
+resampling and remeshing tools launch their operators on the Sim's device as the terms are:
 
 tool            checkpoint and restore of the frame without added state: ``mpm_base_restart``
                 (``action='checkpoint'`` or ``'restore'``; refused while operators with added

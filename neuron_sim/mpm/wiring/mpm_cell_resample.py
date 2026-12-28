@@ -12,8 +12,13 @@ per-particle fields carried as history. New particles get new ``particle_id`` va
 environment's largest; retired slots get -1. With ``temperature`` attached, ``mpm_thermal_remesh``
 carries it along the resample weights; the material curves are then required keywords.
 
+The operators run on the Sim's device: their NumPy references on ``'cpu'``, their kernels on ``'simulator'`` and
+``'trainium'``.
+
 Returns ``{'resample': <mpm_cell_resample Result>, 'thermal': <mpm_thermal_remesh Result or None>}``.
 """
+
+from functools import partial
 
 import numpy as np
 
@@ -21,6 +26,18 @@ from neuron_sim import ops
 from neuron_sim.mpm.wiring import _resample, mpm_thermal_remesh
 
 __all__ = ['run']
+
+
+def _resample_on(device, particles, *requests, **geometry):
+    """``mpm_cell_resample`` on ``device``. On a device the kernel's outputs, named as the fields of the reference's
+    ``Particles`` and ``Result``, are returned in those records with the dtypes of ``particles``."""
+    result = ops.run('mpm_cell_resample', particles, *requests, device=device, **geometry)
+    if device == 'reference':
+        return result
+    Result = ops.reference('mpm_cell_resample', 'Result')
+    record = type(particles)(*(np.asarray(result[name]).astype(value.dtype, copy=False)
+                               for name, value in zip(particles._fields, particles, strict=True)))
+    return Result(record, *(result[name] for name in Result._fields[1:]))
 
 
 def run(sim, cell, material, count, target_slot, target_position, candidate, knot_temperature=None,
@@ -34,7 +51,7 @@ def run(sim, cell, material, count, target_slot, target_position, candidate, kno
     dtype = particles.particle_mass.dtype
     requests = (np.asarray(cell, np.int64), np.asarray(material, np.int64), np.asarray(count, np.int64),
                 np.asarray(target_slot, np.int64), np.asarray(target_position, dtype), np.asarray(candidate, np.int64))
-    result = _resample.batched(current, ops.reference('mpm_cell_resample'), (particles, *requests))
+    result = _resample.batched(current, partial(_resample_on, current.device), (particles, *requests))
     fields = _resample.unpack(current, result.particles, names)
     _, _, count, target_slot, _, candidate = requests
     ready = ~result.unhandled
@@ -47,6 +64,7 @@ def run(sim, cell, material, count, target_slot, target_position, candidate, kno
     if curves is not None:
         source, target, share = mpm_thermal_remesh.edges(candidate, target_slot[..., None], result.source_weight)
         fields['temperature'], thermal = mpm_thermal_remesh.carry(
-            current.fields, fields, particles.material, result.particles.material, source, target, share, curves)
+            current.fields, fields, particles.material, result.particles.material, source, target, share, curves,
+            current.device)
     _resample.write(current, **fields)
     return {'resample': result, 'thermal': thermal}

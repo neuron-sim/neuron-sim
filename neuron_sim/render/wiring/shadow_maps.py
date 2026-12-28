@@ -23,10 +23,11 @@ reaches the pixel (map fraction > 0).
 
 The shadow step computes every map with the NumPy references, on cpu and on the simulator (the depth-pass
 and map kernels take whole frames and whole maps and do not fit on-chip memory at normal sizes). ``route``
-launches the kernels instead; only direct callers use it. The cascade fits 'stable' and 'union' have
-no kernel form: cascade_shadow's kernel fits the camera slices itself. On the host they keep cascade_shadow's
-cascade selection and blend weights and sample the maps through the fitted projections with shadow_filter
-(``fitted_projection``, ``fitted_shadow``).
+launches the kernels instead; only direct callers use it. cascade_shadow's kernel fits only the camera slices
+itself, so the cascade fits 'stable' and 'union' are computed apart, by shadow_stable_cascades and
+shadow_camera_union on the device the selections were attached on (``statics.device``: their kernels on the
+simulator, their references on cpu); on the host they keep cascade_shadow's cascade selection and blend weights
+and sample the maps through the fitted projections with shadow_filter (``fitted_projection``, ``fitted_shadow``).
 """
 
 from types import SimpleNamespace
@@ -293,12 +294,13 @@ def _cascade(model, frame, tri, light, size, bias, route, fallback):
         position = np.where(rows[..., None], position, 0).astype(position.dtype)
         valid = valid & rows
     camera = (cam_xpos, cam_xmat, np.asarray(model.cam_fovy, dtype), dtype.type(width / height), light_xdir)
-    fitted = fitted_projection(*camera, splits, overlap, fit, (size, size))
+    device = statics.device(model)
+    fitted = fitted_projection(*camera, splits, overlap, fit, (size, size), device)
     nenv, ncam, levels = fitted.light_matrix.shape[:3]
     view, projection, near, far = split(fitted.light_matrix.reshape(nenv, ncam * levels, 4, 4))
     maps = depth_maps(model, tri, view, projection, near, far, size, route).reshape(nenv, ncam, levels, size, size)
     if route is None:
-        values = fitted_shadow(position, valid, *camera, splits, maps, overlap, bias, fit)
+        values = fitted_shadow(position, valid, *camera, splits, maps, overlap, bias, fit, device)
     else:
         module = ops.locate('cascade_shadow', 'kernel')
         spec, batch = module.bind(position, valid, *camera, splits, maps, overlap, bias)
@@ -320,7 +322,7 @@ def _cascade_ok(cam_xpos, cam_xmat, light_xdir):
 
 
 def fitted_projection(cam_xpos, cam_xmat, cam_fovy, aspect, light_xdir, splits, overlap=0, fit='frustum',
-                      resolution=None):
+                      resolution=None, device='reference'):
     """Cascade projections (E,C,K) of one directional light by the fit asked for.
 
     'frustum' is cascade_projection: each camera slice fitted tightly.
@@ -328,6 +330,10 @@ def fitted_projection(cam_xpos, cam_xmat, cam_fovy, aspect, light_xdir, splits, 
     integer (height,width) resolution (shadow_stable_cascades; no overlap).
     'union' shares one projection per level among the cameras of an
     environment, fitted to the union of their slices (shadow_camera_union).
+    shadow_stable_cascades and shadow_camera_union run on ``device``: their NumPy
+    references on ``'reference'``, else their kernels (``ops.run``); cascade_projection
+    is a NumPy function of cascade_shadow's reference (its kernel fits the slices
+    inside the map lookup) and runs on the host.
     """
     projection = ops.reference('cascade_shadow', 'cascade_projection')(cam_xpos, cam_xmat, cam_fovy, aspect,
                                                                       light_xdir, splits, overlap)
@@ -335,23 +341,25 @@ def fitted_projection(cam_xpos, cam_xmat, cam_fovy, aspect, light_xdir, splits, 
     if fit == 'frustum':
         return projection
     if fit == 'stable':
-        fitted = ops.reference('shadow_stable_cascades')(cam_xpos, cam_xmat, cam_fovy, aspect, light_xdir, splits,
-                                                         resolution)
+        fitted = ops.run('shadow_stable_cascades', cam_xpos, cam_xmat, cam_fovy, aspect, light_xdir, splits,
+                         resolution, device=device)
         return record(fitted.corners, fitted.aligned_bounds, fitted.light_matrix)
     if fit == 'union':
-        shared = ops.reference('shadow_camera_union')(projection.corners, light_xdir, resolution)
+        shared = ops.run('shadow_camera_union', projection.corners, light_xdir, resolution, device=device)
         return record(projection.corners, np.broadcast_to(shared.aligned_bounds[:, None], projection.bounds.shape),
                       np.broadcast_to(shared.light_matrix[:, None], projection.light_matrix.shape))
     raise ValueError(f"fit must be 'frustum', 'stable' or 'union', not {fit!r}")
 
 
 def fitted_shadow(pnt, valid, cam_xpos, cam_xmat, cam_fovy, aspect, light_xdir, splits, depth, overlap=0, bias=0,
-                  fit='frustum'):
+                  fit='frustum', device='reference'):
     """Visibility (E,C,...) of world points against cascade maps (E,C,K,H,W) rendered from the ``fit`` projections.
 
     'frustum' is cascade_shadow's visibility. Otherwise cascade_shadow selects the cascade and its blend weight
     of every point (they do not depend on the projection) and shadow_filter samples each map through the
-    fitted projection (``fitted_projection``); the two cascades are blended by that weight. NumPy references.
+    fitted projection (``fitted_projection`` on ``device``); the two cascades are blended by that weight.
+    cascade_shadow and shadow_filter are NumPy references here: their kernels keep every map of the lookup in
+    on-chip memory, which overflows at the default ``shadow_size``.
     """
     shadow = ops.reference('cascade_shadow')(pnt, valid, cam_xpos, cam_xmat, cam_fovy, aspect, light_xdir, splits,
                                              depth, overlap, bias)
@@ -360,7 +368,7 @@ def fitted_shadow(pnt, valid, cam_xpos, cam_xmat, cam_fovy, aspect, light_xdir, 
     dtype = pnt.dtype
     projection = fitted_projection(np.asarray(cam_xpos, dtype), np.asarray(cam_xmat, dtype), cam_fovy, aspect,
                                    light_xdir, np.asarray(splits, dtype), np.asarray(overlap, dtype), fit,
-                                   depth.shape[-2:])
+                                   depth.shape[-2:], device)
     envs, cameras, levels = depth.shape[:3]
     batch = envs * cameras
     shape = (batch, *valid.shape[2:])

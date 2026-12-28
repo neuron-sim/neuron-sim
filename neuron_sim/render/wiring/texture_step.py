@@ -4,7 +4,8 @@ With a lookup other than 'mip' selected, render_texture_step takes the colour of
 it was sampled, from :func:`run` instead of texture_mip_sample over the model's own textures; the step then
 modulates its frame as it always does (misses black, unsampled hits unchanged). The tables come from
 ``Options.texture_tables``. On the host only: on reference, and on sim, where render_texture_step runs its
-reference on the host (``RenderChain.host``).
+reference on the host (``RenderChain.host``) and the lookup launches its kernel on tiles of pixels (``tiles.run``),
+with the tables in on-chip memory of every partition (a table larger than a partition raises ``CapacityError``).
 
 atlas        material_atlas: per-material bindings into a packed multi-level atlas at ``raster_uv`` (the
              colour channel).

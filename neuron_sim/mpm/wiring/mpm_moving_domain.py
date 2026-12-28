@@ -14,10 +14,18 @@ as ``neuron_sim.mpm.wiring._transfers.commit`` says: the stencil, the grid field
 velocity relative to the moving nodes, in the grid's axes), the world velocity, ``affine`` and
 positions; F and H are not advanced. ``grid_position`` is not moved. The weight gradients (in the
 grid's axes) and the local fields are not kept.
+
+On ``'simulator'`` and ``'trainium'`` the operator's kernel runs (``mpm_moving_grid.launch``): it gives one slot per
+grid node, of which the leading ones hold the box's nodes in the reference's order; the stencil takes the model's
+``mpm_nneighbor`` slots (padded as the reference pads, or cut where only padding remains; a box with more nodes
+is refused as the reference refuses it). On ``'cpu'`` the NumPy reference runs.
 """
+
+import numpy as np
 
 from neuron_sim import ops
 from neuron_sim.mpm.wiring import _transfers
+from neuron_sim.mpm.wiring.mpm_moving_grid import launch
 
 __all__ = ['CONSTANTS', 'NEIGHBORS', 'OPTIONAL', 'READS', 'WHOLE', 'run']
 
@@ -31,12 +39,36 @@ _FIELDS = ('node_index', 'neighbor_valid', 'weight', 'updated', 'grid_mass', 'gr
            'particle_velocity_new', 'particle_affine_new', 'particle_position')
 
 
+def _slots(result, nneighbor):
+    """The kernel's stencil (one slot per node) in ``nneighbor`` slots, in place."""
+    width = result['node_index'].shape[-1]
+    if width > nneighbor:
+        if result['neighbor_valid'][..., nneighbor:].any():
+            required = int(result['neighbor_valid'].sum(axis=-1).max())
+            raise ValueError(f'nneighbor must accommodate at least {required} nodes')
+        for name in ('node_index', 'neighbor_valid', 'weight'):
+            result[name] = result[name][..., :nneighbor]
+    elif width < nneighbor:
+        pad = ((0, 0), (0, 0), (0, nneighbor - width))
+        result['node_index'] = np.pad(result['node_index'], pad, constant_values=-1)
+        result['neighbor_valid'] = np.pad(result['neighbor_valid'], pad, constant_values=False)
+        result['weight'] = np.pad(result['weight'], pad)
+
+
 def run(step, velocity, omega):
     """Return the frame at the end of the step."""
     frame = step.frame
-    transfer = ops.reference('mpm_moving_domain')
     start, stop = _transfers.frames(step, velocity, omega)
     nneighbor = frame.node_index.shape[-1]
+    if step.device != 'reference':
+        result = launch(step, 'mpm_moving_domain', start, stop, {
+            'particle_position': frame.particle_position, 'half_axes': frame.half_axes,
+            'particle_mass': frame.particle_mass, 'particle_velocity': frame.particle_velocity,
+            'affine': frame.affine, 'particle_valid': frame.particle_valid}, _FIELDS)
+        _slots(result, nneighbor)
+        return _transfers.commit(step, result, result['updated'], affine=result['particle_affine_new'],
+                                 frame_origin=stop.origin, frame_quat=stop.quat)
+    transfer = ops.reference('mpm_moving_domain')
 
     def call(row, rows):
         _, spacing, shape = _transfers.geometry(step, row)

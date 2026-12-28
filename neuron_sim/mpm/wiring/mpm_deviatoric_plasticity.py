@@ -14,7 +14,7 @@ plastic increment are not kept.
 
 import numpy as np
 
-from neuron_sim import ops
+from neuron_sim.mpm.wiring import _ports
 
 __all__ = ['CONSTANTS', 'OPTIONAL', 'READS', 'run']
 
@@ -28,10 +28,14 @@ def run(step, yield_stress, hardening_modulus):
     frame = step.frame
     gradient = frame.deformation_gradient
     strain = (gradient + gradient.swapaxes(-1, -2)) / 2 - np.eye(3, dtype=gradient.dtype)
-    result = ops.reference('mpm_deviatoric_plasticity')(
-        strain, frame.plastic_strain, frame.equivalent_plastic_strain, frame.reference_volume * frame.volume_ratio,
-        frame.shear_modulus, yield_stress, hardening_modulus, frame.node_index, frame.weight_gradient, step.active,
-        frame.neighbor_valid, step.nnode)
+    result = _ports.stage(
+        step, 'mpm_deviatoric_plasticity', (
+            strain, frame.plastic_strain, frame.equivalent_plastic_strain, frame.reference_volume * frame.volume_ratio,
+            frame.shear_modulus, yield_stress, hardening_modulus, frame.node_index, frame.weight_gradient, step.active,
+            frame.neighbor_valid), (step.nnode,),
+        stress=frame.stress, plastic_strain=frame.plastic_strain,
+        equivalent_plastic_strain=frame.equivalent_plastic_strain, slot_force=frame.slot_force,
+        grid_force=frame.grid_force, valid=frame.material_valid)
     step.set(stress=result.stress, plastic_strain=result.plastic_strain,
              equivalent_plastic_strain=result.equivalent_plastic_strain)
     return frame.piola, frame.tau, result.slot_force, result.grid_force, result.valid

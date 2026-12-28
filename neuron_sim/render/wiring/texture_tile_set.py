@@ -16,8 +16,7 @@ from types import MappingProxyType
 
 import numpy as np
 
-from neuron_sim import ops
-from neuron_sim.render.wiring import frame
+from neuron_sim.render.wiring import frame, statics, tiles
 from neuron_sim.render.wiring.material_atlas import check_keys, per_geom
 
 _KEYS = ('layout', 'textures', 'tiles', 'offsets', 'weights', 'lod', 'default', 'geoms')
@@ -54,7 +53,8 @@ def run(chosen, m, d, hit):
     shape = valid.shape
     offsets = np.broadcast_to(chosen['offsets'].astype(dtype), (*shape, *chosen['offsets'].shape))
     weights = np.broadcast_to(chosen['weights'].astype(dtype), (*shape, *chosen['weights'].shape))
-    rgb, _, _, _ = ops.reference('texture_tile_set')(
-        chosen['layout'], chosen['textures'], chosen['tiles'], uv, offsets, weights,
-        frame.per_geom(chosen['lod'], geomid, m.ngeom, dtype), valid, chosen['default'].astype(dtype))
+    rgb, _, _, _ = tiles.run(
+        'texture_tile_set', statics.device(m), valid, chosen['layout'], chosen['textures'], chosen['tiles'], uv,
+        offsets, weights, frame.per_geom(chosen['lod'], geomid, m.ngeom, dtype), valid, chosen['default'].astype(dtype),
+        pixels=32)
     return rgb, valid & np.isfinite(uv).all(axis=-1)

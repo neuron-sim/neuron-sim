@@ -4,12 +4,14 @@ The term runs after every step, that is after ``mpm_deformation_update``, on the
 just taken (``node_index``, ``weight``, ``neighbor_valid``). It blends det(F) of each particle toward
 the volume ratio interpolated from the grid, per material, and keeps the isochoric part of F.
 The material of a particle is the added field ``material_id`` when the frame carries it, else 0 for
-every particle. The operator's NumPy reference runs on the host on every device.
+every particle. The operator runs on the Sim's device: its NumPy reference on ``'cpu'``; on ``'simulator'`` and
+``'trainium'`` its kernel, built for the frame's capacities and the materials, launched port by port.
 """
 
 import numpy as np
 
 from neuron_sim import ops
+from neuron_sim.mpm.wiring import _ports
 
 __all__ = ['run']
 
@@ -28,9 +30,15 @@ def run(sim, deformation_gradient, volume_ratio, reference_volume, node_index, w
         material = np.zeros(particle_valid.shape, np.int32)
     nmaterial = int(material[particle_valid].max(initial=0)) + 1
     nnode = solver.fields['grid_mass'][0][0]
-    result = ops.reference('mpm_volume_projection')(
-        deformation_gradient, reference_volume, material, node_index, weight, particle_valid, neighbor_valid,
-        nnode, nmaterial, strength=strength)
+    inputs = (deformation_gradient, reference_volume, material, node_index, weight, particle_valid, neighbor_valid)
+    if sim._device == 'reference':
+        result = ops.reference('mpm_volume_projection')(*inputs, nnode, nmaterial, strength=strength)
+    else:
+        nenv, nparticle, nneighbor = node_index.shape
+        sizes = dict(nnode=nnode, nmaterial=nmaterial, nparticle=nparticle, nneighbor=nneighbor)
+        result = _ports.call('mpm_volume_projection', sim._device, nenv, sizes, *inputs,
+                             np.asarray(strength, reference_volume.dtype), deformation_gradient=deformation_gradient,
+                             volume_ratio=volume_ratio, invalid=(particle_valid.shape, np.bool_))
     kept = result.invalid
     gradient = np.where(kept[..., None, None], deformation_gradient, result.deformation_gradient)
     ratio = np.where(kept, volume_ratio, result.volume_ratio)

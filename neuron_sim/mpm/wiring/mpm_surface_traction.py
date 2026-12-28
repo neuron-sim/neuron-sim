@@ -15,8 +15,7 @@ torques and the per-material and total loads are not kept.
 
 import numpy as np
 
-from neuron_sim import ops
-from neuron_sim.mpm.wiring import _thermal
+from neuron_sim.mpm.wiring import _ports, _thermal
 
 __all__ = ['CONSTANTS', 'OPTIONAL', 'READS', 'run']
 
@@ -31,8 +30,12 @@ def run(step, pressure, traction, material=0):
     material = getattr(frame, 'material_id', material)
     material = np.ascontiguousarray(np.broadcast_to(np.asarray(material, np.int32), frame.particle_mass.shape))
     traction = np.ascontiguousarray(np.broadcast_to(np.asarray(traction, position.dtype), position.shape))
-    result = ops.reference('mpm_surface_traction')(
-        position, frame.reference_area, frame.deformation_gradient,
-        _thermal.per_particle(pressure, frame.particle_mass), traction, material, step.active, frame.node_index,
-        frame.weight, frame.neighbor_valid, step.nnode, int(material.max(initial=0)) + 1)
+    nmaterial = int(material.max(initial=0)) + 1
+    result = _ports.stage(
+        step, 'mpm_surface_traction', (
+            position, frame.reference_area, frame.deformation_gradient,
+            _thermal.per_particle(pressure, frame.particle_mass), traction, material, step.active, frame.node_index,
+            frame.weight, frame.neighbor_valid), (step.nnode, nmaterial),
+        dict(nparticle=material.shape[1], nneighbor=frame.node_index.shape[2], nnode=step.nnode, nmaterial=nmaterial),
+        grid_force=frame.grid_force)
     step.force = step.force + result.grid_force

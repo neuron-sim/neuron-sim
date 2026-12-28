@@ -17,7 +17,7 @@ from types import MappingProxyType
 
 import numpy as np
 
-from neuron_sim import ops
+from neuron_sim.render.wiring import tiles
 from neuron_sim.render.wiring.statics import geom_count, geom_rows
 
 _KEYS = ('rgb', 'shininess', 'valid', 'weights', 'weight_texture')
@@ -71,8 +71,11 @@ def _pixels(values, geomid):
     return np.concatenate((values, np.zeros_like(values[:1])))[geomid]
 
 
-def run(chosen, geomid, valid, normal, rgb, shininess, uv=None):
-    """``(rgb, shininess)`` per pixel: the blended layers where present, else the step's material."""
+def run(chosen, geomid, valid, normal, rgb, shininess, uv=None, device='reference'):
+    """``(rgb, shininess)`` per pixel: the blended layers where present, else the step's material.
+
+    material_layer_blend runs on ``device``: its NumPy reference on ``'reference'``, else its kernel on tiles of
+    pixels (``tiles.run``)."""
     from neuron_sim.errors import OptionsError
 
     dtype = rgb.dtype
@@ -87,8 +90,8 @@ def run(chosen, geomid, valid, normal, rgb, shininess, uv=None):
             raise OptionsError('render Options.layers: layers weight_texture is sampled at raster_uv, and the lighting '
                                'step was given none')
         weights = chosen['weight_texture'].astype(dtype)
-    blend = ops.reference('material_layer_blend')(
-        layer_rgb, _pixels(chosen['shininess'].astype(dtype), geomid), local, weights,
+    blend = tiles.run(
+        'material_layer_blend', device, valid, layer_rgb, _pixels(chosen['shininess'].astype(dtype), geomid), local, weights,
         _pixels(chosen['valid'], geomid), zero, zero, normal, valid, uv=uv)
     present = blend.valid
     return np.where(present[..., None], blend.rgb, rgb), np.where(present, blend.roughness, shininess)

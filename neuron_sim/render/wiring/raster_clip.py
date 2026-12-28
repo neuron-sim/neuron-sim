@@ -4,14 +4,16 @@ With ``clip`` set, the raster pass of the Sim's step on the host (the render cha
 and the shadow step's frame) renders through raster_clip; ``camera.render()`` and
 ``sim.query('batch_camera')`` ignore clip. In the step a primitive or curved hit counts only when its axial
 depth lies in the camera's closed [near, far] interval, so what lies behind a clipped surface shows through.
-The published images keep their layout. On the host only: on reference, and on sim, where the raster pass runs its
-reference on the host (``RenderChain.host``) and the shadow step its host form.
+The published images keep their layout. On cpu and on the simulator: the raster pass runs on the host there
+(``RenderChain.host``), and the shadow step its host form; on cpu it renders with raster_clip's NumPy reference,
+on the simulator it launches the raster_clip kernel. Trainium refuses clip.
 
 ``clip`` is (C,2): per camera the near and far axial distances in world units, ``0 <= near <= far``.
 """
 
 from neuron_sim import ops
 from neuron_sim.render.core.raster_clip.static import make_raster_clip
+from neuron_sim.render.wiring import statics
 
 
 def table(value, model):
@@ -25,5 +27,18 @@ def table(value, model):
 
 
 def run(m, d, clip):
-    """The raster frame of ``d`` rendered with the clip table ``clip``."""
-    return ops.reference('raster_clip')(m, d, clip)
+    """The raster frame of ``d`` rendered with the clip table ``clip``, on the device the selections were attached
+    on (``statics.device``): the NumPy reference on ``"reference"``; on a device the operator's kernel (an image
+    leaf with no array-level entry), built for ``m`` and the table and launched there on the frame's batch."""
+    device = statics.device(m)
+    if device == 'reference':
+        return ops.reference('raster_clip')(m, d, clip)
+    from neuron_sim.runtime import executor
+
+    kernel = ops.build('raster_clip', m.cast(d.dtype), clip)
+    with executor.using(device) as scope:
+        result = kernel.simulate(d)
+    if device == 'trn' and not scope.launches:
+        raise ops.DeviceUnavailable('raster_clip: device="trainium" was asked for but no kernel launch reached the '
+                                    'device')
+    return result

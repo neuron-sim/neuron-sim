@@ -135,6 +135,11 @@ def test_term_names_step_field():
 
 @pytest.mark.simulator
 def test_simulator_runs_the_host_advance():
+    """The host composition runs on the simulator; its sub-stages launch their kernels there (2026-12-28: they ran
+    the NumPy references, so the state was the cpu state bit for bit), and the state matches cpu as
+    ``tests.mpm.wiring.test_step_ports_on_device`` bounds it (64 float32 ulps of each field's largest magnitude)."""
+    from tests.mpm.wiring.test_step_ports_on_device import _compare
+
     values = _values()
     expected = _run(values, gradient='mpm_gradient_fit')
     sim = _sim(device='sim')
@@ -144,6 +149,4 @@ def test_simulator_runs_the_host_advance():
     records = [record for record in launcher.last_run()['steps'] if record['segment'] == 'mpm_step_entry']
     assert [(record['execution'], record['kernel']) for record in records] == [
         ('host', ops.label('mpm_step_entry', 'host'))]
-    actual = sim.solver('mpm').read()
-    for name, value in expected.items():
-        assert_array_equal(actual[name], value, err_msg=name)
+    _compare(sim.solver('mpm').read(), expected)
