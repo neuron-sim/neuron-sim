@@ -670,8 +670,12 @@ def _retarget_actuator_sensors(spec: Any, deleted: dict[str, str], replacement: 
                        objprm=saved["objprm"], info=saved["info"] or None)
 
 
-def _add_actuators(child: Any, *, kp: Any, kv: Any, control: Any, force_range: Any, joints: Any) -> None:
-    """Replace the joint actuators of ``child`` by one PD (or motor) actuator per controlled joint."""
+def _add_actuators(child: Any, *, kp: Any, kv: Any, control: Any, force_range: Any, joints: Any) -> bool:
+    """Replace the joint actuators of ``child`` by one PD (or motor) actuator per controlled joint.
+
+    Returns whether an added actuator has a velocity gain (a position servo with ``kv > 0`` or a velocity
+    servo): a force that depends on the joint velocity, which only an implicit integrator steps stably.
+    """
     mujoco = loader.mujoco
     hinge, slide = _enum("mjtJoint", "mjJNT_HINGE"), _enum("mjtJoint", "mjJNT_SLIDE")
     all_joints = list(child.joints)
@@ -761,6 +765,7 @@ def _add_actuators(child: Any, *, kp: Any, kv: Any, control: Any, force_range: A
                 actuator.forcelimited = limited
     # Sensors of the file that read a removed actuator now read the new actuator on the same joint.
     _retarget_actuator_sensors(child, deleted, replacement, tuples)
+    return any(kind == "velocity" or (kind == "position" and bool(v)) for kind, v in zip(kinds, gains_v, strict=True))
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -786,7 +791,9 @@ class Scene:
     gravity : sequence of 3 floats, optional
         Gravity in m/s^2 (``<option gravity>``).
     integrator : str, optional
-        ``"euler"``, ``"rk4"`` or ``"implicitfast"`` (any case).
+        ``"euler"``, ``"rk4"`` or ``"implicitfast"`` (any case). Without it the source's integrator is used;
+        an empty world uses MuJoCo's default, Euler, unless :meth:`add_robot` gives it velocity gains: such a
+        scene is built with ``"implicitfast"`` (see :meth:`add_robot`). ``integrator="euler"`` keeps Euler.
     options : sequence of Options, optional
         Topic Options (``ns.render.Options(...)``, ``ns.fem.Options(...)``, ...) to attach when the Sim is
         built; :meth:`add_options` adds more.
@@ -833,6 +840,10 @@ class Scene:
         self._resized = False
         self._deformables = None              # a deformables.assembly.DeformableSet, made by add_deformable
         self._keyframes: dict[str, dict] = {}  # robot name -> the keyframes of its file (Entity.keyframe)
+        # An empty world whose integrator nobody chose, and whether add_robot gave it velocity gains: build
+        # then steps it with implicitfast (see _servo_integrator).
+        self._integrator_free = source is None and integrator is None
+        self._velocity_gains = False
         if options is None:
             self._options: list[Any] = []
         elif isinstance(options, (list, tuple)):
@@ -952,6 +963,16 @@ class Scene:
         motor the force asked for. Gains are fixed when the scene is built and are the same in every
         environment; changing them per environment while running is not available.
 
+        Velocity gains and the integrator: ``-kv * qdot`` is a damping force. MuJoCo's Euler step integrates it
+        explicitly, which diverges once ``kv * dt`` exceeds about twice a joint's inertia (the fingers of
+        ``ns.asset("arm")``, about 2e-4 kg m^2, with ``kv=5`` and ``dt=0.002``); ``implicitfast`` integrates it
+        implicitly, as MuJoCo recommends for actuator damping. So a scene made without a source and without
+        ``integrator=`` is built with ``implicitfast`` when an ``add_robot`` call gave a position servo
+        ``kv > 0`` or a velocity servo, unless ``ns.rigid.Options(integrator=...)`` replaces the integrator,
+        the scene has a deformable body (their links to rigid bodies need Euler), or ``scene.spec`` was set to
+        another integrator. When the implicitfast step cannot run the model (fluid forces, a delayed
+        actuator, ...), build keeps Euler and warns.
+
         Parameters
         ----------
         file : str, path-like or mujoco.MjSpec
@@ -1062,8 +1083,9 @@ class Scene:
                 if not list(body.joints):
                     body.add_freejoint()
 
+        damped = False
         if kp is not None or kv is not None or control is not None:
-            _add_actuators(child, kp=kp, kv=kv, control=control, force_range=force_range, joints=joints)
+            damped = _add_actuators(child, kp=kp, kv=kv, control=control, force_range=force_range, joints=joints)
 
         roots = tuple(str(body.name) for body in top)
         name = self._claim(name, _slug(stem, "robot"))
@@ -1076,6 +1098,7 @@ class Scene:
             self._names.discard(name)
             raise _fail(f"could not add robot {name!r}: {error}") from None
         self._resized = True
+        self._velocity_gains = self._velocity_gains or damped
         self._keyframes[name] = _prefixed_keyframes(poses, prefix)
         full = tuple(f"{prefix}{root}" for root in roots)
         return self._record(Entity(name, roots=full, prefix=prefix), prefix, full)
@@ -2002,7 +2025,8 @@ class Scene:
         minute for a humanoid); without it the first ``step()`` pays that time. The Sim gets the scene's
         Options; every handle returned by ``add_*`` is bound to it, and ``sim.entity(name)`` and
         ``sim.camera(name)`` return those same objects. Kinematics are computed once (``forward``), so
-        positions and camera images can be read at once. A scene is built once.
+        positions and camera images can be read at once. A scene is built once. A scene whose robots have
+        velocity gains and whose integrator nobody chose is built with ``implicitfast`` (see :meth:`add_robot`).
 
         A physics-only scene builds inside ``ns.envs_per_partition`` (or ``ns.shards``) as it does outside
         it, and on trainium the Sim keeps the setting in force at the build. On trainium, a scene whose
@@ -2089,27 +2113,49 @@ class Scene:
         if deformables is not None:
             deformables.prepare(self._spec, entity_roots, nenv, code, dtype)
         self._harmonise_cameras()
-        model = self._compile()
-        options = tuple(self._options)
-        if deformables is not None:
-            options = (*options, *deformables.options(model, entity_roots, nenv, code, dtype, self._options))
-        engine = None
-        if any(callable(getattr(option, "build_model", None)) for option in options):
-            spec = self._spec.copy()
-            override = _integrator_override(options)
-            if override is not None:
-                spec.option.integrator = int(override)
-            try:
-                engine = _built_model(spec, options)
-            except ValueError as error:
-                # A plain ValueError from building the engine model (a mesh the contact Options cannot
-                # split, ...) becomes the documented SceneError; the engine's own errors keep their type.
-                from neuron_sim.errors import Error
 
-                if isinstance(error, Error):
-                    raise
-                raise _fail(str(error)) from error
-        sim = Sim(model if engine is None else engine, nenv, device, dtype, options=options)
+        def make() -> tuple[Any, Any, Sim]:
+            model = self._compile()
+            options = tuple(self._options)
+            if deformables is not None:
+                options = (*options, *deformables.options(model, entity_roots, nenv, code, dtype, self._options))
+            engine = None
+            if any(callable(getattr(option, "build_model", None)) for option in options):
+                spec = self._spec.copy()
+                override = _integrator_override(options)
+                if override is not None:
+                    spec.option.integrator = int(override)
+                try:
+                    engine = _built_model(spec, options)
+                except ValueError as error:
+                    # A plain ValueError from building the engine model (a mesh the contact Options cannot
+                    # split, ...) becomes the documented SceneError; the engine's own errors keep their type.
+                    from neuron_sim.errors import Error
+
+                    if isinstance(error, Error):
+                        raise
+                    raise _fail(str(error)) from error
+            return model, engine, Sim(model if engine is None else engine, nenv, device, dtype, options=options)
+
+        implicit = self._servo_integrator()
+        euler = _enum("mjtIntegrator", "mjINT_EULER")
+        try:
+            model, engine, sim = make()
+        except NotImplementedError as error:
+            if not implicit:
+                raise
+            # The implicitfast step cannot run this model (a delayed actuator, polynomial damping, ...): build
+            # it with Euler, as the scene asked for nothing else, and say that the velocity gains may not hold.
+            self._spec.option.integrator = euler
+            model, engine, sim = make()
+            warnings.warn(f"the scene is built with the Euler integrator, not implicitfast ({error}); the velocity "
+                          f"gains (kv) of add_robot are then stepped explicitly and a large kv on a light joint "
+                          f"can make the simulation diverge. Lower kv or choose Scene(integrator=...)",
+                          stacklevel=2)
+        except BaseException:
+            if implicit:                 # a failed build leaves the scene's integrator as it found it
+                self._spec.option.integrator = euler
+            raise
         if engine is not None:
             sim._mj_model = model
         sim._keyframes = dict(self._keyframes)
@@ -2143,6 +2189,25 @@ class Scene:
             raise
         self._sim = sim
         return sim
+
+    def _servo_integrator(self) -> bool:
+        """Give an empty world with add_robot velocity gains the implicitfast integrator; return whether it did.
+
+        A position servo with ``kv > 0`` or a velocity servo applies a force ``-kv * qdot``. MuJoCo's Euler
+        step integrates joint damping implicitly but this actuator force explicitly, which diverges once ``kv
+        * dt`` exceeds about twice the joint's inertia: the fingers of ``ns.asset("arm")`` (inertia about 2e-4)
+        with ``kv=5`` and ``dt=0.002``. MuJoCo recommends implicitfast for actuator damping; it is used when
+        the scene started from no source and without ``integrator=``, the integrator is still Euler, no
+        ``ns.rigid.Options(integrator=...)`` replaces it, and the scene has no deformable body (their rigid
+        links need Euler).
+        """
+        euler = _enum("mjtIntegrator", "mjINT_EULER")
+        if not (self._integrator_free and self._velocity_gains) or self._deformables is not None:
+            return False
+        if int(self._spec.option.integrator) != int(euler) or _integrator_override(tuple(self._options)) is not None:
+            return False
+        self._spec.option.integrator = _enum("mjtIntegrator", "mjINT_IMPLICITFAST")
+        return True
 
     def _unbind(self, sim: Sim) -> None:
         """Put every entity, deformable and camera handle bound to ``sim`` back to unbound."""

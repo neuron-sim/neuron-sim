@@ -37,8 +37,9 @@ Line by line:
   `pos` and `quat` move all of it. `world=False` leaves out what the file puts directly in its world body, so
   only the scene's ground is used. With `kp` (and optionally `kv`) every hinge and slide joint gets a
   position actuator: `kp * (target - q) - kv * qdot`. The file's own actuators on those joints are removed.
-  The gains are fixed at build and are the same in every environment. The call returns an entity handle; it
-  works once the scene is built.
+  The gains are fixed at build and are the same in every environment. Because of `kv`, the scene is built with
+  the `implicitfast` integrator, which keeps the damping of the light finger joints stable (Euler would
+  diverge within ten steps). The call returns an entity handle; it works once the scene is built.
 - `scene.add_camera(...)` adds a camera on a mocap body, so it can be moved later. `resolution` is
   `(width, height)`. All cameras of a scene share one resolution.
 - `scene.build(nenv=16, device="cpu")` compiles the model, makes the `ns.Sim` with 16 environments and binds

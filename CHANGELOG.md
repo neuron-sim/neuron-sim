@@ -630,6 +630,15 @@ and compiled tests in the NKI simulator and the Neuron compiler, and the chip te
 
 ### Fixed
 
+- The quick start's hand (`ns.asset("arm")` with `kp=50`, `kv=5`) reached NaN at step 8 on cpu. Root cause: the
+  servo damping `-kv * qdot` was stepped by the Euler integrator, which MuJoCo integrates explicitly for actuators;
+  with finger inertia about 2e-4 kg m^2 and `dt=0.002`, `kv * dt` is 50 times the inertia, far past the explicit
+  limit of 2. The engine matched `mj_step` to 1e-9 the whole way; MuJoCo only looked stable because `mj_step`
+  resets the state when `qacc` blows up. `Scene.build` now uses `implicitfast` for a scene made without a source
+  and without `integrator=` once `add_robot` gives velocity gains (not with `ns.rigid.Options(integrator=...)` or a
+  deformable body; when implicitfast cannot run the model, Euler with a warning). Tests step the quick start scene
+  100 steps on cpu, and light links on cpu and in the NKI simulator, against `mj_step` with the reference `step`
+  tolerances.
 - `mpm_mixed_boundary` and `mpm_periodic_transfer`: the reference wraps a periodic coordinate with the kernel's
   float32 operations in the kernel's order (a count of periods floored from the product with the rounded reciprocal
   of the period, the remainder `x - turns * period` with that product rounded, a period back either way, the seam

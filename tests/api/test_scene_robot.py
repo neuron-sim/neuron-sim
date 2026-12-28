@@ -627,3 +627,127 @@ def test_a_scene_file_source_writes_absolute_mesh_paths(tmp_path, monkeypatch):
     (elsewhere / "copy.xml").write_text(text)
     monkeypatch.chdir(elsewhere)
     assert mujoco.MjModel.from_xml_path(str(elsewhere / "copy.xml")).nmesh == 1
+
+
+# ------------------------------------------------------------------------------------------------ velocity gains
+
+# A position servo's kv (and a velocity servo) is a force -kv * qdot. MuJoCo's Euler step integrates it
+# explicitly, which diverges when kv * dt is more than about twice the joint's inertia: the quick start's hand
+# (finger inertia about 2e-4) with kv=5 and dt=0.002 reached NaN at step 8 on cpu, and MuJoCo itself only
+# looked stable because mj_step resets the state when qacc blows up. An empty scene therefore builds with
+# implicitfast once add_robot gives velocity gains, unless something chose the integrator.
+
+STEP_FIELDS = ("qpos", "qvel", "act", "ctrl", "time", "qacc_warmstart")
+
+# Two light links like the hand's fingers: inertia about the joints near 2e-4 (mostly armature), no contact.
+LIGHT_FINGER = """<mujoco model="finger">
+  <default><geom contype="0" conaffinity="0"/><joint axis="0 1 0" armature="0.0002"/></default>
+  <worldbody>
+    <body name="knuckle" pos="0 0 0.3">
+      <geom type="box" size="0.02 0.02 0.02" mass="0.1"/>
+      <body name="proximal">
+        <joint name="j1"/>
+        <geom type="capsule" fromto="0 0 0 0.04 0 0" size="0.008" mass="0.02"/>
+        <body name="distal" pos="0.04 0 0">
+          <joint name="j2"/>
+          <geom type="capsule" fromto="0 0 0 0.03 0 0" size="0.007" mass="0.015"/>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+</mujoco>"""
+
+
+def quick_start_hand(device="cpu", nenv=2):
+    """The quick start's scene (docs/quickstart.md): the shipped hand with kp=50, kv=5 on a ground plane."""
+    scene = ns.Scene()
+    scene.add_plane()
+    arm = scene.add_robot(ns.asset("arm"), name="arm", kp=50.0, kv=5.0)
+    return arm, scene.build(nenv=nenv, device=device)
+
+
+def step_against_mujoco(sim, arm, targets, steps):
+    """Step ``sim`` with ``targets`` (one row per environment); each step is checked against mj_step from
+    the same state with the reference "step" tolerances. Returns the largest |qvel| seen."""
+    from tests.support import fixtures as testing
+
+    model = sim.mjmodel
+    data = mujoco.MjData(model)
+    largest = 0.0
+    for _ in range(steps):
+        arm.control_dofs_position(targets)
+        before = sim.read(*STEP_FIELDS)
+        expected = {field: [] for field in ("qpos", "qvel", "time")}
+        for env in range(sim.nenv):
+            mujoco.mj_resetData(model, data)
+            data.time = float(before["time"][env])
+            for field, batch in before.items():
+                if field != "time":
+                    getattr(data, field)[:] = batch[env]
+            mujoco.mj_step(model, data)
+            for field in expected:
+                expected[field].append(np.copy(getattr(data, field)))
+        sim.step()
+        got = sim.read(*expected)
+        testing.assert_fields(got, expected, "step", dtype=sim.dtype)
+        largest = max(largest, float(np.abs(got["qvel"]).max()))
+    return largest
+
+
+def test_the_quick_start_hand_stays_finite_and_matches_mujoco():
+    arm, sim = quick_start_hand()
+    assert sim.mjmodel.opt.integrator == mujoco.mjtIntegrator.mjINT_IMPLICITFAST
+    targets = np.array([[0.3], [0.1]])
+    largest = step_against_mujoco(sim, arm, targets, 100)
+    state = sim.read("qpos", "qvel")
+    assert np.isfinite(state["qpos"]).all() and np.isfinite(state["qvel"]).all()
+    assert largest < 50.0          # under Euler the fingers reach 3e3 rad/s by step 2 and NaN by step 8
+    assert not sim.flags()["flags"].any()
+
+
+@pytest.mark.parametrize(("make", "kwargs", "expected"), [
+    (lambda: ns.Scene(), dict(kp=50.0, kv=5.0), "mjINT_IMPLICITFAST"),
+    (lambda: ns.Scene(), dict(kv=2.0), "mjINT_IMPLICITFAST"),                   # velocity servos
+    (lambda: ns.Scene(), dict(kp=50.0), "mjINT_EULER"),                          # no velocity gain
+    (lambda: ns.Scene(), dict(kp=50.0, kv=0.0), "mjINT_EULER"),
+    (lambda: ns.Scene(), dict(control="force"), "mjINT_EULER"),
+    (lambda: ns.Scene(integrator="euler"), dict(kp=50.0, kv=5.0), "mjINT_EULER"),  # chosen
+    (lambda: ns.Scene(integrator="rk4"), dict(kp=50.0, kv=5.0), "mjINT_RK4"),
+    (lambda: ns.Scene(dt=0.001), dict(kp=50.0, kv=5.0), "mjINT_IMPLICITFAST"),
+    (lambda: ns.Scene("<mujoco><worldbody/></mujoco>"), dict(kp=50.0, kv=5.0), "mjINT_EULER"),  # the source's
+    (lambda: ns.Scene(options=[ns.rigid.Options(integrator="euler")]), dict(kp=50.0, kv=5.0), "mjINT_EULER"),
+])
+def test_velocity_gains_choose_implicitfast_only_when_nothing_else_did(tmp_path, make, kwargs, expected):
+    scene = make()
+    scene.add_robot(two_link_file(tmp_path), **kwargs)
+    assert scene.build().mjmodel.opt.integrator == getattr(mujoco.mjtIntegrator, expected)
+
+
+def test_a_model_implicitfast_cannot_run_falls_back_to_euler_with_a_warning(tmp_path):
+    scene = ns.Scene()
+    scene.add_robot(two_link_file(tmp_path), kp=50.0, kv=5.0)
+    scene.spec.option.density = 1.2          # fluid forces: the implicitfast step has no fluid derivative
+    with pytest.warns(UserWarning, match="built with the Euler integrator, not implicitfast"):
+        sim = scene.build()
+    assert sim.mjmodel.opt.integrator == mujoco.mjtIntegrator.mjINT_EULER
+    sim.step(5)
+    assert np.isfinite(sim.read("qpos")["qpos"]).all()
+
+
+def test_light_links_with_kv_stay_finite_and_match_mujoco():
+    scene = ns.Scene()
+    finger = scene.add_robot(LIGHT_FINGER, kp=50.0, kv=5.0)
+    sim = scene.build(nenv=2)
+    assert sim.mjmodel.opt.integrator == mujoco.mjtIntegrator.mjINT_IMPLICITFAST
+    largest = step_against_mujoco(sim, finger, np.array([[0.3, -0.2], [0.1, 0.4]]), 100)
+    assert np.isfinite(sim.read("qpos")["qpos"]).all() and largest < 50.0
+
+
+@pytest.mark.simulator
+def test_light_links_with_kv_match_mujoco_in_the_simulator():
+    scene = ns.Scene()
+    finger = scene.add_robot(LIGHT_FINGER, kp=50.0, kv=5.0)
+    sim = scene.build(nenv=2, device="simulator")
+    assert sim.mjmodel.opt.integrator == mujoco.mjtIntegrator.mjINT_IMPLICITFAST
+    largest = step_against_mujoco(sim, finger, np.array([[0.3, -0.2], [0.1, 0.4]]), 10)
+    assert np.isfinite(sim.read("qpos")["qpos"]).all() and largest < 50.0
