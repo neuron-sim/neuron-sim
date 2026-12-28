@@ -96,6 +96,7 @@ def _reference(data, schedule):
         for sweep, groups in enumerate(schedule):
             for group in groups:
                 snapshot = nodes.copy()
+                moved, hits = np.zeros_like(nodes), np.zeros(len(nodes))
                 for name, row, ids in active:
                     if name not in group:
                         continue
@@ -109,7 +110,10 @@ def _reference(data, schedule):
                     multiplier[name][env, row] = updated
                     increments[name][env, row] += abs(updated - old)
                     for node, grad in zip(ids, gradients, strict=True):
-                        nodes[node] += weights[node] * grad * (updated - old)
+                        moved[node] += weights[node] * grad * (updated - old)
+                        hits[node] += weights[node] > 0
+                # each node moves by the mean of its solved rows' corrections, not their sum
+                nodes += moved / np.maximum(hits, 1)[:, None]
             for name, row, ids in active:
                 residual[name][env, sweep, row] = _measure(name, nodes[ids], float(data[name].rest[env, row]))[0]
         for node in np.flatnonzero(valid & (weights > 0)):
@@ -177,7 +181,12 @@ def test_group_order(dtype):
     assert np.linalg.norm(serial.position[0, 1] - reverse.position[0, 1]) > .01
 
 
-def test_exact_shared_sum(dtype):
+def test_exact_shared_average(dtype):
+    """Node 1 is the only mobile node of a distance row and an area row that each want it at x = 1.
+
+    One synchronous group averages their two corrections: the node lands at x = 1 and both rows hold. A plain
+    sum would move it by both, to x = 0, overshooting each row by its whole correction.
+    """
     data = _scene(dtype)
     data['position'][0, :3] = [[0, 0, 0], [2, 0, 0], [0, 2, 0]]
     data['velocity'].fill(0)
@@ -189,10 +198,11 @@ def test_exact_shared_sum(dtype):
     data['area'].rest[0, 0] = 1
     sync = _compare(data, ((('distance', 'area'),),) * 2)
     serial = _compare(data, ((('distance',), ('area',)),))
-    np.testing.assert_array_equal(sync.position[0, 1], [0, 0, 0])
+    np.testing.assert_array_equal(sync.position[0, 1], [1, 0, 0])
     np.testing.assert_array_equal(serial.position[0, 1], [1, 0, 0])
     assert sync.multiplier['area'][0, 0] == -1 and serial.multiplier['area'][0, 0] == 0
-    np.testing.assert_array_equal(sync.residual['area'][0, :, 0], [-1, -1])
+    np.testing.assert_array_equal(sync.residual['area'][0, :, 0], [0, 0])
+    np.testing.assert_array_equal(sync.residual['distance'][0, :, 0], [0, 0])
 
 
 @pytest.mark.parametrize('name', NAMES)
@@ -431,9 +441,10 @@ def test_shared_commit(launch):
     sync = (('distance', 'area'),)
     serial = (('distance',), ('area',))
     actual = _run(launch, _build(data, 2, 2), data, [(sync, sync), (serial, serial)], 2)
-    np.testing.assert_array_equal(actual['position'][:, 1, 0], [0, 1])
+    # the synchronous group averages the two corrections of node 1: both rows hold, as after the serial groups
+    np.testing.assert_array_equal(actual['position'][:, 1, 0], [1, 1])
     np.testing.assert_array_equal(actual['multiplier'][:, 4], [-1, 0])
-    np.testing.assert_array_equal(actual['residual'][0, :, 4], [-1, -1])
+    np.testing.assert_array_equal(actual['residual'][0, :, 4], [0, 0])
 
 
 def test_no_response(launch):

@@ -33,7 +33,7 @@ def _reference(timestep, position, velocity, acceleration, inv_mass, rest_length
     current = predicted.copy()
     for env in range(len(position)):
         for _ in range(iterations):
-            updated = current[env].copy()
+            moved, hits = np.zeros_like(current[env]), np.zeros(len(current[env]))
             for edge, (left, right) in enumerate(endpoints):
                 if not (constraint_valid[env, edge] and valid[env, left] and valid[env, right]):
                     continue
@@ -44,9 +44,12 @@ def _reference(timestep, position, velocity, acceleration, inv_mass, rest_length
                     continue
                 scale = (1 - float(rest_length[env, edge]) / distance) / (first + second)
                 for axis, component in enumerate(delta):
-                    updated[left, axis] += first * scale * component
-                    updated[right, axis] -= second * scale * component
-            current[env] = updated
+                    moved[left, axis] += first * scale * component
+                    moved[right, axis] -= second * scale * component
+                hits[left] += first > 0
+                hits[right] += second > 0
+            # each particle moves by the mean of its solvable pairs' corrections, not their sum
+            current[env] += moved / np.maximum(hits, 1)[:, None]
     recovered = np.zeros_like(current)
     for index in np.ndindex(position.shape):
         if valid[index[:2]] and inv_mass[index[:2]] > 0:
@@ -96,7 +99,7 @@ def test_chain_commits_each_round(dtype):
         inputs[name].fill(0)
     inputs['position'][0, :, 0] = [0, 4, 6]
     inputs['rest_length'].fill(1)
-    for rounds, target in enumerate(([0, 4, 6], [1.5, 3, 5.5], [1.75, 3.5, 4.75])):
+    for rounds, target in enumerate(([0, 4, 6], [1.5, 3.5, 5.5], [2, 3.5, 5])):
         inputs['iterations'] = rounds
         result = _check(inputs)
         np.testing.assert_array_equal(result.position[0, :, 0], target)
@@ -252,7 +255,7 @@ def exercise(kernel, launch, case, nenv):
     inputs = frame(case, nenv)
     first = check(kernel, launch, inputs, case)
     if case.startswith('chain'):
-        target = [1.5, 3, 5.5] if inputs['iterations'] == 1 else [1.75, 3.5, 4.75]
+        target = [1.5, 3.5, 5.5] if inputs['iterations'] == 1 else [2, 3.5, 5]
         np.testing.assert_array_equal(first.predicted_position[0, :, 0], [0, 4, 6])
         ratio = abs(first.position[0, :, 0] - target) / (np.abs(target) + 1)
         assert np.all(ratio <= 16 * np.finfo(np.float32).eps)

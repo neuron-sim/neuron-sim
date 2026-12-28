@@ -7,6 +7,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 change the public interface; a patch release contains fixes only. `docs/release-process.md` describes how a
 release is made.
 
+## [Unreleased]
+
+### Fixed
+
+- PBD modes `mixed` (`PbdCloth`) and `distance` (`PbdElastic(mode="distance")`) move each node by the mean of
+  the corrections of its rows in a synchronous group, not their sum. The sum over-shot at every node with more
+  than one row: the default `PbdCloth` sheet went NaN within ten steps and a distance-mode bar flew apart in
+  one, on every device, and the simulator and chip runs parted from the reference by hundreds of float32
+  bounds within a few steps. The tests ran four- and five-node scenes, too small for the over-shoot to diverge.
+
 ## [0.1.0] - 2026-12-28
 
 First public release. Every test tier ran on this commit's code: the reference tests on the CPU, the simulator
