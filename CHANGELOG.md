@@ -257,6 +257,19 @@ simulator or a chip.
   the core, no simulator execution, no reference code and every kernel defined in a kernel module; outside one it is
   unchanged (573 simulator cases of its 18 user modules pass). On a trn2 core: 78 pass, 0 fail, the rest skipped as
   compiled-level cases or cases that launch nothing. Statuses stay `"chip"`.
+- The six joined-link terms `mpm_fem_coupling`, `mpm_fem_heat_exchange`, `mpm_pbd_exchange`,
+  `sph_fem_heat_exchange`, `sph_mpm_drag` and `sph_mpm_heat_exchange` now run on the simulator, and their status is
+  `"chip"` (was `"reference"`). Root cause of the old limit: their kernels were ports only, with no array-level
+  function, so `ns.ops.run(..., device="simulator")` could not call them and the coupling options refused the terms
+  on the simulator (`solver._REFERENCE_ONLY`, now removed). Each kernel role now has a device entry named like the
+  operator that takes the reference's arguments, broadcasts them as the reference does, builds the kernel and
+  returns the reference's fields in float32. A new simulator test per term (`test_<operator>_on_simulator` in
+  `tests/coupling/wiring/`) calls the row once and takes coupled steps on the simulator next to the same scene on
+  cpu, the written fields within 16 float32 eps of 1 + |value|; the mpm-pbd scene takes one step, because the PBD
+  unit scene alone departs from cpu on the simulator from its second step (velocity 93 bounds off, no term
+  attached). Each chip file `tests/chip/coupling/test_<operator>.py` replays the kernel's simulator cases and that
+  coupled step with every launch on a Trainium2 core, and passes. On `"trainium"` the terms stay refused at attach,
+  as every joined-link term is.
 - The 24 maximal-coordinate constraint operators that still read "reference only" now have status `"chip"`:
   `max_point_line`, `max_point_plane`, `max_universal_limits`, `maxcoord_latch`, `maximal_axis_alignment`,
   `maximal_breakable_joint`, `maximal_bushing`, `maximal_clearance`, `maximal_cylindrical`, `maximal_differential`,
@@ -277,10 +290,7 @@ simulator or a chip.
   kernel of its own (its ports run the leaves of `cloth_step_entry` and `fem_step_entry`) and had no test; its new
   test steps the fem-cloth link on the simulator against the reference device, every field of both domains within
   16 float32 eps of 1 + |value| over three steps, and passes on a core too, but the link refuses device
-  `"trainium"` at attach. The six joined-link terms `mpm_fem_coupling`, `mpm_fem_heat_exchange`,
-  `mpm_pbd_exchange`, `sph_fem_heat_exchange`, `sph_mpm_drag` and `sph_mpm_heat_exchange` stay `"reference"`:
-  their kernels pass their simulator tests on a core (`tests/chip/coupling/test_<operator>.py`), but have no device
-  entry, so the coupling topic runs them on cpu only.
+  `"trainium"` at attach.
 - Every public actuation operator with a kernel now has status `"chip"` (127 promoted from `"simulator"`): each one's
   simulator tests ran again with every kernel launch on a Trainium2 core (`tests/chip/actuation/test_<operator>.py`,
   run by `tests/support/chip_rerun.py`) and passed against the same reference and tolerances.

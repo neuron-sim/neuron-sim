@@ -10,14 +10,20 @@ from neuron_sim import ops
 from tests.coupling.wiring.test_cloth_cable_coupling import call
 from tests.coupling.wiring.test_fem_pbd_binding import DT, NENV
 from tests.coupling.wiring.test_mpm_cable_exchange import GRID_SHAPE, grid
-from tests.coupling.wiring.test_mpm_fem_heat_exchange import FACES, fem_options
-from tests.coupling.wiring.test_mpm_sph_heat import joined
+from tests.coupling.wiring.test_mpm_fem_heat_exchange import FACES, against_reference, fem_options
+from tests.coupling.wiring.test_mpm_sph_heat import joined, mpm_options
 from tests.fem.core.test_fem_step_state import _case as fem_case
 
 NODES = int(np.prod(GRID_SHAPE))
 FACE_INDEX = np.where(np.arange(NODES) < 6, 0, -1)
 USE = ops.Use('mpm_fem_coupling', faces=FACES, face_index=FACE_INDEX,
               barycentric=np.full((NODES, 3), 1 / 3, np.float32), friction=.5, distance=10.)
+
+
+@pytest.mark.simulator
+def test_mpm_fem_coupling_on_simulator():
+    against_reference(lambda: (mpm_options(), fem_options()), USE,
+                      {'mpm': ('particle_velocity',), 'fem': ('velocity', 'position')})
 
 
 def test_mpm_fem_coupling():

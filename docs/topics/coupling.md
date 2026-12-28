@@ -242,9 +242,7 @@ they first run.
   `fem_rigid_attachment`, `mpm_rigid_coupling`, `pbd_cable_anchor`, `pbd_cloth_anchor`, `sph_fem_wall` and
   `cable_rigid_slider`) are listed as verified in the NKI simulator, not on Trainium.
 - The terms of joined links write the state of the joined topics on the host, so they are refused on trainium.
-  Six of them run on cpu only: `mpm_fem_coupling`, `mpm_fem_heat_exchange`, `mpm_pbd_exchange`,
-  `sph_fem_heat_exchange`, `sph_mpm_drag` and `sph_mpm_heat_exchange`. They have no simulator entry, the
-  options refuse them on the simulator, and the operator catalogue lists them as reference only.
+  They run on cpu and the simulator.
 - Through `add_deformable` the device is also limited by the material: a cable runs on the simulator and
   trainium only, and PBD `attach=` is refused on trainium.
 

@@ -9,7 +9,7 @@ import numpy as np
 
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.primitives.prim_recip import emit_recip_or
-from neuron_sim.types import Binding
+from neuron_sim.types import Binding, make_data_class
 
 BINDING = Binding(
     'mpm_fem_heat_exchange',
@@ -21,6 +21,7 @@ BINDING = Binding(
      'fixed_heat', 'fem_temperature', 'particle_temperature'),
 )
 _INTEGER = {'valid', 'node_index', 'neighbor_valid', 'face_index', 'fixed'}
+_Data = make_data_class(dict.fromkeys(BINDING.reads + BINDING.writes))
 
 
 def _execute(slots, ops):
@@ -246,3 +247,43 @@ def build(m=None, G=1, *, faces, nparticle, nneighbor, ngrid, nsample, nfem):
     types = tuple(np.int32 if name in _INTEGER else np.float32 for name in BINDING.reads)
     return _conv.Kernel(BINDING.segment, BINDING.reads, BINDING.writes, G, cx.instructions, cx.peak,
                         kernel, shapes[:len(tails)], types)
+
+
+def mpm_fem_heat_exchange(mass, specific_heat, temperature, valid, node_index, weight, neighbor_valid,
+                          grid_position, faces, face_index, barycentric, fem_position, fem_capacity,
+                          fem_temperature, spacing, conductance, dt, *, fixed=False):
+    """The reference's call on the kernel: the same arguments, broadcast as the reference broadcasts them.
+
+    Returns ``{output: array}`` with the fields of the reference's result, in float32 and the reference's shapes.
+    """
+    temperature = np.asarray(temperature, np.float32)
+    weight = np.asarray(weight, np.float32)
+    grid_position = np.asarray(grid_position, np.float32)
+    face_index = np.asarray(face_index)
+    fem_temperature = np.asarray(fem_temperature, np.float32)
+    nenv, nparticle = temperature.shape
+    nneighbor, ngrid, nfem = weight.shape[2], grid_position.shape[1], fem_temperature.shape[1]
+    nsample = face_index.shape[1]
+
+    def field(value, tail, dtype=np.float32):
+        return np.broadcast_to(np.asarray(value, dtype), (nenv, *tail))
+
+    particle, stencil, sample = (nparticle,), (nparticle, nneighbor), (nsample,)
+    fields = dict(
+        mass=field(mass, particle), specific_heat=field(specific_heat, particle), temperature=temperature,
+        valid=field(valid, particle, bool), node_index=field(node_index, stencil, np.int32), weight=weight,
+        neighbor_valid=field(neighbor_valid, stencil, bool), grid_position=grid_position,
+        face_index=field(face_index, sample, np.int32), barycentric=field(barycentric, (nsample, 3)),
+        fem_position=field(fem_position, (nfem, 3)), fem_capacity=field(fem_capacity, (nfem,)),
+        fem_temperature=fem_temperature, spacing=np.broadcast_to(np.asarray(spacing, np.float32), (nenv, 3)),
+        conductance=field(conductance, sample), dt=field(dt, ()), fixed=field(fixed, (nfem,), bool))
+    tails = {'surface_position': (nsample, 3), 'surface_temperature': sample, 'coverage': (nsample, ngrid),
+             'exchange_heat': (nsample, ngrid), 'fem_heat': (nfem,), 'fixed_heat': (nfem,)}
+    for name in BINDING.writes:
+        if name not in fields:
+            fields[name] = np.empty((nenv, *tails.get(name, (ngrid,))), np.float32)
+    fields['particle_temperature'] = np.empty((nenv, nparticle), np.float32)
+    kernel = build(faces=np.asarray(faces), nparticle=nparticle, nneighbor=nneighbor, ngrid=ngrid, nsample=nsample,
+                   nfem=nfem)
+    result = kernel.simulate(_Data(nenv, np.float32, **fields))
+    return {name: getattr(result, name) for name in BINDING.writes}

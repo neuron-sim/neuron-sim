@@ -7,13 +7,14 @@ import numpy as np
 
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.primitives import prim_recip
-from neuron_sim.types import Binding
+from neuron_sim.types import Binding, make_data_class
 
 BINDING = Binding('sph_mpm_heat_exchange',
                   ('particle_temperature', 'grid_temperature', 'particle_capacity', 'grid_capacity',
                    'node_index', 'conductance', 'dt', 'particle_valid', 'grid_valid', 'neighbor_valid'),
                   ('heat_flow', 'heat', 'particle_heat', 'grid_heat', 'particle_temperature',
                    'grid_temperature', 'edge_valid'))
+_Data = make_data_class(dict.fromkeys(BINDING.reads + BINDING.writes))
 
 
 def _issue(cx, kind, dst, src, arg=None):
@@ -184,3 +185,33 @@ def build(m=None, G=1, *, nparticle, nnode, nneighbor):
 
     return _conv.Kernel(BINDING.segment, BINDING.reads, BINDING.writes, G, cx.instructions, cx.peak,
                         kernel, shapes[:len(tails)], types)
+
+
+def sph_mpm_heat_exchange(particle_temperature, grid_temperature, particle_capacity, grid_capacity, node_index,
+                          conductance, dt, particle_valid, grid_valid, neighbor_valid):
+    """The reference's call on the kernel: the same arguments, broadcast as the reference broadcasts them.
+
+    Returns ``{output: array}`` with the fields of the reference's result (not the kernel's ``edge_valid``), in
+    float32 and the reference's shapes.
+    """
+    particle_temperature = np.asarray(particle_temperature, np.float32)
+    grid_temperature = np.asarray(grid_temperature, np.float32)
+    node_index = np.asarray(node_index)
+    nenv, nparticle = particle_temperature.shape
+    nnode, nneighbor = grid_temperature.shape[1], node_index.shape[2]
+
+    def field(value, tail, dtype=np.float32):
+        return np.broadcast_to(np.asarray(value, dtype), (nenv, *tail))
+
+    particle, grid, edge = (nparticle,), (nnode,), (nparticle, nneighbor)
+    fields = dict(
+        particle_temperature=particle_temperature, grid_temperature=grid_temperature,
+        particle_capacity=field(particle_capacity, particle), grid_capacity=field(grid_capacity, grid),
+        node_index=field(node_index, edge, np.int32), conductance=field(conductance, edge), dt=field(dt, ()),
+        particle_valid=field(particle_valid, particle, bool), grid_valid=field(grid_valid, grid, bool),
+        neighbor_valid=field(neighbor_valid, edge, bool), heat_flow=np.empty((nenv, *edge), np.float32),
+        heat=np.empty((nenv, *edge), np.float32), particle_heat=np.empty((nenv, *particle), np.float32),
+        grid_heat=np.empty((nenv, *grid), np.float32), edge_valid=np.empty((nenv, *edge), bool))
+    kernel = build(nparticle=nparticle, nnode=nnode, nneighbor=nneighbor)
+    result = kernel.simulate(_Data(nenv, np.float32, **fields))
+    return {name: getattr(result, name) for name in BINDING.writes[:-1]}
