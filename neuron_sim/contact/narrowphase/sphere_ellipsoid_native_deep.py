@@ -11,8 +11,8 @@ import nki.language as nl
 
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.primitives.vector_math import kernel as _math
-from neuron_sim.contact.narrowphase.capsule_ellipsoid_pair import _epa, _gjk
-from neuron_sim.contact.narrowphase.native_capsule_cylinder_pair import _Geometry, execute_ops
+from neuron_sim.contact.narrowphase.capsule_ellipsoid_pair import _epa, _gjk, _Work
+from neuron_sim.contact.narrowphase.native_capsule_cylinder_pair import execute_ops
 from neuron_sim.contact.narrowphase.narrowphase_plane_cylinder.kernel import _frame
 from neuron_sim.primitives.prim_recip import emit_div
 from neuron_sim.ops.operator import Operator
@@ -46,7 +46,7 @@ def emit(cx, sphere_pos, radius, ellipsoid_pos, mat, size, *, ccd_iterations=35,
     center is strictly inside the ellipsoid. The candidate emitter passes the lanes that the shallow query
     does not cover: those inside, and those within ``ccd_tolerance`` outside the surface.
     """
-    work = _Geometry(cx)
+    work = _Work(cx)
     center = work.op('sub', ellipsoid_pos, sphere_pos)
     local = work.own(_math.emit_mat_t_vec(cx, mat, center))
     if interior is None:

@@ -26,8 +26,8 @@ An operator with status `reference` that has a kernel but no NumPy reference rea
 | cable | 66 | 61 | 0 | 5 | 0 |
 | cloth | 61 | 58 | 0 | 3 | 0 |
 | constraint | 62 | 31 | 0 | 31 | 24 |
-| contact | 59 | 54 | 2 | 3 | 151 |
-| coupling | 112 | 85 | 9 | 18 | 0 |
+| contact | 59 | 56 | 0 | 3 | 151 |
+| coupling | 112 | 85 | 8 | 19 | 0 |
 | deformables | 14 | 0 | 0 | 14 | 0 |
 | envs | 25 | 15 | 0 | 10 | 0 |
 | fem | 68 | 66 | 0 | 2 | 2 |
@@ -35,17 +35,17 @@ An operator with status `reference` that has a kernel but no NumPy reference rea
 | mpm | 97 | 91 | 1 | 5 | 3 |
 | pbd | 107 | 103 | 0 | 4 | 0 |
 | primitives | 8 | 7 | 0 | 1 | 3 |
-| render | 90 | 81 | 0 | 9 | 23 |
-| rigid | 40 | 36 | 0 | 4 | 54 |
+| render | 90 | 80 | 0 | 10 | 23 |
+| rigid | 40 | 35 | 0 | 5 | 54 |
 | robotics | 2 | 0 | 0 | 2 | 0 |
 | runtime | 16 | 9 | 0 | 7 | 1 |
 | sensors | 89 | 83 | 0 | 6 | 24 |
 | solver | 123 | 104 | 0 | 19 | 144 |
 | sph | 82 | 77 | 0 | 5 | 2 |
 | terrain | 3 | 0 | 0 | 3 | 0 |
-| **Total** | **1,319** | **1,129** | **12** | **178** | **445** |
+| **Total** | **1,319** | **1,129** | **9** | **181** | **445** |
 
-The engine has 1,764 operators: 1,319 public (1,129 verified on Trainium, 12 verified in the NKI simulator, 178 reference only) and 445 building blocks.
+The engine has 1,764 operators: 1,319 public (1,129 verified on Trainium, 9 verified in the NKI simulator, 181 reference only) and 445 building blocks.
 
 ## How operators are reached
 

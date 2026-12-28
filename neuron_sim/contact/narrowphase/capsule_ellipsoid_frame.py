@@ -11,7 +11,7 @@ import nki.language as nl
 from neuron_sim.ops.operator import Operator
 from neuron_sim.contact.narrowphase import capsule_ellipsoid_pair as pair
 from neuron_sim.primitives.vector_math import kernel as _math
-from neuron_sim.contact.narrowphase.native_capsule_cylinder_pair import _closest, _Geometry, execute_ops
+from neuron_sim.contact.narrowphase.native_capsule_cylinder_pair import _closest, execute_ops
 from neuron_sim.contact.narrowphase.narrowphase_plane_cylinder.kernel import _frame
 from neuron_sim.primitives.prim_rsqrt import emit_normalize3
 
@@ -31,7 +31,7 @@ __all__ = ('emit', 'execute_ops')
 
 
 def _core(cx, poses, tolerance, iterations):
-    work = _Geometry(cx)
+    work = pair._Work(cx)
     op = work.op
     delta = op('neg', poses[0])
     center = tuple(delta.cols(idx) for idx in range(3))
@@ -50,7 +50,7 @@ def _core(cx, poses, tolerance, iterations):
     initial = op('le', work.sum(active), 0.)
     square = work.dotv(direction, direction)
     safe = op('ge', square, 1e-30)
-    inverse = op('rsqrt_exact', work.choose(safe, square, 1.))
+    inverse = work.rsqrt(work.choose(safe, square, 1.))
     axis = tuple(work.choose(safe, op('mul', op('neg', value), inverse), float(idx == 0))
                  for idx, value in enumerate(direction))
     support = pair._support(work, poses, axis, core=True, normalized=True)
@@ -111,7 +111,7 @@ def emit(cx, pos1, mat1, size1, pos2, mat2, size2, *, ccd_iterations=35, ccd_tol
     cx.ops[start:] = [('ccd_if', flags.ref(), deep.ref(), body)]
     _math._release(cx, *witness, dist, flags, deep, relative_center)
     cx.issue('add', midpoint, midpoint, pos1)
-    work = _Geometry(cx)
+    work = pair._Work(cx)
     frame = work.own(_frame(cx, direction))
     valid = work.op('lt', distance, float(margin))
     active = work.temp(1, 1, nl.int32)
