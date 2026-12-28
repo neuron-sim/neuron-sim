@@ -36,8 +36,8 @@ def _case(dtype, batch=1):
     )
 
 
-def _inverse(values):
-    return np.diag([1 / value if value > 0 else 0 for value in values])
+def _inverse(values, floor=0):
+    return np.diag([1 / value if value > floor else 0 for value in values])
 
 
 def _dense(case, env):
@@ -63,7 +63,9 @@ def _dense(case, env):
             scatter[:, particle] /= total
     lumped = scatter @ particle_capacity
     heat = scatter @ (particle_capacity * temp)
-    initial = _inverse(lumped) @ heat
+    # a node capacity at or below the smallest normal number of the case's dtype is empty
+    tiny = np.finfo(case['mass'].dtype).tiny
+    initial = _inverse(lumped, tiny) @ heat
     indices = case['face_index'][env]
     binding = np.zeros((len(indices), len(coords)))
     coverage = np.zeros((len(indices), len(grid)))
@@ -79,12 +81,12 @@ def _dense(case, env):
         point = binding[sample] @ coords
         for node, center in enumerate(grid):
             distance = abs(point - center) / case['spacing']
-            if lumped[node] and max(distance) < 1:
+            if lumped[node] > tiny and max(distance) < 1:
                 coverage[sample, node] = np.prod(1 - distance)
     strength = coverage * field('conductance')[:, None] * field('dt')
     samples, nodes = np.nonzero(strength)
     incidence = np.hstack((np.eye(len(grid))[nodes], -binding[samples]))
-    inverse = _inverse(np.r_[lumped, np.where(fixed, 0, capacity)])
+    inverse = _inverse(np.r_[np.where(lumped > tiny, lumped, 0), np.where(fixed, 0, capacity)])
     response = incidence @ inverse @ incidence.T
     difference = -incidence @ np.r_[initial, solid]
     flow = difference * np.minimum(strength[samples, nodes], 1 / response.sum(axis=1))
@@ -173,6 +175,26 @@ def test_truncated_and_zero_capacity(dtype):
     np.testing.assert_array_equal(result.exchange_heat[:, 0], 0)
     np.testing.assert_array_equal(result.fem_temperature[:, 0], case['fem_temperature'][:, 0])
     assert np.all(result.exchange_heat[:, 1, 1] < 0)
+
+
+def _subnormal_case():
+    """Particle 0 reaches node 0 through a weight of 2**-140 only: a subnormal node capacity (about 2**-139 J/K)
+    that sample 0 covers."""
+    case = _case(np.float32, 7)
+    case['weight'][:, 0, 0] = 2.**-140
+    return case
+
+
+def test_reference_subnormal_node_capacity():
+    """A node whose capacity is at or below the smallest normal float32 is empty (``mpm_grid_update.static.held``):
+    no coverage, no exchange. The kernel's reciprocal of that capacity was inf, and so were the node's temperature and
+    exchange; test_subnormal_node_capacity checks the device (2026-12-28)."""
+    case = _subnormal_case()
+    result = _verify(case)
+    assert (0 < result.grid_capacity[:, 0]).all() and (result.grid_capacity[:, 0] <= np.finfo(np.float32).tiny).all()
+    np.testing.assert_array_equal(result.coverage[..., 0], 0)
+    np.testing.assert_array_equal(result.exchange_heat[..., 0], 0)
+    assert (result.exchange_heat[..., 1:] != 0).any()
 
 
 def test_single_pair_equilibrium(dtype):
@@ -433,6 +455,12 @@ def test_masked_stencil(run):
     np.testing.assert_array_equal(result.grid_capacity[:, 0], 0)
     np.testing.assert_array_equal(result.exchange_heat[:, 0], 0)
     assert np.all(result.exchange_heat[:, 1, 1] < 0)
+
+
+@pytest.mark.simulator
+def test_subnormal_node_capacity(run):
+    result = run(_subnormal_case())
+    np.testing.assert_array_equal(result.exchange_heat[..., 0], 0)
 
 
 @pytest.mark.simulator

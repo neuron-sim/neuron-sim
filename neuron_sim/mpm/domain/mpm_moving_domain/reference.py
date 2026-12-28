@@ -6,6 +6,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import held
 from neuron_sim.mpm.domain.mpm_moving_domain.static import BINDING as BINDING
 from neuron_sim.mpm.domain.mpm_moving_grid.reference import Frame as Frame
 from neuron_sim.mpm.domain.mpm_moving_grid.reference import _apply, _frame
@@ -160,8 +161,10 @@ def run(position, half_axes, mass, velocity, affine, valid, frame, frame_out, sp
     H contains physical half-axis columns, or xyz half-widths for a world
     aligned box. Average hats and spatial derivatives over the surviving
     domain. Slots are z-fastest, padded to nneighbor or the batch maximum.
-    Grid velocities are relative to the moving nodes. Zero mass nodes have
-    zero relative velocity. Advance in local coordinates then use frame_out;
+    Grid velocities are relative to the moving nodes. Zero mass nodes, and
+    nodes of mass at or below the smallest normal number of the dtype
+    (``mpm_grid_update.static.held``: its reciprocal is inf on the device),
+    have zero relative velocity. Advance in local coordinates then use frame_out;
     unsupported particles retain their world state. H is not evolved.
     """
     dtype = position.dtype
@@ -213,7 +216,7 @@ def run(position, half_axes, mass, velocity, affine, valid, frame, frame_out, sp
     momentum = np.zeros((*grid_mass.shape, 3), dtype=dtype)
     np.add.at(grid_mass, nodes, amount)
     np.add.at(momentum, nodes, amount[:, None] * nodal)
-    grid = np.divide(momentum, grid_mass[..., None], out=np.zeros_like(momentum), where=grid_mass[..., None] > 0)
+    grid = np.divide(momentum, grid_mass[..., None], out=np.zeros_like(momentum), where=held(grid_mass)[..., None])
     sampled = np.zeros_like(position)
     jacobian = np.zeros_like(affine)
     np.add.at(sampled, particles, grid[nodes] * weight[slots][:, None])

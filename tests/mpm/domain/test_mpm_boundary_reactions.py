@@ -294,8 +294,27 @@ def _check(launch, program, data):
     return Reactions(*actual)
 
 
+def _subnormal(data, grid_mass):
+    """Particles 1 and 2 reach node 2 through weights of 2**-140 only: a particle support of 2**-138 kg there, below
+    the smallest normal float32, as is the node's grid mass (2**-135 kg, or 0)."""
+    data['grid_mass'][:, 2] = grid_mass
+    data['weight'][:, 1, 1] = data['weight'][:, 2, 1] = 2.**-140
+    return data
+
+
+@pytest.mark.parametrize('grid_mass', [2.**-135, 0.])
+def test_reference_subnormal_support(grid_mass):
+    """A node whose larger of grid mass and particle support is at or below the smallest normal float32 divides
+    its shares by 1 (``mpm_grid_update.static.held``). The kernel multiplied by its reciprocal, which overflows: NaN
+    particle impulses, also where the grid mass is 0 (test_accounts 'subnormal*' check the device, 2026-12-28)."""
+    result = mpm_boundary_reactions(**_subnormal(_scene(), grid_mass))
+    for field in result:
+        assert np.isfinite(field).all()
+
+
 @pytest.mark.parametrize('case', ['shared', 'stationary', 'translation', 'empty', 'unloaded', 'missing',
-                                  'partial', 'excess', 'disabled', 'fractional', 'internal', 'tail', 'grouped'])
+                                  'partial', 'excess', 'disabled', 'fractional', 'internal', 'tail', 'grouped',
+                                  'subnormal', 'subnormal_support'])
 def test_accounts(launch, case):
     data = _scene(129 if case in ('tail', 'grouped') else 7)
     if case == 'stationary':
@@ -331,6 +350,8 @@ def test_accounts(launch, case):
         for name in ('mass', 'weight', 'grid_mass', 'position', 'before', 'after', 'wall_velocity'):
             data[name][:] = rng.uniform(.05, 1.6, data[name].shape)
         data['node_index'][:] = rng.integers(3, size=data['node_index'].shape)
+    elif case in ('subnormal', 'subnormal_support'):
+        _subnormal(data, 2.**-135 if case == 'subnormal' else 0.)
     elif case == 'internal':
         phases = np.stack((data['before'] + 2, data['before'] - 2), axis=-2)
         exchanged = phases + np.array([[-1, 2, 1], [1, -2, -1]], np.float32)

@@ -322,6 +322,19 @@ def test_zero_mass_donor(check):
     np.testing.assert_array_equal(result.target_temperature[:, 1:], [[8, 0, 0]])
 
 
+def test_subnormal_received_mass(check):
+    """Two donors of 2**-140 and 2**-139 kg merge into a target of subnormal mass. The kernel divides its heat by
+    the mass with a rescaled division (prim_recip.emit_div), finite where a reciprocal of the mass would overflow;
+    a guard of that, probed 2026-12-28 with the MPM subnormal-node-mass rule (nothing to fix here)."""
+    case = _kernel_case()
+    case['source_mass'][0, :2] *= np.float32(2.**-140)
+    case['target_mass'][0, 1:3] = [np.float32(case['source_mass'][0, 1] * .5 + case['source_mass'][0, 0] * .5),
+                                   np.float32(case['source_mass'][0, 0] * .25)]
+    result = check(case)
+    assert 0 < result.received_mass[0, 1] <= np.finfo(np.float32).tiny
+    assert np.isfinite(result.target_temperature).all()
+
+
 @pytest.mark.parametrize('empty', [False, True])
 def test_no_edges(check, empty):
     case = _kernel_case()

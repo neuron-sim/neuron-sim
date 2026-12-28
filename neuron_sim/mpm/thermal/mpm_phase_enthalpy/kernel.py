@@ -7,6 +7,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.mpm.core.mpm_grid_to_particle.kernel import execute_ops
 from neuron_sim.primitives.prim_recip import emit_recip
@@ -160,7 +161,9 @@ def emit(cx, grid_shape):
     amount = _scatter(cx, active, capacity, energy, temperature)
     cx.release(capacity)
     total, grid_temp = fields['grid_capacity'], fields['grid_temperature']
-    empty = cx.binary('fill', total, 0.)
+    # a node capacity at or below the smallest normal float32 is empty (mpm_grid_update.static.held): its reciprocal
+    # is inf
+    empty = cx.binary('fill', total, NODE_TINY)
     occupied = cx.binary('greater', total, empty)
     cx.release(empty)
     inverse = _inverse(cx, total, occupied)

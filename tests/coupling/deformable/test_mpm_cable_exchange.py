@@ -11,6 +11,8 @@ from neuron_sim.coupling.deformable.mpm_cable_exchange import static as declarat
 from neuron_sim.coupling.deformable.mpm_cable_exchange.reference import TRANSFER_BINDING, Exchange, Transfer, exchange
 from neuron_sim.coupling.deformable.mpm_cable_exchange.reference import run as transfer
 
+TINY = np.finfo(np.float32).tiny
+
 
 def scene(case, count):
     rng = np.random.default_rng(115)
@@ -51,6 +53,9 @@ def scene(case, count):
         data['node_index'][:, 3, :2] = -1
     elif case == 'empty':
         data['grid_mass'][:] = 0
+    elif case == 'subnormal':
+        # node 2, in the stencils of three samples, holds 2**-130 kg: empty (mpm_grid_update.static.held)
+        data['grid_mass'][:, 2] = 2.**-130
     elif case == 'comoving':
         data['velocity'][:] = data['grid_velocity'][:] = [2, -3, 1]
     elif case == 'axial':
@@ -129,7 +134,7 @@ def budgets(data, ref, frame):
     active = data['sample_valid'] & np.any(data['position'][:, start] != data['position'][:, end], axis=-1)
     env, sample, slot = np.nonzero(active[..., None] & data['neighbor_valid'] & (data['weight'] > 0))
     nodes = data['node_index'][env, sample, slot]
-    weights = np.where(data['grid_mass'][env, nodes] > 0, data['weight'][env, sample, slot], 0.)
+    weights = np.where(data['grid_mass'][env, nodes] > TINY, data['weight'][env, sample, slot], 0.)
     total = np.zeros_like(data['coordinate'])
     np.add.at(total, (env, sample), weights)
     share = np.divide(weights, total[env, sample], out=np.zeros_like(weights), where=weights > 0)
@@ -179,6 +184,7 @@ def exact_paths(data, actual, ref):
 @pytest.mark.parametrize('case,count', [
     ('closed', 1), ('shared', 129), ('endpoints', 7), ('supports', 7), ('collapsed', 7), ('masked', 7),
     ('empty', 1), ('comoving', 7), ('axial', 7), ('transverse', 7), ('caps', 7), ('collision', 7), ('frames', 129),
+    ('subnormal', 7),
 ])
 def test_exchange(run, case, count):
     data = scene(case, count)
@@ -187,6 +193,9 @@ def test_exchange(run, case, count):
     ref = exchange(**data)
     compare(data, actual, ref)
     exact_paths(data, actual, ref)
+    if case == 'subnormal':
+        np.testing.assert_array_equal(actual.grid_impulse[:, 2], 0)
+        np.testing.assert_array_equal(actual.grid_velocity[:, 2], data['grid_velocity'][:, 2])
     if case == 'closed':
         np.testing.assert_array_equal(ref.node_impulse[0], [[.5, .5, 0], [.75, .75, 0], [.5, .5, 0], [.25, .25, 0]])
         np.testing.assert_array_equal(ref.grid_impulse[0, 0], [-2, -2, 0])
@@ -282,6 +291,17 @@ def transfer_scene(case, count):
         data['sample_edge'] = np.array([0, 2, 1, 0])
         data.update(sample_valid=True, coordinate=[.2, .7, .4, .8], coefficient=.3)
         data['position'][:, 1] = [.625, .25, .75]
+    elif case == 'subnormal':
+        # a particle of 2**-100 kg 2**-12 cells past node (1, 0, 0) on every axis gives node (2, 1, 1), in the
+        # stencil of the second sample, a trilinear weight 2**-36 and a subnormal mass; particles of 1 kg on the
+        # other nodes of that stencil hold them (a node held only by the light particle is a well-defined but
+        # ill-conditioned inverse mass for the sample)
+        nodes = [[1, 0, 0], [1, 1, 0], [1, 0, 1], [1, 1, 1], [2, 0, 0], [2, 1, 0], [2, 0, 1]]
+        data['position'] = batch([[1 + 2.**-12, 2.**-12, 2.**-12], *nodes])
+        data['mass'] = batch([2.**-100] + [1] * 7)
+        data['velocity'] = batch(np.linspace(-2, 2, 24).reshape(8, 3))
+        data['valid'] = batch([True] * 8, bool)
+        data['cable_position'][..., 1:] = .5
     elif case == 'oblique':
         rng = np.random.default_rng(168)
         data.update(origin=(-1., .25, -2.), spacing=(.5, 2., .25))
@@ -335,7 +355,7 @@ def compare_transfer(data, actual):
 @pytest.mark.parametrize('case,count', [
     ('shared', 1), ('moving', 129), ('fixed', 7), ('partial', 7), ('empty', 1), ('outside', 7),
     ('collapsed', 7), ('disabled', 7), ('comoving', 7), ('zero_gain', 7), ('boundary', 7), ('oblique', 129),
-    ('pic_only', 7), ('zero_particle', 7), ('pinned', 7), ('unsupported', 7), ('repeated', 7),
+    ('pic_only', 7), ('zero_particle', 7), ('pinned', 7), ('unsupported', 7), ('repeated', 7), ('subnormal', 7),
 ])
 def test_transfer(run, case, count):
     data = transfer_scene(case, count)
@@ -348,6 +368,11 @@ def test_transfer(run, case, count):
         np.testing.assert_array_equal(actual.grid_impulse[0, [0, 4]], [[-1.5, 0, -.75]] * 2)
     if case == 'pic_only':
         np.testing.assert_array_equal(actual.particle_velocity[0], [[6, 2, 4]] * 3)
+    if case == 'subnormal':
+        subnormal = (actual.grid_mass > 0) & (actual.grid_mass <= TINY)
+        assert subnormal.sum() == count
+        np.testing.assert_array_equal(actual.grid_velocity[subnormal], 0)
+        assert actual.sample_impulse[:, 1].any()
     if case == 'moving':
         data['coordinate'][:] = 1 - data['coordinate']
         data['mass'][:, 0] = 0
@@ -773,3 +798,24 @@ def test_transfer_float32_corner_masses():
         assert actual.dtype == np.float32
         ratios.append(np.max(np.abs(actual - target) / (np.abs(target) + 1)) / (16 * np.finfo(np.float32).eps))
     assert np.all(np.asarray(ratios) <= 1)
+
+
+def test_reference_subnormal_node_mass():
+    """A node of mass at or below the smallest normal float32 is empty (``mpm_grid_update.static.held``) in both entry
+    points: no sample shares an impulse with it, and the particle-built grid gives it velocity 0. Both devices had
+    divided a full share of an impulse by its mass (an infinite grid velocity), and the transfer kernel had
+    multiplied its momentum by a reciprocal that overflows; the simulator cases 'subnormal' check the device
+    (2026-12-28)."""
+    data = scene('subnormal', 7)
+    result = exchange(**data)
+    np.testing.assert_array_equal(result.grid_impulse[:, 2], 0)
+    np.testing.assert_array_equal(result.grid_velocity[:, 2], data['grid_velocity'][:, 2])
+    assert result.sample_impulse.any()
+    data = transfer_scene('subnormal', 7)
+    result = transfer(**data)
+    subnormal = (result.grid_mass > 0) & (result.grid_mass <= TINY)
+    assert subnormal.sum() == 7
+    np.testing.assert_array_equal(result.grid_velocity[subnormal], 0)
+    for outcome in (result, exchange(**scene('subnormal', 7))):
+        for field in outcome:
+            assert np.isfinite(field).all()

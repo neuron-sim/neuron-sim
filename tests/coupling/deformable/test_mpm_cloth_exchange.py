@@ -28,11 +28,16 @@ def _case(count, mode):
     speeds = np.zeros_like(cloth)
     friction = batch([.25, .6])
     limit = batch([.35, np.inf])
-    if mode == 'center':
+    if mode in ('center', 'subnormal'):
         valid[:, 1:] = False
         velocity[:, 0] = (3, 4, -3)
         limit[:] = (1, 0)
         friction[:] = .5
+        if mode == 'subnormal':
+            # one particle of 2**-61 kg 2**-12 cells past a half-node on every axis: node (2, 2, 2), in the stencil
+            # of the first sample, gets quadratic weights 0.5 (2**-12)**2 per axis and a subnormal mass of 2**-136 kg
+            position[:, 0] = .5 + 2.**-12
+            mass[:, 0] = 2.**-61
     else:
         position += rng.uniform(-.2, .2, position.shape).astype(np.float32)
         cloth += rng.uniform(-.15, .15, cloth.shape).astype(np.float32)
@@ -76,7 +81,7 @@ def _reference(data):
         expected['sample_position'], active, data['origin'], data['spacing'], np.array(data['grid_shape']))
     if expected['grid_mass'].shape[1]:
         mass = expected['grid_mass'][np.arange(len(active))[:, None, None], index]
-        active = np.any(inside & (mass > 0) & (weights > 0), axis=-1)
+        active = np.any(inside & (mass > np.finfo(mass.dtype).tiny) & (weights > 0), axis=-1)
     else:
         active[:] = False
     expected['sample_valid'] = active
@@ -194,6 +199,26 @@ def test_exchange(frames, fields):
         assert not np.array_equal(frames[0][1][fields[0]], frames[1][1][fields[0]])
 
 
+@pytest.mark.simulator
+def test_subnormal_node_mass():
+    """The device leaves a node of subnormal mass out of the sample stencil, as the reference does
+    (test_reference_subnormal_node_mass): every output finite and within the module bound."""
+    from neuron_sim.coupling.deformable.mpm_cloth_exchange import kernel as device
+
+    data = _case(7, 'subnormal')
+    model, inputs = device.prepare(**data)
+    actual = _launch(device.build(model), inputs, None)
+    expected = _reference(data)
+    for name in ('sample_position', 'sample_velocity', 'sample_normal', 'sample_impulse', 'grid_mass',
+                 'grid_momentum', 'grid_impulse', 'grid_velocity', 'node_impulse', 'reaction', 'cloth_velocity',
+                 'particle_velocity'):
+        _check(name, actual[name], expected[name], expected['float64'][name])
+    subnormal = (actual['grid_mass'] > 0) & (actual['grid_mass'] <= np.finfo(np.float32).tiny)
+    assert subnormal.sum() == 7
+    np.testing.assert_array_equal(actual['grid_velocity'][subnormal], 0)
+    np.testing.assert_array_equal(actual['grid_impulse'][subnormal], 0)
+
+
 def test_balance_and_independent_trajectory(frames):
     for _, result, expected in frames:
         residual = result['node_impulse'].astype(float).sum(axis=1) + result['grid_impulse'].astype(float).sum(axis=1)
@@ -228,6 +253,21 @@ def test_masks_and_no_response(frames):
         for name in ('grid_impulse', 'node_impulse', 'reaction'):
             np.testing.assert_array_equal(actual[name][quiet], 0)
         assert actual['cloth_velocity'][quiet].tobytes() == data['cloth_velocity'][quiet].tobytes()
+
+
+def test_reference_subnormal_node_mass():
+    """A node of mass at or below the smallest normal float32 is empty (``mpm_grid_update.static.held``): a sample
+    leaves it out, as a node of no mass. Both devices had spread the sample's impulse to it through an inverse mass
+    that overflows (inf and NaN grid, cloth and particle velocities); the frames case 'subnormal' checks the device
+    (2026-12-28)."""
+    data = _case(7, 'subnormal')
+    result = mpm_cloth_exchange(**data)
+    subnormal = (result.grid_mass > 0) & (result.grid_mass <= np.finfo(np.float32).tiny)
+    assert subnormal.sum() == 7
+    np.testing.assert_array_equal(result.grid_velocity[subnormal], 0)
+    assert result.sample_impulse.any()
+    for field in result:
+        assert np.isfinite(field).all()
 
 
 def _reference_check(actual, expected):

@@ -1,5 +1,9 @@
 """The simulator kernel cases of mpm_heat_transfer, launched on the NeuronCore, and the mpm topic's after term
-(``Options(terms=(ops.Use('mpm_heat_transfer', ...),))``) with its launch there."""
+(``Options(terms=(ops.Use('mpm_heat_transfer', ...),))``) with its launch there.
+
+test_transfer's 'subnormal' case included: a capacity at or below the smallest normal float32 is empty
+(mpm_grid_update.static.held).
+"""
 
 import pytest
 

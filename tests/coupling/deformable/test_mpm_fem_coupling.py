@@ -190,6 +190,19 @@ def test_two_frames(dtype):
     check(second.particle_position, [1.375, 2, 1])
 
 
+def test_reference_subnormal_node_mass():
+    """A node of mass at or below the smallest normal float32 is empty (``mpm_grid_update.static.held``): velocity 0,
+    no effective mass, no impulse. The reference had kept its velocity with an effective mass that underflows to 0;
+    the kernel had multiplied a zero impulse by its reciprocal mass, which overflows (NaN grid and particle
+    velocities). test_exchange's case 'subnormal' checks the device (2026-12-28)."""
+    data = reference_scene(np.float32)
+    data['grid_mass'][:] = 2.**-130
+    result = mpm_fem_coupling(**data)
+    for name in ('effective_mass', 'grid_impulse', 'grid_velocity', 'fem_impulse', 'particle_velocity'):
+        np.testing.assert_array_equal(getattr(result, name), 0)
+    np.testing.assert_array_equal(result.fem_velocity, data['fem_velocity'])
+
+
 def kernel_scene(case, count):
     def batch(values, dtype=np.float32):
         return np.broadcast_to(np.asarray(values, dtype), (count, *np.shape(values))).copy()
@@ -229,6 +242,9 @@ def kernel_scene(case, count):
         data["grid_position"][:, 2, 2] = .25
     elif case == "collapsed":
         data["fem_position"][:, 2] = [2, 0, 0]
+    elif case == "subnormal":
+        # node 1 holds 2**-130 kg against face 0, in the stencil of particle 1: empty (mpm_grid_update.static.held)
+        data["grid_mass"][:, 1] = 2.**-130
     elif case == "normal":
         data["grid_velocity"][:, 0] = [1, 0, -3]
         data["grid_position"][:, 0, 2] = .125
@@ -297,7 +313,7 @@ def compare(actual, expected, data):
 @pytest.mark.simulator
 @pytest.mark.parametrize("level", ["level1", pytest.param("level2", marks=pytest.mark.compiled)])
 @pytest.mark.parametrize("case,count", [("sliding", 1), ("support", 7), ("inactive", 7), ("collapsed", 1),
-                                        ("normal", 1), ("feedback", 7), ("tail", 129)])
+                                        ("normal", 1), ("feedback", 7), ("tail", 129), ("subnormal", 7)])
 def test_exchange(level, case, count, tmp_path, monkeypatch):
     from neuron_sim.coupling.deformable.mpm_fem_coupling.kernel import build
     from neuron_sim.runtime.conv import CAPACITY
@@ -318,6 +334,10 @@ def test_exchange(level, case, count, tmp_path, monkeypatch):
             np.testing.assert_array_equal(actual["grid_impulse"][0, 0], [-2, 0, 4])
             np.testing.assert_array_equal(actual["particle_velocity"][0, 0], [3, 0, -1])
             np.testing.assert_array_equal(actual["particle_position"][0, 0], [1.09375, 2, 2.96875])
+        if case == "subnormal":
+            np.testing.assert_array_equal(actual["grid_velocity"][:, 1], 0)
+            np.testing.assert_array_equal(actual["effective_mass"][:, 1], 0)
+            assert np.all(np.any(actual["grid_impulse"][:, 0], axis=-1))
         if case == "feedback" and frame:
             assert np.any(actual["normal"][..., :2] != 0)
             assert np.any(actual["grid_impulse"] != 0)

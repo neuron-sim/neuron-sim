@@ -9,6 +9,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.primitives.vector_math.kernel import _release
 from neuron_sim.coupling.deformable.mpm_pbd_heat.kernel import (
@@ -79,7 +80,9 @@ def _deposit(cx, model):
     heat = _columns(cx, amount, cx.select(supported, fields['temperature'], 0.))
     capacity, enthalpy = _sum_rows(cx, amount), _sum_rows(cx, heat)
     _release(cx, weights, amount, heat, active, supported)
-    inverse = _inverse(cx, capacity, _positive(cx, capacity))
+    # a node capacity at or below the smallest normal float32 is empty (mpm_grid_update.static.held): its reciprocal
+    # is inf
+    inverse = _inverse(cx, capacity, _positive(cx, capacity, NODE_TINY))
     return particle, fraction, capacity, enthalpy, inverse, cx.binary('mul', enthalpy, inverse)
 
 
@@ -97,7 +100,7 @@ def _incidence(cx, model, capacity):
             cx.release(match)
         _release(cx, *phases)
         values = cx.binary('mul_rows', side, capacity)
-        cx.issue('mul', active, active, _positive(cx, _sum_cols(cx, values)))
+        cx.issue('mul', active, active, _positive(cx, _sum_cols(cx, values), NODE_TINY))
         cx.release(values)
         sides.append(side)
     incidence = cx.binary('sub', sides[1], sides[0])

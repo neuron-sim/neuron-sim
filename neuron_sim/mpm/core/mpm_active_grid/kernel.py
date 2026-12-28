@@ -10,6 +10,7 @@ import numpy as np
 
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.mpm.core.mpm_grid_to_particle import kernel as mpm_grid_to_particle
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.primitives.prim_recip import emit_recip_or
 from neuron_sim.types import Binding
 
@@ -43,10 +44,10 @@ def execute_ops(slots, ops):
             row = _conv._view(slots, right).broadcast(2, src.shape[2])
             nisa.tensor_tensor(dst=_conv._view(slots, dest), data1=src, data2=row,
                                op=nl.bitwise_xor if kind == 'xor_key' else nl.equal, engine=nisa.vector_engine)
-        elif kind in ('zero_word', 'positive'):
+        elif kind in ('zero_word', 'positive', 'held'):
             nisa.tensor_scalar(dst=_conv._view(slots, dest), data=_conv._view(slots, left),
-                               op0=nl.equal if kind == 'zero_word' else nl.greater, operand0=0,
-                               engine=nisa.vector_engine)
+                               op0=nl.equal if kind == 'zero_word' else nl.greater,
+                               operand0=NODE_TINY if kind == 'held' else 0, engine=nisa.vector_engine)
         elif kind == 'put_row':
             dst = _conv._view(slots, dest)
             src = _conv._view(slots, left).broadcast(2, dst.shape[2])
@@ -161,8 +162,9 @@ def emit(cx, capacity):
     cx.release(address)
     cx.release(keys)
     mass = fields['grid_mass']
+    # a node at or below the smallest normal float32 is empty (mpm_grid_update.static.held): its reciprocal is inf
     positive = cx.temp(*mass.shape)
-    _vector(cx, 'positive', positive, mass)
+    _vector(cx, 'held', positive, mass)
     inverse = emit_recip_or(cx, mass, positive, 0., seed=lambda ctx, value: ctx.binary('recip_exact', value), steps=0)
     cx.release(positive)
     for axis in range(3):

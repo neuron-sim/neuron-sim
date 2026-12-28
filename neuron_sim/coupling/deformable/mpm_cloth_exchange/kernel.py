@@ -10,6 +10,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.primitives.prim_recip import emit_recip_or
 from neuron_sim.primitives.prim_rsqrt import emit_rsqrt
@@ -73,8 +74,8 @@ def _scratch(cx):
         cx.release(_conv.Tile(slot, 0, rows, 0, width))
 
 
-def _positive(cx, value):
-    return cx.binary('greater', value, cx.binary('fill', value, 0.))
+def _positive(cx, value, floor=0.):
+    return cx.binary('greater', value, cx.binary('fill', value, floor))
 
 
 def _inverse(cx, value, mask):
@@ -241,7 +242,8 @@ def emit(cx, model, coords):
                     speed = cx.select(mask, fields['velocity'].rows(particle, 1).cols(axis), 0.)
                     target = fields['grid_momentum'].cols(axis)
                     cx.issue('add', target, target, cx.binary('mul_rows', amount, speed))
-        occupied = _positive(cx, fields['grid_mass'])
+        # a node at or below the smallest normal float32 is empty (mpm_grid_update.static.held): its reciprocal is inf
+        occupied = _positive(cx, fields['grid_mass'], NODE_TINY)
         grid_inv = _inverse(cx, fields['grid_mass'], occupied)
         for axis in range(3):
             cx.issue('mul', fields['grid_velocity'].cols(axis), fields['grid_momentum'].cols(axis), grid_inv)

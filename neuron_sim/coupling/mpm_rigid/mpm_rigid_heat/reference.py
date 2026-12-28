@@ -5,6 +5,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import held
 from neuron_sim.primitives.vector_math.reference import quat_to_mat
 from neuron_sim.mpm.core.mpm_quadratic_transfer.reference import _stencil
 
@@ -27,7 +28,7 @@ def _support(position, active, geometry, capacity=None):
     index, _, weight, _ = _stencil(position, active, *geometry)
     if capacity is not None:
         env, sample, slot = np.nonzero(weight)
-        empty = capacity[env, index[env, sample, slot]] == 0
+        empty = ~held(capacity[env, index[env, sample, slot]])
         weight[env[empty], sample[empty], slot[empty]] = 0
     env, sample, slot = np.nonzero(weight)
     fraction = weight[env, sample, slot] / weight.sum(axis=-1)[env, sample]
@@ -50,7 +51,9 @@ def run(position, mass, specific_heat, temperature, valid, origin, spacing, grid
     recipient. Fixed bodies report reaction heat but keep their temperature.
     Invalid active data or nonfinite results flag the environment, zero its
     grid and exchanges and preserve input temperatures. Disabled slots and
-    particles with nonpositive mass or specific heat do not participate.
+    particles with nonpositive mass or specific heat do not participate. A grid
+    node whose capacity is at or below the smallest normal number of the dtype is
+    empty (``mpm_grid_update.static.held``: its reciprocal is inf on the device).
     """
     dtype = mass.dtype
     fields = (position, specific_heat, temperature, xpos, xquat, body_temperature)
@@ -104,7 +107,8 @@ def run(position, mass, specific_heat, temperature, valid, origin, spacing, grid
     heat = np.zeros_like(capacity)
     np.add.at(capacity, (env, node), amount)
     np.add.at(heat, (env, node), amount * temperature[env, particle])
-    initial = np.divide(heat, capacity, out=np.zeros_like(heat), where=capacity > 0)
+    occupied = held(capacity)
+    initial = np.divide(heat, capacity, out=np.zeros_like(heat), where=occupied)
 
     rows, samples, nodes, weight = _support(points, live & ~bad[:, None], geometry, capacity)
     owner = rows, body_id[rows, samples]
@@ -117,7 +121,7 @@ def run(position, mass, specific_heat, temperature, valid, origin, spacing, grid
     dynamic = ~fixed & (reaction != 0)
     updated_body[dynamic] += reaction[dynamic] / body_capacity[dynamic]
 
-    delta = np.divide(change, capacity, out=np.zeros_like(heat), where=capacity > 0)
+    delta = np.divide(change, capacity, out=np.zeros_like(heat), where=occupied)
     increment = np.zeros_like(temperature)
     np.add.at(increment, (env, particle), fraction * delta[env, node])
     updated = temperature.copy()

@@ -4,6 +4,8 @@ from typing import NamedTuple
 
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import held
+
 
 class DirectionalHeat(NamedTuple):
     current_axes: np.ndarray
@@ -50,6 +52,9 @@ def run(grid_temperature, mass, specific_heat, temperature, valid, node_index, w
     Slot conduction is dt V0 det(F) grad(N) dot flux, positive into the node.
     Fixed occupied nodes use their prescribed (default: input) temperature
     throughout. Boundary heat includes any initial reset and thermostat work.
+    A node whose capacity is at or below the smallest normal number of the dtype
+    is empty (``mpm_grid_update.static.held``: its reciprocal is inf on the
+    device): it keeps its temperature and returns no heat to its particles.
     The caller supplies a stable scalar or per-environment explicit step.
     A particle whose temperature, mass or specific heat is not finite takes no
     part, as in mpm_heat_transfer: it adds no capacity or conduction, gets no
@@ -100,7 +105,8 @@ def run(grid_temperature, mass, specific_heat, temperature, valid, node_index, w
         fixed = np.zeros_like(capacity, dtype=bool)
     if fixed.shape != capacity.shape or fixed.dtype != bool:
         raise ValueError('expected boolean fixed mask on (env, node)')
-    fixed = fixed & (capacity > 0)
+    occupied = held(capacity)
+    fixed = fixed & occupied
     target = grid_temperature if fixed_temperature is None else np.asarray(fixed_temperature, dtype=dtype)
     source = np.where(fixed, target, grid_temperature)
 
@@ -120,10 +126,11 @@ def run(grid_temperature, mass, specific_heat, temperature, valid, node_index, w
     change = internal.copy()
     change[fixed] = capacity[fixed] * (source[fixed] - grid_temperature[fixed])
     updated = source.copy()
-    moving = (capacity > 0) & ~fixed & (change != 0)
+    moving = occupied & ~fixed & (change != 0)
     updated[moving] += change[moving] / capacity[moving]
     slot_heat = np.zeros_like(weight)
-    slot_heat[support] = share / capacity[env, node] * change[env, node]
+    portion = np.divide(share, capacity[env, node], out=np.zeros_like(share), where=occupied[env, node])
+    slot_heat[support] = portion * change[env, node]
     particle_heat = slot_heat.sum(axis=-1)
     new_temperature = temperature.copy()
     moving = particle_heat != 0

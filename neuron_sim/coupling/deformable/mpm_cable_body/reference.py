@@ -10,6 +10,7 @@ from neuron_sim.coupling.cable_rigid.cable_rigid_coupling import reference as ca
 from neuron_sim.constraint.maximal.maximal_free_motion import reference as maximal_free_motion
 from neuron_sim.coupling.deformable.mpm_cable_exchange.reference import exchange
 from neuron_sim.mpm.core.mpm_grid_to_particle.reference import mpm_grid_to_particle
+from neuron_sim.mpm.core.mpm_grid_update.static import held
 from neuron_sim.mpm.core.mpm_particle_advection.reference import mpm_particle_advection
 from neuron_sim.mpm.core.mpm_quadratic_transfer.reference import _stencil
 from neuron_sim.coupling.mpm_rigid.mpm_rigid_coupling.reference import _scatter
@@ -45,6 +46,8 @@ def run(position, mass, velocity, valid, origin, spacing, grid_shape, dt, *,
     follow mpm_quadratic_transfer. Samples on directed edges use fractions in
     [0, 1] and impulse gains (including dt) as in mpm_cable_exchange. Only the
     sample stencil is renormalized over occupied nodes. Grid momentum is pre-drag.
+    A node of mass at or below the smallest normal number of the dtype is empty
+    (``mpm_grid_update.static.held``): free velocity 0, no sample uses it.
 
     Cable arrays use (env, node[, xyz]). A body_id other than -1 binds a chain
     end at a COM-relative local anchor, overriding fixed and inv_mass. Bound
@@ -77,7 +80,7 @@ def run(position, mass, velocity, valid, origin, spacing, grid_shape, dt, *,
     active = valid & (mass > 0)
     index, inside, weight, _ = _stencil(position, active, origin, spacing, shape)
     grid_mass, momentum = _scatter(mass, velocity, index, weight, count)
-    free = np.divide(momentum, grid_mass[..., None], out=np.zeros_like(momentum), where=grid_mass[..., None] > 0)
+    free = np.divide(momentum, grid_mass[..., None], out=np.zeros_like(momentum), where=held(grid_mass)[..., None])
 
     owner = np.broadcast_to(body_id, cable_position.shape[:2])
     if owner.dtype.kind not in 'iu' or np.any(owner < -1) or np.any(owner >= xpos.shape[1]):

@@ -238,7 +238,7 @@ def test_bad_input(dtype, field, bad):
 
 BINDINGS = np.array([[0, 1], [2, 0], [1, 2]], np.int32)
 CASES = ('shared', 'revoked', 'fixed', 'padding', 'empty', 'massless', 'zero_weight', 'inactive',
-         'poison', 'single_support', 'rigid', 'soft', 'unoccupied', 'rebound')
+         'poison', 'single_support', 'rigid', 'soft', 'unoccupied', 'rebound', 'subnormal')
 
 
 def scene(nenv, case='shared'):
@@ -304,6 +304,10 @@ def scene(nenv, case='shared'):
         occupied.fill(False)
     elif case == 'rebound':
         weights[:] = [0, 1]
+    elif case == 'subnormal':
+        # node 2, in the stencils of all three points, holds 2**-130 kg with momentum of a unit-scale velocity: empty
+        mass[:, 2] = 2.**-130
+        args['grid_momentum'][:, 2] = np.float32(2.**-130) * np.float32([.5, -.25, 1])
     else:
         assert case == 'shared'
     for name in ('local_velocity', 'point_velocity', 'impulse', 'particle_impulse', 'reaction'):
@@ -333,7 +337,7 @@ def numpy_ref(data, bindings=BINDINGS):
 def check(data, actual, expected):
     np.testing.assert_array_equal(actual.no_response, expected.no_response, strict=True)
     fixed = data.valid & (data.inv_mass == 0)
-    unused = ~data.grid_valid | (data.grid_mass == 0)
+    unused = ~data.grid_valid | (data.grid_mass <= np.finfo(np.float32).tiny)
     worst = (0., '', 0)
     for name, reference in zip(Exchange._fields[:-1], expected[:-1], strict=True):
         value = getattr(actual, name)
@@ -414,7 +418,11 @@ def grouped(run, nenv):
 @pytest.mark.parametrize('case', CASES)
 def test_exchange(case):
     data = scene(7, case)
-    simulate(specialize(data), data)
+    actual = simulate(specialize(data), data)
+    if case == 'subnormal':
+        np.testing.assert_array_equal(actual.grid_impulse[:, 2], 0)
+        np.testing.assert_array_equal(actual.grid_velocity[:, 2], 0)
+        assert np.any(actual.impulse)
 
 
 @pytest.mark.simulator
@@ -443,3 +451,21 @@ def test_recoil():
 @pytest.mark.simulator
 def test_grouped_tail():
     grouped(simulate, 2049)
+
+
+def test_reference_subnormal_node_mass():
+    """A node of mass at or below the smallest normal float32 is unoccupied (``mpm_grid_update.static.held``): no
+    point shares an impulse with it. The reference had let its inverse mass overflow the effective inverse mass
+    (zero impulse for every point on it); the kernel had multiplied its momentum by a reciprocal that overflows (inf
+    and NaN velocities). The simulator case 'subnormal' checks the device (2026-12-28)."""
+    data = _scene(np.float32, 7)
+    # node 1, in the stencils of all four points, holds 2**-130 kg with momentum of a unit-scale velocity
+    data['grid_mass'][:, 1] = 2.**-130
+    data['grid_momentum'][:, 1] = np.float32(2.**-130) * np.float32([.5, -.25, 1])
+    result = mpm_pbd_exchange(**data)
+    np.testing.assert_array_equal(result.grid_impulse[:, 1], 0)
+    np.testing.assert_array_equal(result.grid_velocity[:, 1], 0)
+    assert not result.no_response.all()
+    assert np.all(np.any(result.impulse, axis=-1)[~result.no_response])
+    for field in result:
+        assert np.isfinite(field).all()

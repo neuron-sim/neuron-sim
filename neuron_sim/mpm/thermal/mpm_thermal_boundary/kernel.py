@@ -9,6 +9,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.primitives.prim_recip import emit_recip_or
 from neuron_sim.types import Binding, make_data_class
@@ -46,8 +47,8 @@ def _sum(cx, src):
     return total
 
 
-def _positive(cx, value):
-    zero = cx.binary('fill', value, 0.)
+def _positive(cx, value, floor=0.):
+    zero = cx.binary('fill', value, floor)
     result = cx.binary('greater', value, zero)
     cx.release(zero)
     return result
@@ -202,7 +203,9 @@ def emit(cx, shape):
     nodes = prod(shape)
     safe, amount = _deposit(cx, nodes)
     capacity = fields['grid_capacity']
-    occupied = _positive(cx, capacity)
+    # a node capacity at or below the smallest normal float32 is empty (mpm_grid_update.static.held): its reciprocal
+    # is inf
+    occupied = _positive(cx, capacity, NODE_TINY)
     inverse = emit_recip_or(cx, capacity, occupied, 0., seed=_vector_recip, steps=0)
     cx.issue('mul', fields['grid_temperature'], fields['grid_heat'], inverse)
     pinned, source = _faces(cx, shape, occupied)

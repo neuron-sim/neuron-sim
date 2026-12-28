@@ -9,6 +9,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.mpm.thermal.mpm_heat_capacity_curve import kernel as curve
 from neuron_sim.pbd.scheduling.pbd_frame_history import kernel as history
@@ -85,8 +86,8 @@ def _sum_rows(cx, matrix):
     return total
 
 
-def _positive(cx, value):
-    zero = cx.binary('fill', value, 0.)
+def _positive(cx, value, floor=0.):
+    zero = cx.binary('fill', value, floor)
     result = cx.binary('greater', value, zero)
     cx.release(zero)
     return result
@@ -156,7 +157,9 @@ def emit(cx, model):
     heat = _columns(cx, contribution, temperature)
     grid_heat = _sum_rows(cx, heat)
     _release(cx, deposited, temperature, heat)
-    occupied = _positive(cx, grid_capacity)
+    # a node capacity at or below the smallest normal float32 is empty (mpm_grid_update.static.held): its reciprocal
+    # is inf
+    occupied = _positive(cx, grid_capacity, NODE_TINY)
     inverse = emit_recip_or(cx, grid_capacity, occupied, 0., seed=_exact, steps=0)
     initial = cx.binary('mul', grid_heat, inverse)
 

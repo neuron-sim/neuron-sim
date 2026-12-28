@@ -7,6 +7,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.primitives.prim_recip import emit_recip_or
 from neuron_sim.types import Binding, make_data_class
@@ -72,11 +73,11 @@ def emit(cx, faces):
     def total(source):
         return custom('total', source, (1, 1))
 
-    def positive(source):
-        return op('le', op('le', source, 0.), 0.)
+    def positive(source, floor=0.):
+        return op('le', op('le', source, floor), 0.)
 
-    def inverse(source):
-        return keep(emit_recip_or(cx, source, positive(source), 0.,
+    def inverse(source, floor=0.):
+        return keep(emit_recip_or(cx, source, positive(source, floor), 0.,
                                   seed=lambda ctx, value: ctx.binary('recip_exact', value), steps=0))
 
     def retain(*tiles):
@@ -114,7 +115,9 @@ def emit(cx, faces):
         matches.append(match)
         for dest, values in ((capacity, portions), (heat, energy)):
             cx.issue('copy', dest.rows(node, 1), total(op('mul', match, values)))
-    grid_inverse = inverse(capacity)
+    # a node capacity at or below the smallest normal float32 is empty (mpm_grid_update.static.held): its reciprocal
+    # is inf
+    grid_inverse = inverse(capacity, NODE_TINY)
     initial = op('mul', heat, grid_inverse)
     retain(capacity, heat, initial, grid_inverse, fractions, *matches)
 
@@ -151,7 +154,7 @@ def emit(cx, faces):
         distance = op('mul', op('abs', op('sub', center, position)), radius_inverse)
         hats = op('offset', op('scale', distance, -1.), 1.)
         tent = keep(cx.select(positive(hats), hats, 0.))
-        overlap = op('mul', usable, expand(positive(capacity.rows(node, 1)), samples))
+        overlap = op('mul', usable, expand(positive(capacity.rows(node, 1), NODE_TINY), samples))
         for axis in range(3):
             cx.issue('mul', overlap, overlap, tent.cols(axis))
         cx.issue('copy', coverage.cols(node), overlap)

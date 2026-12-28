@@ -5,6 +5,7 @@ from typing import NamedTuple
 import numpy as np
 
 from neuron_sim.mpm.core.mpm_grid_to_particle.reference import mpm_grid_to_particle
+from neuron_sim.mpm.core.mpm_grid_update.static import held
 
 
 class ActiveGrid(NamedTuple):
@@ -24,7 +25,10 @@ def run(mass, velocity, material, node_coord, weight, particle_valid, neighbor_v
     Mass, material and particle_valid have shape (env, particle); weight and
     neighbor_valid append a slot axis. Velocity and integer node_coord append
     xyz to mass and weight respectively. Only enabled, positive mass/weight
-    entries participate. Weights are not renormalized.
+    entries participate. Weights are not renormalized. A node of mass at or
+    below the smallest normal number of the dtype is empty
+    (``mpm_grid_update.static.held``: its reciprocal is inf on the device):
+    velocity 0.
 
     node_key has shape (env, capacity, 4); only the first count rows are live.
     node_index maps slots to local rows (-1 if inactive). revoked is a mask
@@ -87,6 +91,6 @@ def run(mass, velocity, material, node_coord, weight, particle_valid, neighbor_v
     np.add.at(grid_mass, target, amount)
     np.add.at(momentum, target, amount[:, None] * velocity[env, particle])
     speed = np.zeros_like(momentum)
-    np.divide(momentum, grid_mass[..., None], out=speed, where=grid_mass[..., None] > 0)
+    np.divide(momentum, grid_mass[..., None], out=speed, where=held(grid_mass)[..., None])
     recovered = mpm_grid_to_particle(speed, node_index, weight, particle_valid, active)
     return ActiveGrid(node_key, node_index, count, revoked, grid_mass, momentum, speed, recovered)

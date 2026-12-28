@@ -10,6 +10,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.primitives.chol import kernel as _chol
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.primitives.vector_math import kernel as _math
@@ -67,8 +68,8 @@ def _where(cx, mask, value, other=0.):
     return result
 
 
-def _positive(cx, value):
-    return cx.binary('greater', value, cx.binary('fill', value, 0.))
+def _positive(cx, value, floor=0.):
+    return cx.binary('greater', value, cx.binary('fill', value, floor))
 
 
 def _basis(cx, point, enabled, inv_spacing):
@@ -125,7 +126,8 @@ def _exchange(cx, corners, inverse):
         cx.issue('add', momentum, momentum, contribution)
         cx.release(contribution)
         cx.release(amount)
-    occupied = _positive(cx, grid_mass)
+    # a node at or below the smallest normal float32 is empty (mpm_grid_update.static.held): its reciprocal is inf
+    occupied = _positive(cx, grid_mass, NODE_TINY)
     inv_grid = emit_recip_or(cx, grid_mass, occupied, 0.)
     grid = _product(cx, momentum, inv_grid)
     updated = op('copy', fields['cloth_velocity'])

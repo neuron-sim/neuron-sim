@@ -281,6 +281,11 @@ def _case(case, nenv):
         end = END._replace(quat=(.8, 0., .6, 0.))
         affine[:, 1] *= -1
         mass[:, 2] *= 2
+    elif case == 'subnormal':
+        # particles of 2**-60 kg or less 2**-12 cells past a half-node on every axis: the far node gets quadratic
+        # weights 0.5 (2**-12)**2 per axis, 2**-75 in all, and a subnormal mass
+        position[:] = np.array([.5, .25, 1.], np.float32) + np.float32(2.**-12) * np.array(GRID.spacing, np.float32)
+        mass *= np.float32(2.**-61)
     elif case == 'batch':
         origin = np.stack(((env % 7) * .125, (env % 5) * .0625, env / 256), axis=1)
         frame = KERNEL_STATIC._replace(origin=origin, velocity=origin * .25, omega=origin * -.125)
@@ -385,7 +390,7 @@ def _execute(kernel, launch, inputs):
 
 
 @pytest.mark.parametrize('case,nenv', [('translation', 1), ('rotation', 7), ('affine', 1), ('boundary', 7),
-                                       ('inactive', 1), ('oblique', 7), ('batch', 129)])
+                                       ('inactive', 1), ('oblique', 7), ('batch', 129), ('subnormal', 7)])
 def test_transfer(kernel, launch, case, nenv):
     inputs = _case(case, nenv)
     result = _execute(kernel, launch, inputs)
@@ -397,6 +402,27 @@ def test_transfer(kernel, launch, case, nenv):
         np.testing.assert_array_equal(result.relative_affine_new[:, 1], 0)
     if case == 'affine':
         np.testing.assert_allclose(result.relative_affine_new, inputs[3], atol=LIMIT, rtol=LIMIT)
+    if case == 'subnormal':
+        subnormal = (result.grid_mass > 0) & (result.grid_mass <= np.finfo(np.float32).tiny)
+        assert subnormal.sum() == nenv
+        np.testing.assert_array_equal(result.grid_velocity[subnormal], 0)
+
+
+def test_reference_subnormal_node_mass():
+    """A node of mass at or below the smallest normal float32 is empty (``mpm_grid_update.static.held``): velocity 0,
+    and the fit is finite. The kernel multiplied its momentum by a reciprocal that overflows (an infinite grid
+    velocity, sampled into the particles); the kernel case 'subnormal' checks the device (2026-12-28)."""
+    spacing = np.array([1, .5, 2], np.float32)
+    position = np.tile(np.array([.5, .25, 1.], np.float32) + np.float32(2.**-12) * spacing, (3, 4, 1))
+    mass = np.tile(np.array([1, 2, .75, 1.25], np.float32) * np.float32(2.**-61), (3, 1))
+    velocity = np.tile(np.array([.125, -.25, .5], np.float32), (3, 4, 1))
+    affine = np.broadcast_to(np.float32(.25) * np.eye(3, dtype=np.float32), (3, 4, 3, 3)).copy()
+    result = run(position, mass, velocity, affine, mass > 0, KERNEL_STATIC, END, spacing, (3, 3, 3), np.float32(.03))
+    subnormal = (result.grid_mass > 0) & (result.grid_mass <= np.finfo(np.float32).tiny)
+    assert subnormal.sum() == 3
+    np.testing.assert_array_equal(result.grid_velocity[subnormal], 0)
+    for field in result:
+        assert np.isfinite(field).all()
 
 
 def test_rebind_frames_and_particles(kernel, launch):

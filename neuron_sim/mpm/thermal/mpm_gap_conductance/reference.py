@@ -5,6 +5,8 @@ from typing import NamedTuple
 
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import held
+
 
 class GapHeat(NamedTuple):
     grid_capacity: np.ndarray
@@ -56,6 +58,8 @@ def run(mass, specific_heat, temperature, material, valid, node_index, weight, n
     Resistances are in K/W including area. Zero area, missing capacity, disabled
     or identical endpoints give infinite interface resistance and zero transfer.
     Zero thickness costs nothing; zero conductivity through a finite layer insulates.
+    A capacity at or below the smallest normal number of the dtype is missing
+    (``mpm_grid_update.static.held``: its reciprocal is inf on the device).
     """
     dtype = mass.dtype
     if dtype not in (np.float32, np.float64) or any(
@@ -97,7 +101,7 @@ def run(mass, specific_heat, temperature, material, valid, node_index, weight, n
     enthalpy = np.zeros_like(capacity)
     np.add.at(capacity, address, amount)
     np.add.at(enthalpy, address, amount * temperature[env, particle])
-    initial = np.divide(enthalpy, capacity, out=np.zeros_like(capacity), where=capacity > 0)
+    initial = np.divide(enthalpy, capacity, out=np.zeros_like(capacity), where=held(capacity))
 
     edges = interface.shape[:2]
     batch, index = np.nonzero(np.broadcast_to(interface_valid, edges))
@@ -106,7 +110,7 @@ def run(mass, specific_heat, temperature, material, valid, node_index, weight, n
         raise IndexError('interface address out of range')
     endpoints = np.zeros((*edges, 2), dtype=np.intp)
     endpoints[batch, index] = ends[..., 0].astype(np.intp) * grid[2] + ends[..., 1].astype(np.intp)
-    occupied = capacity[batch[:, None], ends[..., 0], ends[..., 1]] > 0
+    occupied = held(capacity[batch[:, None], ends[..., 0], ends[..., 1]])
     active = np.zeros(edges, dtype=bool)
     active[batch, index] = occupied.all(axis=1) & np.any(ends[:, 0] != ends[:, 1], axis=1)
 
@@ -132,7 +136,7 @@ def run(mass, specific_heat, temperature, material, valid, node_index, weight, n
     np.divide(depth, area[..., None] * bulk, out=layers, where=active[..., None] & (bulk > 0))
     conductance = 1 / (surface + layers.sum(axis=-1))
     flow, net = _exchange(capacity, initial, endpoints, conductance, dt)
-    delta = np.divide(net, capacity, out=np.zeros_like(net), where=capacity > 0)
+    delta = np.divide(net, capacity, out=np.zeros_like(net), where=held(capacity))
     increment = np.zeros_like(temperature)
     np.add.at(increment, (env, particle), fraction * delta[address])
     updated = temperature.copy()

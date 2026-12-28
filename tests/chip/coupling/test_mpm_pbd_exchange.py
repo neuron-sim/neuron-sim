@@ -3,6 +3,8 @@ coupled step of the joined mpm-pbd link with the term.
 
 Inputs, NumPy reference and comparison (tolerances included) are those of the simulator tests; see
 tests/support/chip_rerun.py for how the launches reach the device.
+
+Includes the subnormal case of 2026-12-28 (``mpm_grid_update.static.held``): test_exchange case 'subnormal'.
 """
 
 import pytest

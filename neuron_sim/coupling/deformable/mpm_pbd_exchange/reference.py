@@ -4,6 +4,8 @@ from typing import NamedTuple
 
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import held
+
 
 class Exchange(NamedTuple):
     grid_momentum: np.ndarray
@@ -27,7 +29,9 @@ def mpm_pbd_exchange(timestep, grid_mass, grid_momentum, grid_valid, position, v
     Each (E,C) point has grid slots (E,C,S) and shared distinct particle
     indices (C,B) with barycentric weights (E,C,B). Merge repeated grid
     indices and normalize surviving positive-mass support once for both
-    gather and scatter. Local and point velocities are pre-impulse samples.
+    gather and scatter; a node of mass at or below the smallest normal number
+    of the dtype is unoccupied (``mpm_grid_update.static.held``: its inverse
+    mass overflows). Local and point velocities are pre-impulse samples.
     The point receives (local - point)/(effective inverse mass + compliance/dt²).
     Particle impulse excludes the share delivered to fixed supports (reaction).
     Unsupported points report no_response. Unoccupied nodes retain input
@@ -65,7 +69,7 @@ def mpm_pbd_exchange(timestep, grid_mass, grid_momentum, grid_valid, position, v
     if np.any(np.abs(weights[active].sum(axis=1) - 1) > bindings.shape[1] * np.finfo(dtype).eps):
         raise ValueError('binding weights must sum to one')
 
-    occupied = grid_valid & (grid_mass > 0)
+    occupied = grid_valid & held(grid_mass)
     momentum = grid_momentum.copy()
     grid_delta = np.zeros_like(momentum)
     dynamic = valid & (inv_mass > 0)

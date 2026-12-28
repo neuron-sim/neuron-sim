@@ -22,12 +22,15 @@ def mpm_gradient_fit(position, grid_position, grid_velocity, node_index, weight,
 
     Particle and grid vectors have shapes (env, particle, 3) and (env, node, 3).
     Local indices, weights and neighbor masks append a slot axis to particle_valid.
-    Supply grid activity in neighbor_valid. Only enabled positive-weight slots
-    participate; valid means translation support, not necessarily full rank.
+    Supply grid activity in neighbor_valid. Only enabled slots of weight above
+    the smallest normal number of the dtype participate; valid means
+    translation support, not necessarily full rank.
 
     projector selects the observable spatial subspace of the centered weighted
-    design (singular values above max(3, count) * eps * largest). L vanishes on
-    its complement. Residual is the weighted RMS Euclidean velocity error.
+    design (singular values above max(3, count) * eps * largest, with a square
+    above the smallest normal number). L vanishes on its complement. The two
+    floors keep the device's reciprocals of the largest weight and of the
+    squared singular values finite (a subnormal one's reciprocal is inf). Residual is the weighted RMS Euclidean velocity error.
     Empty support gives zero fit and unchanged F. Scalar or per-environment dt
     advances F by left multiplication with I + dt L, including partial fits.
     """
@@ -52,7 +55,8 @@ def mpm_gradient_fit(position, grid_position, grid_velocity, node_index, weight,
         raise ValueError('inconsistent neighbor fields')
 
     step = np.broadcast_to(np.asarray(dt, dtype=dtype), (len(position),))
-    active = particle_valid[..., None] & neighbor_valid & (weight > 0)
+    tiny = np.finfo(dtype).tiny
+    active = particle_valid[..., None] & neighbor_valid & (weight > tiny)
     valid = active.any(axis=-1)
     result = Fit(active, valid, np.zeros(valid.shape, np.int32), np.zeros_like(deformation_gradient),
                  np.zeros_like(deformation_gradient), np.zeros_like(position), deformation_gradient.copy(),
@@ -82,7 +86,7 @@ def mpm_gradient_fit(position, grid_position, grid_velocity, node_index, weight,
     scale = np.sqrt(weights[..., None])
     left, singular, axes = np.linalg.svd(scale * distance, full_matrices=False)
     size = np.maximum(3, mask.sum(axis=1, keepdims=True)).astype(dtype)
-    keep = singular > size * np.finfo(dtype).eps * singular[:, :1]
+    keep = (singular > size * np.finfo(dtype).eps * singular[:, :1]) & (singular**2 > tiny)
     inverse = np.divide(1, singular, out=np.zeros_like(singular), where=keep)
     slope = ((scale * change).swapaxes(1, 2) @ left * inverse[:, None, :]) @ axes
     result.rank[valid] = keep.sum(axis=1)

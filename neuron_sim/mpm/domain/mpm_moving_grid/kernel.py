@@ -10,6 +10,7 @@ import numpy as np
 
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.primitives.vector_math import kernel as _math
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.primitives.prim_recip import emit_recip_or
 from neuron_sim.primitives.prim_rsqrt import emit_rsqrt
 from neuron_sim.types import Binding
@@ -80,11 +81,17 @@ def _sum(cx, value):
     return result
 
 
-def _positive(cx, value):
-    zero = cx.binary('fill', value, 0.)
+def _positive(cx, value, floor=0.):
+    zero = cx.binary('fill', value, floor)
     mask = cx.binary('greater', value, zero)
     cx.release(zero)
     return mask
+
+
+def _held(cx, mass):
+    """Nodes above the smallest normal float32 (``mpm_grid_update.static.held``); the others are empty, as the
+    reciprocal of a subnormal mass is inf."""
+    return _positive(cx, mass, NODE_TINY)
 
 
 def _live(cx):
@@ -218,7 +225,7 @@ def _scatter(cx, index, delta, active):
             target = mass if not channel else momentum.cols(channel - 1)
             cx.issue('mul', selected, mask, value)
             _issue(cx, 'deposit', target.rows(node, 1), selected)
-    inverse = emit_recip_or(cx, mass, _positive(cx, mass), 0.)
+    inverse = emit_recip_or(cx, mass, _held(cx, mass), 0.)
     cx.issue('mul', fields['grid_velocity'], momentum, _expand(cx, inverse, mass.shape[0], 3))
 
 

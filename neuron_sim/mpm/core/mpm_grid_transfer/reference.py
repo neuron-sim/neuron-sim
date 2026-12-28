@@ -6,6 +6,7 @@ from typing import NamedTuple
 import numpy as np
 
 from neuron_sim.mpm.core.mpm_grid_to_particle.reference import mpm_grid_to_particle
+from neuron_sim.mpm.core.mpm_grid_update.static import held
 
 
 class GridTransfer(NamedTuple):
@@ -58,7 +59,7 @@ def _sample(position, valid, origin, spacing, shape, mass, velocity):
     corners = np.indices((2, 2, 2)).reshape(3, 8).T
     nodes = base[..., None, :] + corners
     index = np.ravel_multi_index(np.moveaxis(nodes, -1, 0), shape, mode='clip')
-    occupied = mass[np.arange(len(mass))[:, None, None], index] > 0
+    occupied = held(mass[np.arange(len(mass))[:, None, None], index])
     support = inside[..., None] & occupied & (nodes <= last).all(axis=-1)
     weight = np.where(corners, fraction, 1 - fraction).prod(axis=-1)
     weight = np.where(support, weight, 0)
@@ -117,7 +118,7 @@ def run(mass, momentum, source_valid, target_valid, source_shape, target_shape,
     np.add.at(grid_mass, receiver, weight * mass[donor])
     np.add.at(grid_momentum, receiver, weight[:, None] * momentum[donor])
     velocity = np.zeros_like(grid_momentum)
-    np.divide(grid_momentum, grid_mass[..., None], out=velocity, where=grid_mass[..., None] > 0)
+    np.divide(grid_momentum, grid_mass[..., None], out=velocity, where=held(grid_mass)[..., None])
     updated, sampled = _sample(position, particle_valid, origin, spacing if to_fine else 2 * spacing,
                                target, grid_mass, velocity)
     moved = total > 0

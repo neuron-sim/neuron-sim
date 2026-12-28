@@ -9,6 +9,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.runtime import conv
 from neuron_sim.primitives.vector_math import kernel as _math
 from neuron_sim.primitives.prim_recip import emit_recip
@@ -194,12 +195,15 @@ def _exchange(data, fluid, solid, grid, out):
         mass = mass + deposit
         momentum = _add(momentum, _scale(vel, deposit))
     out['grid_mass'], out['grid_momentum'] = [mass], momentum
-    inverse = mass.inv()
+    # a node at or below the smallest normal float32 is empty (mpm_grid_update.static.held): its reciprocal is inf
+    occupied = mass.gt(NODE_TINY)
+    inverse = occupied.pick(Value(mass.cx, emit_recip(mass.cx, occupied.pick(mass, 1.).tile)))
     velocity = _scale(momentum, inverse)
+    available = occupied.pick(mass)
     shares = []
     load = mass.op('fill', 0.)
     for pos, _, _, active in fluid:
-        raw = _basis(pos, active, grid) * mass
+        raw = _basis(pos, active, grid) * available
         total = raw.total()
         share = raw * total.inv()
         load = load + share
@@ -221,10 +225,10 @@ def _exchange(data, fluid, solid, grid, out):
             out['exchange.' + key].extend(vector)
     before = _add(momentum, reaction)
     out['exchange.grid_impulse'], out['exchange.grid_momentum'] = reaction, before
-    return updated, weights, mass, inverse, before
+    return updated, weights, mass, occupied, inverse, before
 
 
-def _planes(data, walls, nodes, mass, inverse, before, weights, reactions, out):
+def _planes(data, walls, nodes, mass, occupied, inverse, before, weights, reactions, out):
     corrected = before
     for slot, (point, normal, center, linear, spin, enabled, owners) in enumerate(walls):
         arm = _sub(nodes, center)
@@ -233,7 +237,7 @@ def _planes(data, walls, nodes, mass, inverse, before, weights, reactions, out):
         gap = _dot(_sub(nodes, point), unit)
         relative = _sub(_scale(corrected, inverse), wall)
         inward = -_dot(relative, unit)
-        hit = enabled * data['plane_enabled'][slot] * mass.gt() * inward.gt() * (1 - gap.gt(data['distance'][slot]))
+        hit = enabled * data['plane_enabled'][slot] * occupied * inward.gt() * (1 - gap.gt(data['distance'][slot]))
         tangent = _add(relative, _scale(unit, inward))
         speed = _dot(tangent, tangent).root()
         remain = speed - data['friction'][slot] * inward
@@ -444,9 +448,9 @@ def emit(cx, data, indices):
     walls = _walls(cx, data, zero, out)
     sph = [((zero,) * 3, (zero,) * 3)] * len(data['body_mass'])
     mpm = sph.copy()
-    velocity, weights, mass, inverse, before = _exchange(data, fluid, solid, grid, out)
+    velocity, weights, mass, occupied, inverse, before = _exchange(data, fluid, solid, grid, out)
     _fluid(data, fluid, velocity, walls, sph, zero, out)
-    _planes(data, walls, nodes, mass, inverse, before, weights, mpm, out)
+    _planes(data, walls, nodes, mass, occupied, inverse, before, weights, mpm, out)
     step = data['dt'][0]
     inv_step = step.inv()
     for body, (fluid_load, grid_load) in enumerate(zip(sph, mpm, strict=True)):

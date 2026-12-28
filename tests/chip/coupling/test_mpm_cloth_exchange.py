@@ -9,6 +9,8 @@ float64 reference there is 0.049105734: the chip is 0.5 bounds from it, the floa
 divides an impulse by that small mass and subtracts it from a velocity of the same size, and the float32 reference
 departs from the float64 one by up to 12.9 bounds at such nodes, so the simulator test measures each value from
 the float64 reference with the float32 reference's own distance added to the bound (``_check``).
+
+Includes the subnormal case of 2026-12-28 (``mpm_grid_update.static.held``): test_subnormal_node_mass.
 """
 
 import pytest

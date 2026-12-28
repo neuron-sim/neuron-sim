@@ -8,6 +8,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.mpm.thermal.mpm_phase_enthalpy.kernel import _execute, _inverse, _phase
 from neuron_sim.types import Binding, make_data_class
@@ -83,8 +84,8 @@ def _release(cx, *tiles):
         cx.release(tile)
 
 
-def _positive(cx, value):
-    zero = cx.binary('fill', value, 0.)
+def _positive(cx, value, floor=0.):
+    zero = cx.binary('fill', value, floor)
     result = cx.binary('greater', value, zero)
     cx.release(zero)
     return result
@@ -219,7 +220,8 @@ def _settle(cx, spec):
     fields = cx.fields
     mass, initial, temperature, source, reaction, change, external = (fields[name] for name in BINDING.writes[:7])
     updated, final = fields['grid_enthalpy_new'], fields['grid_temperature_new']
-    occupied = _positive(cx, mass)
+    # a node at or below the smallest normal float32 is empty (mpm_grid_update.static.held): its reciprocal is inf
+    occupied = _positive(cx, mass, NODE_TINY)
     target, pinned, commit = _requests(cx, spec, occupied)
     props = []
     for name in BINDING.reads[7:11]:

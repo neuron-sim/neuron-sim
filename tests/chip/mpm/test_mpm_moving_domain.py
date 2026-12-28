@@ -1,4 +1,8 @@
-"""The simulator kernel cases of mpm_moving_domain, launched on the NeuronCore."""
+"""The simulator kernel cases of mpm_moving_domain, launched on the NeuronCore.
+
+Includes the subnormal cases of 2026-12-28 (``mpm_grid_update.static.held``): test_transfer case 'subnormal' (a node
+of 2**-136 kg).
+"""
 
 import pytest
 

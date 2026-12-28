@@ -38,6 +38,20 @@ def scene(count):
     return state
 
 
+def subnormal_scene(count):
+    """Add a particle of 2**-61 kg 2**-12 cells past the half-node (5.5, .5, .5) on every axis: node (7, 2, 2) gets
+    quadratic weights 0.5 (2**-12)**2 per axis and a subnormal mass of 2**-136 kg."""
+    state = scene(count)
+    state['grid_shape'] = (8, 3, 3)
+    light = np.repeat(np.array([[[5.5 + 2.**-12, .5 + 2.**-12, .5 + 2.**-12]]], np.float32), count, axis=0)
+    state['position'] = np.concatenate([state['position'], light], axis=1)
+    speed = np.repeat(np.array([[[.5, -.75, .25]]], np.float32), count, axis=0)
+    state['velocity'] = np.concatenate([state['velocity'], speed], axis=1)
+    state['mass'] = np.concatenate([state['mass'], np.full((count, 1), 2.**-61, np.float32)], axis=1)
+    state['valid'] = np.ones((count, 3), bool)
+    return state
+
+
 def check(actual, expected, path=''):
     assert actual._fields == expected._fields
     worst = (0., '')
@@ -105,11 +119,12 @@ def launch(request, monkeypatch, tmp_path):
 @pytest.mark.parametrize('case,count', [
     ('shared', 1), ('reverse', 7), ('empty', 1), ('fixed', 7), ('coincident', 1),
     ('dual', 7), ('isolated', 129), ('crossing', 7), ('zero_grid', 1), ('two_bodies', 7), ('still', 1),
+    ('subnormal', 7),
 ])
 def test_step(launch, case, count):
     from neuron_sim.coupling.deformable.mpm_cable_body import kernel as device
 
-    state = scene(count)
+    state = subnormal_scene(count) if case == 'subnormal' else scene(count)
     if case == 'zero_grid':
         state['grid_shape'] = (0, 3, 3)
     elif case == 'still':
@@ -183,6 +198,11 @@ def test_step(launch, case, count):
             np.testing.assert_array_equal(actual.node_impulse[rows, untouched], 0)
             assert np.all(np.linalg.norm(actual.sample_impulse[state['sample_valid']], axis=-1) > 0)
             assert not np.array_equal(actual.grid_mass[0], actual.grid_mass[-1])
+        elif case == 'subnormal':
+            node = np.ravel_multi_index((7, 2, 2), state['grid_shape'])
+            assert np.all((actual.grid_mass[:, node] > 0) & (actual.grid_mass[:, node] <= np.finfo(np.float32).tiny))
+            np.testing.assert_array_equal(actual.free_velocity[:, node], 0)
+            assert np.all(np.linalg.norm(actual.sample_impulse, axis=-1) > 0)
         elif case == 'crossing':
             if frame == 0:
                 assert np.all(actual.sample_position[:, 0, 0] < 1.5)
@@ -456,6 +476,19 @@ def test_three_way_balance(dtype, supported):
     residuals = np.stack([particle_change.sum(axis=0) + solid, grid_change.sum(axis=0) + solid, angular])
     ratio = abs(residuals).max() / (16 * np.finfo(dtype).eps)
     assert ratio <= 1
+
+
+def test_reference_subnormal_node_mass():
+    """A node of mass at or below the smallest normal float32 is empty (``mpm_grid_update.static.held``): free
+    velocity 0. The kernel multiplied its momentum by a reciprocal that overflows and spread the infinite velocity
+    to every sample, the cable, the body and the particles; test_step's case 'subnormal' checks the device
+    (2026-12-28)."""
+    state = subnormal_scene(7)
+    result = reference.run(**state)
+    node = np.ravel_multi_index((7, 2, 2), state['grid_shape'])
+    assert np.all((result.grid_mass[:, node] > 0) & (result.grid_mass[:, node] <= np.finfo(np.float32).tiny))
+    np.testing.assert_array_equal(result.free_velocity[:, node], 0)
+    np.testing.assert_array_equal(result.grid_velocity[:, node], 0)
 
 
 @pytest.mark.parametrize('case', ['zero_grid', 'zero_speed', 'no_overlap'])

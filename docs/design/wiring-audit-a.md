@@ -517,3 +517,9 @@ How the class-a operators are reached (first edge found from the Sim): in the st
 | `texture_tile_set` | a | in the step via `Options(texture_lookup='tile_set')`; reached: `neuron_sim.render.wiring.texture_tile_set:57 ops.reference("texture_tile_set")` | manifest rule: wired=True |
 | `texture_triplanar` | a | in the step via `Options(texture_lookup='triplanar')`; reached: `neuron_sim.render.wiring.texture_triplanar:59 ops.reference("texture_triplanar")` | manifest rule: wired=True |
 | `two_sided_material` | a | in the step via `Options(two_sided=...)`; reached: `neuron_sim.render.wiring.two_sided_material:93 ops.reference("two_sided_material")` | manifest rule: wired=True |
+
+## Later changes
+
+The table above records the call each operator was reached through when the audit ran; it is not updated.
+
+- 2026-12-28: the `mpm_directional_heat` row cites `neuron_sim.mpm.wiring.mpm_directional_heat:28 ops.reference("mpm_directional_heat")`. That after term now runs `mpm_heat_transfer` and `mpm_directional_heat` with `ops.run(..., device=...)` on the Sim's device (`neuron_sim/mpm/wiring/mpm_directional_heat.py:26` and `:29`), not the host reference. Likewise the `mpm_heat_transfer` row's `sph_mpm_heat_exchange:48 ops.reference("mpm_heat_transfer")` is now `ops.run` (`neuron_sim/coupling/wiring/sph_mpm_heat_exchange.py:49`, `:56`), and its own after term calls `ops.run` too (`neuron_sim/mpm/wiring/mpm_heat_transfer.py:27`). The class of both rows (a) is unchanged.

@@ -5,6 +5,8 @@ from typing import NamedTuple
 
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import held
+
 
 class CableHeat(NamedTuple):
     sample_position: np.ndarray
@@ -37,10 +39,10 @@ def _stencil(index, weight, valid, active, count, occupied=None):
     return env, point, node, value / total[env, point]
 
 
-def _mean_temperature(target, values, weights, total):
+def _mean_temperature(target, values, weights, total, occupied=None):
     baseline = np.full_like(total, np.inf)
     np.minimum.at(baseline, target, values)
-    occupied = total > 0
+    occupied = total > 0 if occupied is None else occupied
     baseline[~occupied] = 0
     excess = np.zeros_like(total)
     np.add.at(excess, target, weights * (values - baseline[target]))
@@ -65,7 +67,9 @@ def exchange(mass, specific_heat, temperature, valid, node_index, weight, neighb
     stay uniform. Sample capacity and temperature interpolate occupied grid
     values before exchange. Sample heat is positive into the cable. Zero capacity
     at any contributing endpoint disables that contact. Feed both updated temperatures
-    and refreshed geometry/stencils into the next step.
+    and refreshed geometry/stencils into the next step. A grid node whose capacity
+    is at or below the smallest normal number of the dtype is empty
+    (``mpm_grid_update.static.held``: its reciprocal is inf on the device).
     """
     dtype = mass.dtype
     fields = specific_heat, temperature, weight, position, cable_capacity, cable_temperature, sample_weight
@@ -104,8 +108,8 @@ def exchange(mass, specific_heat, temperature, valid, node_index, weight, neighb
     amount = share * (mass[batch, particle] * specific_heat[batch, particle])
     capacity = np.zeros((len(mass), count), dtype=dtype)
     np.add.at(capacity, (batch, grid), amount)
-    occupied = capacity > 0
-    initial = _mean_temperature((batch, grid), temperature[batch, particle], amount, capacity)
+    occupied = held(capacity)
+    initial = _mean_temperature((batch, grid), temperature[batch, particle], amount, capacity, occupied)
 
     start, end = edges[sample_edge].T
     segment = position[:, end] - position[:, start]

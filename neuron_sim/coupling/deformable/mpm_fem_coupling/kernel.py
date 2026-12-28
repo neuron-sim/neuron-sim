@@ -5,6 +5,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.mpm.core.mpm_grid_to_particle import kernel as mpm_grid_to_particle
 from neuron_sim.mpm.core.mpm_particle_advection import kernel as mpm_particle_advection
@@ -94,7 +95,8 @@ def _boundary(cx, faces, mobility, zero):
 def _exchange(cx, valid, zero):
     fields = cx.fields
     mass, normal = fields["grid_mass"], fields["normal"]
-    occupied = cx.binary("greater", mass, zero)
+    # a node at or below the smallest normal float32 is empty (mpm_grid_update.static.held): its reciprocal is inf
+    occupied = cx.binary("gt", mass, NODE_TINY)
     inverse = _inverse(cx, mass, occupied)
     cx.issue("mul", valid, valid, occupied)
     total = cx.binary("add", inverse, fields["boundary_inv_mass"])

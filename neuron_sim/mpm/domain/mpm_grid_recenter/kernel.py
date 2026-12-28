@@ -12,6 +12,7 @@ import numpy as np
 
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.primitives.vector_math.kernel import _release
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.primitives.prim_recip import emit_recip_or
 from neuron_sim.types import Binding, make_data_class
 
@@ -175,9 +176,10 @@ def _transfer(cx, model, active, weight, relative):
     amount = cx.select(support, weighted, 0.)
     _release(cx, weighted, zero)
     grid_mass = _sum_rows(cx, amount)
-    zero = cx.binary('fill', grid_mass, 0.)
-    nonempty = cx.binary('greater', grid_mass, zero)
-    cx.release(zero)
+    # a node at or below the smallest normal float32 is empty (mpm_grid_update.static.held): its reciprocal is inf
+    tiny = cx.binary('fill', grid_mass, NODE_TINY)
+    nonempty = cx.binary('greater', grid_mass, tiny)
+    cx.release(tiny)
     inverse = emit_recip_or(cx, grid_mass, nonempty, 0.)
     momentum, velocity = (cx.temp(3, model.nodes) for _ in range(2))
     recovered, fitted = cx.temp(model.nparticle, 3), cx.temp(model.nparticle, 9)

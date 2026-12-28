@@ -8,6 +8,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.primitives.vector_math import kernel as _math
 from neuron_sim.primitives.prim_recip import emit_recip, emit_recip_or
@@ -67,8 +68,8 @@ def _masked(cx, values, mask):
     return result
 
 
-def _positive(cx, values):
-    zero = cx.binary('fill', values, 0.)
+def _positive(cx, values, floor=0.):
+    zero = cx.binary('fill', values, floor)
     result = cx.binary('greater', values, zero)
     cx.release(zero)
     return result
@@ -176,7 +177,9 @@ def emit(cx):
         matches.append(mask)
     grid_capacity = fields['grid_capacity'] = cx.temp(*grid.shape)
     _scatter(cx, grid_capacity, share, matches)
-    occupied = _positive(cx, grid_capacity)
+    # a node capacity at or below the smallest normal float32 is empty (mpm_grid_update.static.held): its reciprocal
+    # is inf
+    occupied = _positive(cx, grid_capacity, NODE_TINY)
     fixed = cx.select(fields['fixed'], occupied, 0.)
     source = cx.select(fixed, fields['fixed_temperature'], grid)
     samples = _gather(cx, source, matches)

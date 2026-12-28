@@ -8,6 +8,8 @@ shared. Invalid particles and points outside the closed grid are inactive.
 
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import held
+
 
 def _stencil(position, valid, origin, spacing, grid_shape):
     dtype = position.dtype
@@ -65,6 +67,9 @@ def particle_to_grid(position, mass, velocity, affine, valid, origin, spacing, g
 def grid_to_particle(position, grid_mass, grid_velocity, valid, origin, spacing, grid_shape):
     """Fit translation and affine (env, particle, 3, 3) to positive-mass nodes.
 
+    A node of mass at or below the smallest normal number of the dtype is
+    empty (``mpm_grid_update.static.held``) and takes no part in the fit.
+
     Center the trilinear weighted least-squares fit on the surviving nodes,
     then evaluate at the particle. On full support this is APIC interpolation.
     The pseudoinverse chooses minimum-norm slopes in cell coordinates (zero
@@ -77,7 +82,7 @@ def grid_to_particle(position, grid_mass, grid_velocity, valid, origin, spacing,
     if grid_mass.dtype != position.dtype or grid_velocity.dtype != position.dtype:
         raise TypeError('grid precision mismatch')
     env = np.arange(len(position))[:, None, None]
-    weight *= grid_mass[env, node] > 0
+    weight *= held(grid_mass[env, node])
     total = weight.sum(axis=-1, keepdims=True)
     np.divide(weight, total, out=weight, where=total > 0)
     samples = np.where(weight[..., None] > 0, grid_velocity[env, node], 0)

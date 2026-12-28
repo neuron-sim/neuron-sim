@@ -409,3 +409,31 @@ def test_missing_limiter(launch, monkeypatch):
     actual = launch(case)
     with pytest.raises(AssertionError, match='flux'):
         _kernel_check(case, actual, reference.run(**case))
+
+
+SUBNORMAL = {'mass': _line([1, .5, 0], [0, 1, 0], mass=(2, 2.**-130, 2)),
+             'stock': _line([2.**-135, 1, 2.**-135], [0, 1, 0])}
+
+
+def test_reference_subnormal_node_mass():
+    """A node phase of mass at or below the smallest normal float32 is empty (``mpm_grid_update.static.held``):
+    fraction 0 and no interface, so its light particle keeps its fraction; a stock that small (phase 0 at nodes 0
+    and 2, which gain) has no loss ratio. The kernel multiplied by reciprocals that overflow (inf and NaN);
+    test_subnormal_node_mass checks the device (2026-12-28)."""
+    tiny = np.finfo(np.float32).tiny
+    result = reference.run(**SUBNORMAL['mass'])
+    assert 0 < result.grid_mass[0, 1, 1] <= tiny
+    np.testing.assert_array_equal(result.grid_fraction[0, 1, 1], 0)
+    assert not result.interface.any() and not result.flux.any()
+    np.testing.assert_array_equal(result.particle_fraction, SUBNORMAL['mass']['fraction'])
+    result = reference.run(**SUBNORMAL['stock'])
+    assert 0 < result.grid_species[0, 0, 0] <= tiny
+    assert (result.particle_fraction[0, ::2] > .1).all()
+    for field in result:
+        assert np.isfinite(field).all()
+
+
+@pytest.mark.parametrize('name', SUBNORMAL)
+def test_subnormal_node_mass(launch, name):
+    case = SUBNORMAL[name]
+    _kernel_check(case, launch(case), reference.run(**case))

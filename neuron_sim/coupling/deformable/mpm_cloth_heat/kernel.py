@@ -11,6 +11,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.mpm.thermal.mpm_heat_capacity_curve import kernel as curves
 from neuron_sim.primitives.vector_math.kernel import emit_cross, emit_dot3
@@ -60,12 +61,12 @@ def _reduce(cx, source, op='sum'):
     return result
 
 
-def _positive(cx, value):
-    return cx.binary('greater', value, cx.binary('fill', value, 0.))
+def _positive(cx, value, floor=0.):
+    return cx.binary('greater', value, cx.binary('fill', value, floor))
 
 
-def _inverse(cx, value):
-    return emit_recip_or(cx, value, _positive(cx, value), 0.)
+def _inverse(cx, value, floor=0.):
+    return emit_recip_or(cx, value, _positive(cx, value, floor), 0.)
 
 
 def _distance(cx, nodes, coord):
@@ -191,10 +192,12 @@ def emit(cx, model, coordinates, bary):
             cx.issue('add', capacity, capacity, deposit)
             temp = cx.select(live, fields['temperature'].rows(particle, 1), 0.)
             cx.issue('add', heat, heat, op('mul_rows', deposit, temp))
-    inverse = _inverse(cx, capacity)
+    # a node capacity at or below the smallest normal float32 is empty (mpm_grid_update.static.held): its reciprocal
+    # is inf
+    inverse = _inverse(cx, capacity, NODE_TINY)
     cloth_inverse = _inverse(cx, fields['cloth_capacity'])
     cx.issue('mul', fields['grid_temperature'], heat, inverse)
-    occupied = _positive(cx, capacity)
+    occupied = _positive(cx, capacity, NODE_TINY)
     for index, triangle in enumerate(model.face):
         with _scratch(cx):
             vertices = tuple(map(int, triangle))

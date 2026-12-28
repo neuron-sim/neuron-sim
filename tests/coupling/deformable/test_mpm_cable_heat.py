@@ -326,6 +326,34 @@ def run(request, tmp_path, monkeypatch):
     return check
 
 
+def _subnormal_case():
+    """Particle 2, of 2**-136 kg, alone on node 3: a subnormal node capacity that sample 2 reaches."""
+    case = _kernel_case(7)
+    case['mass'][:, 2] = 2.**-136
+    return case
+
+
+def test_reference_subnormal_node_capacity():
+    """A node whose capacity is at or below the smallest normal float32 is empty (``mpm_grid_update.static.held``):
+    samples skip it, and its particle keeps its temperature. The kernel's reciprocal of that capacity was inf, and the
+    node's temperature NaN; test_subnormal_node_capacity checks the device (2026-12-28)."""
+    case = _subnormal_case()
+    result = exchange(**case)
+    assert (0 < result.grid_capacity[:, 3]).all() and (result.grid_capacity[:, 3] <= np.finfo(np.float32).tiny).all()
+    np.testing.assert_array_equal(result.grid_temperature[:, 3], 0)
+    np.testing.assert_array_equal(result.particle_temperature[:, 2], case['temperature'][:, 2])
+    assert (result.sample_heat[:, 2] != 0).all()
+    for name in CableHeat._fields:
+        assert np.isfinite(getattr(result, name)).all(), name
+
+
+@pytest.mark.simulator
+def test_subnormal_node_capacity(run):
+    case = _subnormal_case()
+    result = run(case)
+    np.testing.assert_array_equal(result.particle_temperature[:, 2], case['temperature'][:, 2])
+
+
 @pytest.mark.simulator
 def test_shared_endpoints(run):
     result = run(_kernel_case(1))

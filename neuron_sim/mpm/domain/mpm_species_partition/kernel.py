@@ -9,6 +9,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.primitives.prim_recip import emit_recip_or
 from neuron_sim.types import Binding, make_data_class
@@ -66,15 +67,17 @@ def execute_ops(slots, ops):
             _conv.execute_ops(slots, (instruction,))
 
 
-def _positive(cx, value):
-    zero = cx.binary('fill', value, 0.)
+def _positive(cx, value, floor=0.):
+    zero = cx.binary('fill', value, floor)
     mask = cx.binary('greater', value, zero)
     cx.release(zero)
     return mask
 
 
 def _inverse(cx, value):
-    mask = _positive(cx, value)
+    """1 / value of a node mass, stock, room or edge total, 0 at or below the smallest normal float32
+    (``mpm_grid_update.static.held``: the reciprocal of a subnormal value is inf)."""
+    mask = _positive(cx, value, NODE_TINY)
     result = emit_recip_or(cx, value, mask, 0., seed=lambda ctx, tile: ctx.binary('recip_exact', tile), steps=0)
     cx.release(mask)
     return result
@@ -154,7 +157,7 @@ def emit(cx, model, edges):
     release_except(fraction, *shares)
     mass, stock, initial = (fields[name] for name in BINDING.writes[:3])
     cx.issue('mul', initial, stock, _inverse(cx, mass))
-    left, right = _ends(cx, _positive(cx, mass), edges)
+    left, right = _ends(cx, _positive(cx, mass, NODE_TINY), edges)
     interface = cx.binary('mul', left, right)
     cx.issue('copy', fields['interface'], interface)
     conc0, conc1 = _ends(cx, initial, edges)

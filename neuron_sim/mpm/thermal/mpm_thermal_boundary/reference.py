@@ -5,6 +5,8 @@ from typing import NamedTuple
 
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import held
+
 from neuron_sim.mpm.thermal.mpm_heat_transfer.reference import _conduct
 
 
@@ -75,6 +77,9 @@ def run(mass, specific_heat, energy, valid, node_index, weight, neighbor_valid, 
     per environment. The caller chooses a stable explicit step. A particle whose
     energy is not finite takes no part: it keeps its energy and scatters and
     receives nothing, so the other particles step as if it were not valid.
+    A node whose capacity is at or below the smallest normal number of the dtype
+    is empty (``mpm_grid_update.static.held``: its reciprocal is inf on the
+    device): no exchange, no faces.
     """
     dtype = mass.dtype
     if dtype not in (np.float32, np.float64) or any(arr.dtype != dtype for arr in (specific_heat, energy, weight)):
@@ -113,7 +118,7 @@ def run(mass, specific_heat, energy, valid, node_index, weight, neighbor_valid, 
     heat = np.zeros_like(capacity)
     np.add.at(capacity, nodes, amount)
     np.add.at(heat, nodes, fraction * energy[env, particle])
-    occupied = capacity > 0
+    occupied = held(capacity)
     initial = np.divide(heat, capacity, out=np.zeros_like(heat), where=occupied)
     pinned, source, supplied, convected = _faces(
         shape, occupied, initial, dt, enabled, area, flux, convection, ambient, fixed, fixed_temperature)
@@ -126,7 +131,8 @@ def run(mass, specific_heat, energy, valid, node_index, weight, neighbor_valid, 
     final = np.divide(updated, capacity, out=np.zeros_like(heat), where=occupied)
     final[pinned] = source[pinned]
     slot_heat = np.zeros_like(weight)
-    slot_heat[slots] = amount / capacity[nodes] * change[nodes]
+    portion = np.divide(amount, capacity[nodes], out=np.zeros_like(amount), where=occupied[nodes])
+    slot_heat[slots] = portion * change[nodes]
     received = slot_heat.sum(axis=-1)
     result = energy.copy()
     np.add(energy, received, out=result, where=received != 0)

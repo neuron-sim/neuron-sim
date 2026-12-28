@@ -231,6 +231,12 @@ def case(name, nenv):
         index[:, 0, 2] = env[:, 0] % 4
         inputs.update(enabled=((env + np.arange(4)) % 3 != 1)[..., None], dt=(env[:, 0] % 5) * .0625,
                       fixed=((env + np.arange(4)) % 2 == 0)[..., None], fixed_temperature=(env % 9 + 1)[..., None])
+    elif name == 'subnormal':
+        # particle 3 reaches node 7 of a 2 x 2 x 2 grid through a weight of 2**-140 only: a subnormal node capacity
+        # (2**-138 J/K) on six heated faces
+        index[:, 3, 2] = 7
+        weight[:, 3, 2] = 2.**-140
+        inputs.update(grid_shape=(2, 2, 2))
     elif name == 'fractional':
         rng = np.random.default_rng(141)
         mass[:] = rng.uniform(1, 3, mass.shape)
@@ -277,7 +283,7 @@ def compare(actual, expected, inputs):
 @pytest.mark.parametrize('level', ['nki', pytest.param('trn2', marks=pytest.mark.compiled)])
 @pytest.mark.parametrize('name,nenv', [
     ('balance', 1), ('insulated', 1), ('overlap', 7), ('corner', 1), ('zero_step', 7),
-    ('empty', 7), ('poison', 7), ('switch', 7), ('tail', 129), ('fractional', 31),
+    ('empty', 7), ('poison', 7), ('switch', 7), ('tail', 129), ('fractional', 31), ('subnormal', 7),
 ])
 def test_step(level, name, nenv, tmp_path, monkeypatch):
     from neuron_sim.mpm.thermal.mpm_thermal_boundary import kernel as boundary
@@ -316,12 +322,28 @@ def test_step(level, name, nenv, tmp_path, monkeypatch):
             actual = boundary.ThermalBoundary(*(np.concatenate(parts).reshape(-1, *ref.shape[1:])[:nenv]
                                                 for parts, ref in fields))
         compare(actual, expected, inputs)
+        if name == 'subnormal':
+            for field in actual:
+                assert np.isfinite(field).all()
+            np.testing.assert_array_equal(actual.boundary_heat[:, 7], 0)
         if name == 'balance':
             np.testing.assert_array_equal(actual.fixed_heat, [[11, 0]])
             np.testing.assert_array_equal(actual.particle_energy, [[24, 12]])
         if step:
             assert np.any(previous != actual.particle_energy)
         previous = actual.particle_energy
+
+
+def test_reference_subnormal_node_capacity():
+    """A node whose capacity is at or below the smallest normal float32 is empty (``mpm_grid_update.static.held``):
+    no faces, no exchange. Its face heat over that capacity overflowed on every device, and the kernel's reciprocal
+    of it was inf; test_step's 'subnormal' case checks the device (2026-12-28)."""
+    result = numpy_ref.run(**case('subnormal', 7))
+    assert (0 < result.grid_capacity[:, 7]).all() and (result.grid_capacity[:, 7] <= np.finfo(np.float32).tiny).all()
+    np.testing.assert_array_equal(result.boundary_heat[:, 7], 0)
+    np.testing.assert_array_equal(result.slot_heat[:, 3, 2], 0)
+    for field in result:
+        assert np.isfinite(field).all()
 
 
 @pytest.mark.simulator

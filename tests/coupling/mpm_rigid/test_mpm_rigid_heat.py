@@ -217,7 +217,7 @@ def test_dense_balance(dtype, batch):
 
 
 CASES = [('empty', 1), ('shared', 7), ('fixed', 1), ('pose', 7), ('materials', 7), ('two_steps', 7),
-         ('isolated', 7), ('tail', 129), ('clipped', 3), ('node_mask', 7)]
+         ('isolated', 7), ('tail', 129), ('clipped', 3), ('node_mask', 7), ('subnormal', 7)]
 
 
 def _kernel_case(mode, batch):
@@ -279,7 +279,32 @@ def _kernel_case(mode, batch):
         data.dt[2] = 0.
     elif mode == 'node_mask':
         data.grid_valid[::2, 8:] = False
+    elif mode == 'subnormal':
+        # particle 2, of 2**-136 kg, alone on the x = 1 nodes that body 1's sample covers: subnormal node capacities
+        data.mass[:, 2] = 2.**-136
+        data.valid[:, 1] = False
     return model, data
+
+
+def test_reference_subnormal_node_capacity():
+    """A node whose capacity is at or below the smallest normal float32 is empty (``mpm_grid_update.static.held``):
+    samples skip it, and no environment is flagged. Particle 1, of 2**-136 kg, is alone on nodes 2 and 3, which the
+    sample at x = 2 reaches with node 1. Their heat change over that capacity overflowed on every device before, so
+    every environment was flagged and rolled back; test_nki's 'subnormal' case checks the device (2026-12-28)."""
+    case = _reference_case(np.float32, 7)
+    case.update(position=np.tile(np.array([[0, 0, 0], [3, 0, 0]], np.float32), (7, 1, 1)),
+                mass=np.tile(np.array([2, 2.**-136], np.float32), (7, 1)),
+                specific_heat=np.tile(np.array([3, 1], np.float32), (7, 1)),
+                temperature=np.tile(np.array([4, 9], np.float32), (7, 1)), valid=np.ones((7, 2), bool),
+                grid_shape=(4, 1, 1), xpos=np.tile(np.array([[2, 0, 0]], np.float32), (7, 1, 1)))
+    result = run(**case)
+    assert not result.bad.any()
+    small = (result.grid_capacity > 0) & (result.grid_capacity <= np.finfo(np.float32).tiny)
+    assert small[:, 2:].all()
+    assert_array_equal(result.grid_temperature[small], 0)
+    assert_array_equal(result.boundary_heat[small], 0)
+    assert_array_equal(result.particle_temperature[:, 1], case['temperature'][:, 1])
+    assert (result.body_heat != 0).all()
 
 
 def _reference(model, data):

@@ -246,6 +246,14 @@ def _kernel_case(count, case, frame):
         data['mass'][:, 1] = rng.uniform(.5, 4, count)
         data['exposure'] = rng.uniform(0, 1, (count, 4)).astype(np.float32)
         data['ambient'][-1] = 1200
+    elif case == 'subnormal':
+        # particle 3 reaches node 3 through a weight of 2**-140 only: a subnormal node capacity, with a coupling that
+        # underflows to 0
+        data['weight'][:, 3, 1] = 2.**-140
+    elif case == 'subnormal_particle':
+        # particle 3, of 2**-136 kg, alone on node 3: a subnormal particle capacity
+        data['node_index'][:, 3] = [3, 3, -1]
+        data['mass'][:, 3] = 2.**-136
     elif case == 'weak':
         data.update(dt=1e-8, ambient=401, area=1, emissivity=.5)
         data['temperature'].fill(400)
@@ -309,10 +317,25 @@ def _kernel_check(actual, expected, inputs):
             np.testing.assert_array_equal(got[zero].view(np.uint32), ref[zero].view(np.uint32), err_msg=name)
 
 
+def test_reference_subnormal_particle_capacity():
+    """A capacity at or below the smallest normal float32 is empty (``mpm_grid_update.static.held``): the particle of
+    2**-136 kg keeps its temperature and scatters nothing. The kernel's reciprocal of that capacity was inf, and so
+    was the particle's new temperature; of the node capacity plus coupling (case 'subnormal'), NaN. test_boundary's
+    'subnormal' cases check the device (2026-12-28)."""
+    inputs = _kernel_case(7, 'subnormal_particle', 0)
+    result = numpy_ref.run(**inputs)
+    np.testing.assert_array_equal(result.slot_heat[:, 3], 0)
+    np.testing.assert_array_equal(result.particle_temperature[:, 3], inputs['temperature'][:, 3])
+    np.testing.assert_array_equal(result.grid_capacity[:, 3], 0)
+    for name, field in zip(result._fields, result, strict=True):
+        assert np.isfinite(field).all(), name
+
+
 @pytest.mark.simulator
 @pytest.mark.parametrize('level', ['nki', pytest.param('trn2', marks=pytest.mark.compiled)])
 @pytest.mark.parametrize(('case', 'count'), [('shared', 1), ('inactive', 7), ('limited', 1), ('invalid', 7),
-                                            ('disabled', 7), ('weak', 1), ('reverse', 7), ('tail', 129)])
+                                            ('disabled', 7), ('weak', 1), ('reverse', 7), ('tail', 129),
+                                            ('subnormal', 7), ('subnormal_particle', 7)])
 def test_boundary(level, case, count, tmp_path, monkeypatch):
     from neuron_sim.runtime import conv as _conv
     from neuron_sim.mpm.thermal.mpm_radiative_boundary import kernel as radiation

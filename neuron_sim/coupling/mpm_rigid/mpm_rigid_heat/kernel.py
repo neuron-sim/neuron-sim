@@ -10,6 +10,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.primitives.vector_math import kernel as _math
 from neuron_sim.primitives.prim_recip import emit_recip_or
@@ -78,8 +79,8 @@ def _sum_cols(cx, source):
     return result
 
 
-def _positive(cx, value):
-    return cx.binary('greater', value, cx.binary('fill', value, 0.))
+def _positive(cx, value, floor=0.):
+    return cx.binary('greater', value, cx.binary('fill', value, floor))
 
 
 def _matches(cx, ids, count):
@@ -242,7 +243,9 @@ def emit(cx, model, axes):
     always = cx.binary('fill', step, 1.)
     _validate(cx, ok, always, step)
     weights, capacity, grid_capacity, heat = _scatter(cx, axes, fields, ok)
-    occupied = _positive(cx, grid_capacity)
+    # a node capacity at or below the smallest normal float32 is empty (mpm_grid_update.static.held): its reciprocal
+    # is inf
+    occupied = _positive(cx, grid_capacity, NODE_TINY)
     inverse = emit_recip_or(cx, grid_capacity, occupied, 0.)
     initial = cx.binary('mul', heat, inverse)
     change, reaction = _exchange(cx, axes, fields, ok, occupied, initial)

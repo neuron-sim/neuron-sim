@@ -409,3 +409,29 @@ def test_tail_and_random_weights(check, group):
     inputs[3][-1, 1, 2, 0] = -15
     result, _ = check(inputs, 5, group=group)
     assert_array_equal(result.node_key[-1, 2], [0, -15, -1, 128])
+
+
+def _subnormal_frame(nenv=7):
+    """Both particles reach node (0, 0, 0) through a weight 2**-130 only: a node mass of 3 * 2**-130 kg, below the
+    smallest normal float32."""
+    inputs = frame(nenv)
+    inputs[4][:, :, 1] = 2.**-130
+    return inputs
+
+
+def test_reference_subnormal_node_mass():
+    """A node of mass at or below the smallest normal float32 is empty (``mpm_grid_update.static.held``): velocity 0.
+    Its momentum over its mass was finite on the host and inf on the device, whose reciprocal of the mass overflows;
+    test_subnormal_node_mass checks the device (2026-12-28)."""
+    result = numpy_ref.run(*_subnormal_frame(), 2)
+    assert_array_equal(result.grid_mass[:, 1], np.float32(3 * 2.**-130))
+    assert_array_equal(result.grid_velocity[:, 1], 0)
+    assert np.isfinite(result.particle_velocity_new).all()
+
+
+@pytest.mark.simulator
+def test_subnormal_node_mass(check):
+    """The kernel empties the same node; before the rule its velocity was inf, and NaN where the momentum is 0."""
+    actual, _ = check(_subnormal_frame(), 2)
+    assert_array_equal(actual.grid_mass[:, 1], np.float32(3 * 2.**-130))
+    assert_array_equal(actual.grid_velocity[:, 1], 0)

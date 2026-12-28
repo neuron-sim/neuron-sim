@@ -9,6 +9,7 @@ from neuron_sim.coupling.deformable.mpm_cable_exchange.static import TRANSFER_BI
 from neuron_sim.mpm.core import mpm_particle_grid
 from neuron_sim.mpm.core.mpm_affine_transfer.reference import _stencil
 from neuron_sim.mpm.core.mpm_grid_to_particle.reference import mpm_grid_to_particle
+from neuron_sim.mpm.core.mpm_grid_update.static import held
 
 
 class Exchange(NamedTuple):
@@ -32,8 +33,10 @@ def exchange(position, velocity, inv_mass, edges, sample_edge, coordinate, grid_
     Static edges (edge, 2) and sample_edge (sample,) select directed segments.
     Coordinate in [0, 1], validity, gains and limits broadcast to (env, sample).
     Stencil fields are (env, sample, slot); normalize positive valid weights
-    over occupied nodes for both gather and scatter. No support, disabled
-    samples and zero-length segments transfer nothing.
+    over occupied nodes for both gather and scatter; a node of mass at or below
+    the smallest normal number of the dtype is empty
+    (``mpm_grid_update.static.held``: its reciprocal is inf on the device).
+    No support, disabled samples and zero-length segments transfer nothing.
 
     Gains include the time step (impulse per unit speed). Independently cap
     the magnitudes of axial and transverse drag on the cable. Sample vectors
@@ -82,7 +85,7 @@ def exchange(position, velocity, inv_mass, edges, sample_edge, coordinate, grid_
     node = node_index[env, sample, slot]
     if np.any(node < 0) or np.any(node >= grid_mass.shape[1]):
         raise IndexError('active node outside grid')
-    occupied = grid_mass[env, node] > 0
+    occupied = held(grid_mass[env, node])
     weights = weight[env, sample, slot][occupied]
     env, sample, node = env[occupied], sample[occupied], node[occupied]
     total = np.zeros(shape, dtype=dtype)
@@ -115,7 +118,7 @@ def exchange(position, velocity, inv_mass, edges, sample_edge, coordinate, grid_
     updated = velocity.copy()
     updated[~constrained] += node_impulse[~constrained] * inv_mass[~constrained, None]
     grid_updated = grid_velocity.copy()
-    live = grid_mass > 0
+    live = held(grid_mass)
     grid_updated[live] += grid_impulse[live] / grid_mass[live, None]
     return Exchange(sample_position, sample_velocity, material, impulse, grid_impulse, node_impulse,
                     reaction, grid_updated, updated)
@@ -145,6 +148,8 @@ def run(position, mass, velocity, valid, cable_position, cable_velocity, inv_mas
     (edge,2) are selected by sample_edge (sample,). Local material coordinate,
     coefficient (fraction of slip removed, both in [0,1]) and sample_valid
     broadcast to (env,sample). Collapsed or unsupported samples do not couple.
+    A node of mass at or below the smallest normal number of the dtype is
+    empty (``mpm_grid_update.static.held``): velocity 0, no sample uses it.
 
     Each sample sees prior updates. Its inverse effective mass is the sum of
     squared interpolation weights times inverse masses on both sides. Fixed
@@ -181,7 +186,7 @@ def run(position, mass, velocity, valid, cable_position, cable_velocity, inv_mas
     grid_mass, momentum = mpm_particle_grid.run(position, mass, velocity, valid, origin, spacing, grid_shape)
     grid_mass = grid_mass.reshape(len(position), np.prod(grid_shape))
     momentum = momentum.reshape(*grid_mass.shape, 3)
-    grid = np.divide(momentum, grid_mass[..., None], out=np.zeros_like(momentum), where=grid_mass[..., None] > 0)
+    grid = np.divide(momentum, grid_mass[..., None], out=np.zeros_like(momentum), where=held(grid_mass)[..., None])
     start, end = edges[sample_edge].T
     segment = cable_position[:, end] - cable_position[:, start]
     points = cable_position[:, start] + fraction[..., None] * segment
@@ -200,12 +205,13 @@ def run(position, mass, velocity, valid, cable_position, cable_velocity, inv_mas
         speeds[:, sample] = speed
         target = env, index[:, sample]
         masses = grid_mass[target]
-        share = np.where(masses > 0, weight[:, sample], 0)
+        occupied = held(masses)
+        share = np.where(occupied, weight[:, sample], 0)
         total = share.sum(axis=1, keepdims=True)
         share /= np.where(total > 0, total, 1)
         slip = np.sum(share[..., None] * (grid[target] - speed[:, None]), axis=1)
         material[:, sample] = np.where(total > 0, speed + slip, 0)
-        grid_scale = share / np.where(masses > 0, masses, 1)
+        grid_scale = share / np.where(occupied, masses, 1)
         mobility = np.sum(share * grid_scale, axis=1, keepdims=True)
         mobility += (1 - alpha)**2 * inverse[:, left, None] + alpha**2 * inverse[:, right, None]
         impulse = gain[:, sample, None] * slip / np.where(total > 0, mobility, 1)

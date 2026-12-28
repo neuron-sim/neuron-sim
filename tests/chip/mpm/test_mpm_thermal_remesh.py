@@ -1,4 +1,8 @@
-"""The simulator kernel cases of mpm_thermal_remesh, launched on the NeuronCore."""
+"""The simulator kernel cases of mpm_thermal_remesh, launched on the NeuronCore.
+
+Includes the subnormal cases of 2026-12-28 (``mpm_grid_update.static.held``): test_subnormal_received_mass (a target
+of subnormal mass).
+"""
 
 import pytest
 

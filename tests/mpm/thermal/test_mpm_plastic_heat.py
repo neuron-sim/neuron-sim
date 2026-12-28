@@ -414,3 +414,30 @@ def test_nki_array_entry(axis):
         for name in ('node_index', 'weight', 'neighbor_valid'):
             case[name] = case[name][..., :0]
     compare(kernel.run(**case, G=2), reference(**case), case['internal_energy'])
+
+
+def _subnormal_case():
+    """Particle 3 reaches node 3 through a weight of 2**-140 only: a subnormal node capacity."""
+    case = particles(7)
+    case['node_index'][:, 3, 2] = 3
+    case['weight'][:, 3, 2] = 2.**-140
+    return case
+
+
+def test_reference_subnormal_node_capacity():
+    """A node whose capacity is at or below the smallest normal float32 is empty (``mpm_grid_update.static.held``):
+    temperature 0, and the heat it got (a 2**-140 share) is not passed on. The kernel's reciprocal of that capacity was
+    inf, and so was its grid temperature (test_subnormal_node_capacity checks the device, 2026-12-28)."""
+    result = reference(**_subnormal_case())
+    assert (0 < result.grid_capacity[:, 3]).all() and (result.grid_capacity[:, 3] <= np.finfo(np.float32).tiny).all()
+    np.testing.assert_array_equal(result.grid_temperature[:, 3], 0)
+    np.testing.assert_array_equal(result.slot_heat[:, 3, 2], 0)
+    assert not result.bad_env.any()
+    for field in result:
+        assert np.isfinite(field).all()
+
+
+@pytest.mark.simulator
+def test_subnormal_node_capacity(launch):
+    actual, _ = launch(_subnormal_case())
+    np.testing.assert_array_equal(actual.grid_temperature[:, 3], 0)
