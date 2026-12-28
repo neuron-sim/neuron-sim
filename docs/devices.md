@@ -81,8 +81,6 @@ refused when they are attached, with a message that names them. Among them:
   `tgs_friction`, `tgs_warmstart`, `distance_pairs`, `joint_loss`, `rotational_friction`, `tgs_exit`), the
   NoSlip variants (`noslip`, `conveyor`) and the `Sleep` choices beyond the default decision;
 - **constraint**: the loop methods of a maximal-coordinate graph other than the default sweep;
-- **actuation**: the drive laws of the drive chain, the inserts and every `pd_law` except `implicit_pd_ball`
-  (`chambers` runs on every device);
 - **mpm**: the advance variants;
 - **sph**: the step variants, such as `viscosity_model="implicit"` and `pressure="dual"`;
 - **pbd**: the `advance` variants;
@@ -107,6 +105,16 @@ topic.
 Every contact routine that a model can use has a kernel, and no contact pair is refused by device.
 `ns.contact.pair_devices()` gives, for each pair of geom shapes, the devices on which its routine is
 verified; an empty tuple marks a pair with no routine on any device. See [Contact](topics/contact.md).
+
+### Host stages in the trainium step
+
+The drive chain of `ns.actuation.Options` (the drive laws and the inserts) and the PD laws other than
+`implicit_pd_ball` run on the host on every device. On `"trainium"` the step is a sequence of launches with the
+host between them, so they run there at their place in the step. Their reads are copied from the resident batch,
+the members launch their operators' kernels on the NeuronCore, and their writes go back into the resident batch
+before the next launch. `sim.last_run()` marks the stage with `execution="host"`. This path has run with every
+launch in the NKI simulator (`tests/support/simulated_trainium.py`), not yet on a chip. See
+[Actuation](topics/actuation.md#devices).
 
 ### Coupling links on trainium
 

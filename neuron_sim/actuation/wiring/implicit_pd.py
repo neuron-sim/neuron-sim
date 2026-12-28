@@ -30,13 +30,13 @@ def check(model, constants):
     pd_law.joint_space(model, 'implicit_pd')
 
 
-def _kernel(m, inputs):
-    """Launch the ``implicit_pd`` kernel with one lane per (environment, degree of freedom)."""
+def _kernel(m, inputs, device):
+    """Launch the ``implicit_pd`` kernel on ``device`` with one lane per (environment, degree of freedom)."""
     nenv, nv = inputs[0].shape
     ports = {name: np.ascontiguousarray(np.broadcast_to(value, (nenv, nv)), dtype=np.float32).reshape(-1, 1)
              for name, value in zip(('inertia', 'qpos', 'qvel', 'target_qpos', 'target_qvel', 'kp', 'kd',
                                      'qfrc_applied', 'timestep'), inputs, strict=True)}
-    outputs = ops.launch(ops.build('implicit_pd', m), device='sim', **ports)
+    outputs = ops.launch(ops.build('implicit_pd', m), device=device, **ports)
     return outputs['actuator_force'].reshape(nenv, nv).astype(inputs[1].dtype)
 
 
@@ -44,8 +44,8 @@ def apply(m, d, state, *, device):
     mass = pd_law.inertia(m, d).diagonal(axis1=1, axis2=2)
     inputs = (mass, d.qpos, d.qvel, state['target_qpos'], state['target_qvel'], state['kp'], state['kd'],
               pd_law.held_load(d), pd_law.timestep(m, d))
-    if device == 'sim':
-        force = _kernel(m, inputs)
+    if device != 'reference':
+        force = _kernel(m, inputs, device)
     else:
         _, _, force = ops.reference('implicit_pd_scalar')(*inputs)
     return {'qfrc_actuator': d.qfrc_actuator + force}, {'force': force}

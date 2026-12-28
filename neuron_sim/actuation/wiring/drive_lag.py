@@ -39,10 +39,10 @@ def apply(m, d, ctrl, force, state, *, tau_rise, tau_release, gain, bias, device
         chain.per_actuator(bias, nu, dtype), device=device)
     act = d.act.copy()
     act[:, address] = result.act
-    committed, load = chain.actuation_transmit(m, d, result.actuator_force, d.actuator_moment, forcerange=True)
+    committed, load = chain.actuation_transmit(m, d, result.actuator_force, d.actuator_moment, forcerange=True, device=device)
     return {'act': act, 'actuator_force': committed, 'qfrc_actuator': load}, {}
 
 
-def transmit(m, d, force, **constants):
+def transmit(m, d, force, *, device='reference', **constants):
     """The standard transmission of a force an insert returns: ``(actuator_force, qfrc_actuator)``."""
-    return chain.actuation_transmit(m, d, force, d.actuator_moment)
+    return chain.actuation_transmit(m, d, force, d.actuator_moment, device=device)

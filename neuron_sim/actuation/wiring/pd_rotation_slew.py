@@ -18,7 +18,7 @@ after ``Solver.reset``); further ``_rotation_error``, ``_force`` and ``_valid``.
 import numpy as np
 
 from neuron_sim import ops
-from neuron_sim.actuation.wiring import implicit_pd_ball, pd_law
+from neuron_sim.actuation.wiring import chain, implicit_pd_ball, pd_law
 
 READS = ('M', 'qpos', 'qfrc_applied')
 WRITES = ('qfrc_actuator',)
@@ -41,6 +41,11 @@ def check(model, constants):
 
     if not implicit_pd_ball._count(model):
         raise OptionsError('actuation Options.pd_law: pd_law pd_rotation_slew needs a model with a ball joint')
+    # what the reference refuses at the step, refused here for every device (the kernel does not check them)
+    name = 'pd_rotation_slew'
+    for key in ('velocity_max', 'acceleration_max'):
+        chain.values(name, key, constants[key], nonnegative=True)
+    chain.bracket(name, 'force_min', constants.get('force_min', -np.inf), 'force_max', constants.get('force_max', np.inf))
 
 
 def apply(m, d, state, *, velocity_max, acceleration_max, device='reference', **optional):

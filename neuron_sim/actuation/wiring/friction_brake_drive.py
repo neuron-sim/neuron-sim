@@ -21,6 +21,7 @@ import types
 import numpy as np
 
 from neuron_sim import ops
+from neuron_sim.actuation.wiring import chain
 from neuron_sim.actuation.wiring.motor_current import timestep
 
 STAGE = 'force'
@@ -48,6 +49,15 @@ def check(model, constants):
             or not np.array_equal(np.unique(brakes), np.arange(brakes.max() + 1))):
         raise OptionsError('actuation Options.inserts: friction_brake_drive needs shaft_id as nu shaft indices or -1, '
                            'every shaft 0 .. max with a brake')
+    # what the reference refuses at the step, refused here for every device (the kernel does not check them)
+    name = 'friction_brake_drive'
+    chain.values(name, 'inertia', constants['inertia'], positive=True)
+    chain.values(name, 'capacity', constants['capacity'], positive=True)
+    for key in ('max_torque', 'conductance'):
+        chain.values(name, key, constants[key], nonnegative=True)
+    chain.values(name, 'ambient', constants['ambient'])
+    chain.ordered(name, 'onset', chain.values(name, 'onset', constants['onset']), 'cutoff',
+                  chain.values(name, 'cutoff', constants['cutoff']), strict=True)
 
 
 @functools.cache

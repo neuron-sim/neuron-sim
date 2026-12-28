@@ -430,6 +430,33 @@ def write(data, name, ids, values, recorder):
             store(-1, tail, np.broadcast_to(values[index], (size - tail, *values.shape[1:])))
 
 
+def write_field(data, name, values):
+    """Write all ``nenv`` logical rows of field ``name`` into the resident batch, one copy per stored batch.
+
+    The counterpart of :func:`read_field` for a host stage inside a step (``plan.Implementation.host_trainium``):
+    ``values`` is ``(nenv, *tail)`` in the field's logical dtype (a ``uint64`` state field as its two 32-bit words).
+    The padding rows of the last batch take environment 0's value, as :func:`upload` lays them out.
+    """
+    from neuron_sim.sim import Sim
+
+    if data.shards:
+        for start, shard in data.shards:
+            write_field(shard, name, values[start:start + shard.nenv])
+        return
+    values = np.asarray(values)
+    if not values.size:
+        return
+    view = Sim._buffers(data.recorder)
+    size = batch_envs(data, name)
+    physical = _physical_dtype(data.fields[name][1])
+    for index, start in enumerate(range(0, data.nenv, size)):
+        rows = np.arange(start, start + size)
+        rows[rows >= data.nenv] = 0
+        tensor = _input(data, name, index)
+        view.write(tensor=tensor, array=np.asarray(_rows(data, name, values[rows]), physical), offset=0)
+    data.written.add(name)
+
+
 def _compile_neff(kernel, folder):
     """Stop the pinned NKI 0.8 standalone pipeline before its host-array executor."""
     from nki._standalone.execute import _resolve_framework_and_get_kernel_frontend

@@ -141,7 +141,7 @@ def _forces(cx, model, groups, force, constants):
         cx.release(tile)
 
 
-def _limit_forces(cx, model, groups, force):
+def _limit_forces(cx, model, groups, force, forcerange=True):
     for tendon in sorted(set(groups["tendon_id"])):
         indices = groups["tendon"][groups["tendon_id"] == tendon]
         rows = [force.rows(int(model.actuator_outadr[idx]), 1) for idx in indices]
@@ -160,29 +160,44 @@ def _limit_forces(cx, model, groups, force):
             cx.issue("mul", row, row, scale)
         for tile in (total, clipped, size, zero, nonzero, denom, quotient, scale):
             cx.release(tile)
+    if not forcerange:
+        return
     for idx in groups["force_limit"]:
         _clip(cx, force.rows(int(model.actuator_outadr[idx]), 1), model.actuator_forcerange[idx])
+
+
+def _gravity(model, groups):
+    return bool(groups["has_gravcomp"] and not model.opt.disableflags & DisableBit.GRAVITY and any(model.opt.gravity))
+
+
+def _zero_outputs(cx):
+    for name in ("actuator_force", "qfrc_actuator"):
+        if name in cx.fields:
+            dst = cx.fields[name]
+            cx.issue("fill", dst, dst, 0.)
 
 
 def emit(cx, model, constants=()):
     model = model.cast(np.float32)
     groups = tables(model)
     if not model.nactuator or model.opt.disableflags & DisableBit.ACTUATION:
-        for name in ("actuator_force", "qfrc_actuator"):
-            if name in cx.fields:
-                dst = cx.fields[name]
-                cx.issue("fill", dst, dst, 0.)
+        _zero_outputs(cx)
         return
     force = cx.fields["actuator_force"]
     _forces(cx, model, groups, force, constants)
     _limit_forces(cx, model, groups, force)
+    _project(cx, model, groups, force)
+
+
+def _project(cx, model, groups, force):
+    """``qfrc_actuator``: ``actuator_moment^T force``, gravity compensation, the joints' ``actfrcrange``."""
     if model.nv:
         moment = cx.fields["actuator_moment"]
         products = cx.temp(model.nout, model.nv)
         for col in range(model.nv):
             cx.issue("mul", products.cols(col), moment.cols(col), force)
         reduced = _reduce_rows(cx, products, "add")
-        grav = groups["has_gravcomp"] and not model.opt.disableflags & DisableBit.GRAVITY and any(model.opt.gravity)
+        grav = _gravity(model, groups)
         generalized = cx.fields["qfrc_actuator"]
         for col in range(model.nv):
             dst = generalized.rows(col, 1)
@@ -250,3 +265,104 @@ def build(m, G=1):
 
 def sbuf_bytes(m, G=1):
     return build(m, G).sbuf_peak
+
+
+_TRANSMIT_SEGMENT = "actuation_transmit"
+_TRANSMIT_READS = ("actuator_force", "actuator_moment", "qfrc_gravcomp")
+_TRANSMIT_WRITES = ("actuator_force", "qfrc_actuator")
+
+
+def emit_transmit(cx, model, forcerange=False):
+    """The transmission of the force in ``cx.fields["actuator_force"]``, as ``reference.transmit`` computes it.
+
+    With ``forcerange`` the actuators of groups turned off by ``opt.disableactuator`` get zero force first. Then the
+    forces on a force-limited tendon are scaled so the tendon total is in its ``actfrcrange``, with ``forcerange``
+    the force-limited actuators are clipped to their ``forcerange``, and ``qfrc_actuator`` is the joint load of the
+    result (``_project``: moment, gravity compensation, joint ``actfrcrange``). The same instructions as the
+    corresponding part of :func:`emit`. Both outputs are zero when the model has no actuators or actuation is
+    disabled.
+    """
+    model = model.cast(np.float32)
+    groups = tables(model)
+    if not model.nactuator or model.opt.disableflags & DisableBit.ACTUATION:
+        _zero_outputs(cx)
+        return
+    force = cx.fields["actuator_force"]
+    if forcerange:
+        for idx in np.flatnonzero(groups["disabled"]):
+            dst = force.rows(int(model.actuator_outadr[idx]), 1)
+            cx.issue("fill", dst, dst, 0.)
+    _limit_forces(cx, model, groups, force, forcerange)
+    _project(cx, model, groups, force)
+
+
+def _build_transmit(model, forcerange, group):
+    cx = conv.Context(group)
+    sizes = dict(actuator_force=(model.nout,), actuator_moment=(model.nout, model.nv), qfrc_gravcomp=(model.nv,),
+                 qfrc_actuator=(model.nv,))
+    static_model = model.cast(np.float32)
+    enabled = model.nactuator and not model.opt.disableflags & DisableBit.ACTUATION
+    needed = _TRANSMIT_READS if enabled and _gravity(static_model, tables(static_model)) else _TRANSMIT_READS[:2]
+    # with actuators enabled every input but qfrc_gravcomp (nv = 0) has elements, so the inputs are a prefix of
+    # _TRANSMIT_READS and a launch passes them in the order of the kernel's parameters
+    inputs = tuple(name for name in (needed if enabled else ()) if all(sizes[name]))
+    outputs = tuple(name for name in _TRANSMIT_WRITES if all(sizes[name]))
+    for name in dict.fromkeys(inputs + outputs):
+        rows, *width = sizes[name]
+        cx.fields[name] = cx.temp(rows, width[0] if width else 1)
+    emit_transmit(cx, model, forcerange)
+    bound = cx.slot_bytes
+    if bound > conv.CAPACITY:
+        raise conv.CapacityError(f"{bound} bytes/partition exceeds {conv.CAPACITY}")
+    shapes, ops = tuple(cx.shapes), tuple(cx.ops)
+    destinations = tuple(cx.fields[name].slot for name in outputs)
+    input_shapes = tuple((128, group, *sizes[name]) for name in inputs)
+    cx.instructions["DMA"] += len(inputs) + len(outputs)
+
+    @nki.jit
+    def actuation_transmit_kernel(actuator_force=None, actuator_moment=None, qfrc_gravcomp=None):
+        slots = [nl.ndarray(shape, dtype=nl.float32, buffer=nl.sbuf) for shape in shapes]
+        arguments = (actuator_force, actuator_moment, qfrc_gravcomp)
+        for index in range(len(inputs)):
+            nisa.dma_copy(dst=slots[index], src=arguments[index].reshape(shapes[index]))
+        conv.execute_ops(slots, ops)
+        results = []
+        for index in destinations:
+            shape = shapes[index][:3]
+            result = nl.ndarray(shape, dtype=nl.float32, buffer=nl.shared_hbm)
+            nisa.dma_copy(dst=result, src=slots[index].reshape(shape))
+            results.append(result)
+        return tuple(results)
+
+    return conv.Kernel(_TRANSMIT_SEGMENT, _TRANSMIT_READS, _TRANSMIT_WRITES, group, cx.instructions, bound,
+                       actuation_transmit_kernel, input_shapes, input_names=inputs, output_names=outputs)
+
+
+def build_transmit(m, forcerange=False, G=1):
+    """The kernel of :func:`transmit` for model ``m``: with ``forcerange`` or without, ``G`` environments per
+    partition. Cached on the model."""
+    if type(G) is not int or G < 1:
+        raise ValueError("G must be a positive integer")
+    return m.cache((__name__, "transmit", bool(forcerange), G), lambda: _build_transmit(m, bool(forcerange), G))
+
+
+def transmit(m, d, force, moment=None, *, forcerange=False):
+    """Kernel form of ``reference.transmit``: ``(actuator_force, qfrc_actuator)`` of the (nenv, nu) ``force``.
+
+    ``moment`` defaults to ``d.actuator_moment``; ``d`` also gives ``qfrc_gravcomp`` and the shapes. One lane per
+    environment; the kernel runs on the device ``runtime.executor`` selects (``ops.entry('actuation', 'transmit',
+    'transmit')(..., device=...)`` selects the Sim's). Both results are float32, cast to ``d``'s dtypes.
+    """
+    from neuron_sim.types import make_data_class
+
+    kernel = build_transmit(m, forcerange)
+    nenv = d.nenv
+    moment = d.actuator_moment if moment is None else moment
+    arrays = dict(actuator_force=np.ascontiguousarray(force, dtype=np.float32),
+                  actuator_moment=np.ascontiguousarray(moment, dtype=np.float32),
+                  qfrc_gravcomp=np.ascontiguousarray(d.qfrc_gravcomp, dtype=np.float32),
+                  qfrc_actuator=np.zeros(np.shape(d.qfrc_actuator), np.float32))
+    data = make_data_class(tuple(arrays))(nenv, np.float32, **arrays)
+    result = kernel.simulate(data)
+    return (result.actuator_force.astype(d.actuator_force.dtype, copy=False),
+            result.qfrc_actuator.astype(d.qfrc_actuator.dtype, copy=False))

@@ -12,6 +12,7 @@ from math import prod
 from numbers import Integral
 from pathlib import Path
 from time import perf_counter
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -1184,6 +1185,47 @@ def _run_extension(model, data, step, frame, forward, ports):
         frame.clear()
 
 
+_HOST_STAGE = object()     # the resident entry of a host stage (``plan.Implementation.host_trainium``)
+
+
+def _run_host_stage(model, data, step, forward):
+    """Run a host step extension (``plan.Implementation.host_trainium``) at its place in a trainium step.
+
+    Its reads are copied from the resident batch ``data`` as the step has left them so far (``device.read_field``),
+    ``run`` computes on the host (the operators it calls launch their kernels on the NeuronCore), and the fields it
+    writes are copied back into the resident batch (``device.write_field``) before the next segment of the step
+    reads them. A forward commits only the item's forward outputs, as on the other devices.
+    """
+    global _last_run
+    from neuron_sim.runtime import device as _device
+
+    started = perf_counter()
+    item = step.extension
+    binding = item.binding
+    stored = _stored(model, binding)
+    wide = {spec.name for spec in item.state if spec.kind == 'uint64'}
+    source = {}
+    for name in dict.fromkeys(binding.reads + binding.writes):
+        field = stored.get(name, name)
+        if name in binding.reads:
+            value = np.ascontiguousarray(_device.read_field(data, field))
+        else:
+            shape, dtype = data.fields[field]
+            value = np.zeros((data.nenv, *shape), dtype)
+        if field in wide:
+            value = np.ascontiguousarray(value).view(np.uint64)[..., 0]
+        source[field] = value
+    host = SimpleNamespace(nenv=data.nenv, dtype=data.dtype, **source)
+    batch = _ports(model, host, binding)
+    result = item.implementation.run(model.cast(data.dtype), batch)
+    for name, value in _outputs(batch, batch, result, binding, forward=forward).items():
+        field = stored.get(name, name)
+        _device.write_field(data, field, _words(value) if field in wide else value)
+    _last_run = dict(segment=binding.segment, device='trn', execution='host', kernel=ops.label(binding.segment, 'host'),
+                     nenv=data.nenv)
+    _record(_last_run, perf_counter() - started)
+
+
 def _group_ports(steps, start, names):
     stop = start + len(names)
     reads, writes = set(), set()
@@ -1222,8 +1264,11 @@ def _resident_steps(model, data, steps):
                     step = replace(step, render=binding, outputs=steps[index - 1].outputs)
             binding = step.render or step.extension.binding
             ported = data if step.render else port_view(model, data, binding)
-            resident[len(result)] = (None if getattr(step.extension, 'resident', None) is not None else
-                                     _resident_kernel(model, ported, binding, builder, required))
+            if not step.render and getattr(step.extension.implementation, 'host_trainium', False):
+                resident[len(result)] = _HOST_STAGE
+            else:
+                resident[len(result)] = (None if getattr(step.extension, 'resident', None) is not None else
+                                         _resident_kernel(model, ported, binding, builder, required))
         elif step.name in ('fused_step', 'fused_smooth', 'fused_collision', 'fused_constraint_solve',
                            'integrate_finish_fused'):
             _prepare_group(model, data, step.name)
@@ -1622,7 +1667,9 @@ def run_plan(m: Model, d: Data, *, device, nstep=1) -> Data:
                 if (step.kind in ('segment', 'extension', 'render')
                         or (device == 'trn' and step.kind in ('copy', 'zero'))):
                     try:
-                        if device == 'trn' and step.kind in ('extension', 'render'):
+                        if device == 'trn' and resident.get(index) is _HOST_STAGE:
+                            _run_host_stage(m, d, step, nstep == 0)
+                        elif device == 'trn' and step.kind in ('extension', 'render'):
                             _run_extension(m, d, step, frame, nstep == 0, resident[index])
                         elif step.kind == 'extension':
                             updates = _run_binding(m, d, step.extension.binding, device, forward=nstep == 0)

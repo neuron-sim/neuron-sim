@@ -16,6 +16,7 @@ Optional ``connected`` is a scalar or one flag per actuator; a drive that is not
 import numpy as np
 
 from neuron_sim import ops
+from neuron_sim.actuation.wiring import chain
 from neuron_sim.actuation.wiring.motor_current import parameters, timestep
 
 STAGE = 'force'
@@ -42,6 +43,11 @@ def check(model, constants):
     if group.shape != (model.nu,) or group.dtype.kind not in 'iu' or np.any(group < -1) or np.all(group < 0):
         raise OptionsError('actuation Options.inserts: drive_dc_link needs group_id as nu link indices or -1, at '
                            'least one link')
+    # what the reference refuses at the step, refused here for every device (the kernel does not check them)
+    name = 'drive_dc_link'
+    chain.values(name, 'capacitance', constants['capacitance'], positive=True)
+    chain.values(name, 'voltage_limit', constants['voltage_limit'], nonnegative=True)
+    chain.values(name, 'torque_constant', constants['torque_constant'], infinite=('+', '-'))
 
 
 def apply(m, d, ctrl, force, state, *, group_id, capacitance, voltage_limit, torque_constant, connected=True,
