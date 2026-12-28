@@ -43,11 +43,11 @@ def check(model, constants):
                            'per rotor')
 
 
-def apply(m, d, state, *, axis, gear, rotor_inertia, stiffness, damping, **optional):
-    result = ops.reference('pd_elastic_force')(
+def apply(m, d, state, *, axis, gear, rotor_inertia, stiffness, damping, device='reference', **optional):
+    result = ops.run('pd_elastic_force',
         pd_law.inertia(m, d), d.qvel, pd_law.held_load(d), state['rotor_velocity'], state['deflection'],
         np.asarray(axis), gear, rotor_inertia, stiffness, damping, state['target_force'], state['kp'], state['kd'],
-        pd_law.timestep(m, d), integral=state['integral'], **optional)
+        pd_law.timestep(m, d), integral=state['integral'], device=device, **optional)
     return ({'qfrc_actuator': d.qfrc_actuator + result.qfrc_actuator},
             {'rotor_velocity': result.rotor_velocity, 'deflection': result.deflection,
              'integral': result.next_integral, 'measured_force': result.measured_force,

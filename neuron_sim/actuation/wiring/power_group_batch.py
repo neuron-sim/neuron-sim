@@ -45,17 +45,19 @@ def check(model, constants):
 
 
 def apply(m, d, ctrl, force, state, *, group_id, actuator_group, initial_energy, capacity, open_voltage,
-          resistance, drive_budget, regen_budget, drive_efficiency=1, regen_efficiency=1, enabled=True):
+          resistance, drive_budget, regen_budget, drive_efficiency=1, regen_efficiency=1, enabled=True,
+          device='reference'):
     candidate = force['actuator_force']
     nenv = len(candidate)
     groups = np.broadcast_to(np.asarray(group_id), (nenv, len(group_id)))
     owners = np.broadcast_to(np.asarray(actuator_group), candidate.shape)
     previous = ops.reference('power_group_batch', 'PowerGroupState')(
         groups, state['energy'], state['bus_voltage'], state['current'])
-    result = ops.reference('power_group_batch')(
-        d.actuator_moment, d.qvel, candidate, groups, owners, initial_energy, capacity, timestep(m, candidate.dtype),
-        open_voltage, resistance, drive_budget, regen_budget, drive_efficiency, regen_efficiency,
-        np.asarray(enabled, dtype=bool), previous=previous, reset=~state['primed'][:, 0])
+    result = ops.run(
+        'power_group_batch', d.actuator_moment, d.qvel, candidate, groups, owners, initial_energy, capacity,
+        timestep(m, candidate.dtype), open_voltage, resistance, drive_budget, regen_budget, drive_efficiency,
+        regen_efficiency, np.asarray(enabled, dtype=bool), previous=previous, reset=~state['primed'][:, 0],
+        device=device)
     connected = np.asarray(actuator_group) >= 0
     return ({'actuator_force': np.where(connected, result.bus.actuator_force, candidate)},
             {'primed': np.ones((nenv, 1), dtype=bool), 'energy': result.state.energy,

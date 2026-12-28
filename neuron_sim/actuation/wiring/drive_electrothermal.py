@@ -15,7 +15,7 @@ supply) are fed back on the next step; ``_copper_loss``, ``_electrical_power``, 
 
 import numpy as np
 
-from neuron_sim import ops
+from neuron_sim.actuation.wiring import chain
 from neuron_sim.actuation.wiring.motor_current import timestep
 
 STAGE = 'force'
@@ -44,14 +44,14 @@ def check(model, constants):
         raise OptionsError('actuation Options.inserts: drive_electrothermal needs group as nu nonnegative bus indices')
 
 
-def apply(m, d, ctrl, force, state, *, group, source_voltage, enabled=True, **constants):
+def apply(m, d, ctrl, force, state, *, group, source_voltage, enabled=True, device='reference', **constants):
     voltage = force['actuator_force']
     dtype = voltage.dtype
     source = np.broadcast_to(np.asarray(source_voltage, dtype=dtype), state['bus_drop'].shape[1:])
-    result = ops.reference('drive_electrothermal')(
-        d.actuator_moment, d.qvel, voltage, state['current'], state['temperature'], source - state['bus_drop'],
-        np.asarray(group), timestep(m, dtype), source_voltage=source_voltage,
-        enabled=np.asarray(enabled, dtype=bool), **constants)
+    result = chain.run(
+        'drive_electrothermal', d.actuator_moment, d.qvel, voltage, state['current'], state['temperature'],
+        source - state['bus_drop'], np.asarray(group), timestep(m, dtype), source_voltage=source_voltage,
+        enabled=np.asarray(enabled, dtype=bool), device=device, **constants)
     return ({'actuator_force': result.actuator_force},
             {'current': result.current, 'temperature': result.temperature, 'bus_drop': source - result.bus_voltage,
              'copper_loss': result.copper_loss, 'electrical_power': result.electrical_power,

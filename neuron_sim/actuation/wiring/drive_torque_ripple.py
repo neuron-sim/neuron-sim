@@ -39,11 +39,11 @@ def check(model, constants, nenv=None):
 
 
 def apply(m, d, ctrl, force, state, *, pole_pairs, initial_phase, orders, cogging_amplitude, cogging_phase,
-          current_amplitude, current_phase):
+          current_amplitude, current_phase, device='reference'):
     dtype = d.qvel.dtype
     real = (np.asarray(value, dtype=dtype) for value in (cogging_amplitude, cogging_phase,
                                                           current_amplitude, current_phase))
-    result = ops.reference('drive_torque_ripple')(
-        d.actuator_moment, d.qvel, d.actuator_length, state['current'], force['actuator_force'],
-        np.asarray(pole_pairs), initial_phase, np.asarray(orders), *real, np.asarray(m.opt.timestep, dtype=dtype))
+    result = ops.run('drive_torque_ripple', d.actuator_moment, d.qvel, d.actuator_length, state['current'],
+                     force['actuator_force'], np.asarray(pole_pairs), initial_phase, np.asarray(orders), *real,
+                     np.asarray(m.opt.timestep, dtype=dtype), device=device)
     return {'actuator_force': result.actuator_force}, {'work': result.mechanical_work}

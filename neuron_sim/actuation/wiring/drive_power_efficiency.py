@@ -3,7 +3,6 @@
 State ``drive_power_efficiency_loss_power`` holds the power lost per actuator in the last step.
 """
 
-from neuron_sim import ops
 from neuron_sim.actuation.wiring import chain
 
 STAGE = 'force'
@@ -23,7 +22,7 @@ def check(model, constants, nenv=None):
         chain.fraction('drive_power_efficiency', key, constants[key], (model.nu,), env=nenv)
 
 
-def apply(m, d, ctrl, force, state, *, drive_efficiency, regen_efficiency):
-    result = ops.reference('drive_power_efficiency')(d.actuator_moment, d.qvel, force['actuator_force'],
-                                                     drive_efficiency, regen_efficiency)
+def apply(m, d, ctrl, force, state, *, drive_efficiency, regen_efficiency, device='reference'):
+    result = chain.run('drive_power_efficiency', d.actuator_moment, d.qvel, force['actuator_force'],
+                       drive_efficiency, regen_efficiency, device=device)
     return {'actuator_force': result.actuator_force}, {'loss_power': result.loss_power}

@@ -44,14 +44,14 @@ def check(model, constants):
                            'per task coordinate')
 
 
-def apply(m, d, state, *, bodies, priority, **optional):
+def apply(m, d, state, *, bodies, priority, device='reference', **optional):
     bodies = np.reshape(bodies, (-1,))
     jacp = pd_law.jacobian(m, d, bodies)[..., :3]
     jac = jacp.transpose(0, 1, 3, 2).reshape(d.nenv, 3 * bodies.size, m.nv)
-    result = ops.reference('pd_task_priority')(
+    result = ops.run('pd_task_priority',
         d.mass_response, jac, priority, d.xpos[:, bodies].reshape(d.nenv, -1), d.qvel, state['target_xpos'],
         state['target_vel'], state['kp'], state['kd'], pd_law.timestep(m, d), enabled=state['enabled'],
-        **optional)
+        device=device, **optional)
     return ({'qfrc_actuator': d.qfrc_actuator + result.qfrc_actuator},
             {'velocity': result.velocity, 'unmet': result.unmet, 'layer_force': result.layer_force,
              'layer_active': result.layer_active, 'active': result.active, 'force': result.qfrc_actuator})

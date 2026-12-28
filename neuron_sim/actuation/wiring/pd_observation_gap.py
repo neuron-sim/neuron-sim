@@ -42,17 +42,17 @@ def check(model, constants):
     pd_law.joint_space(model, 'pd_observation_gap')
 
 
-def apply(m, d, state, *, max_age, recovery_frames, **optional):
+def apply(m, d, state, *, max_age, recovery_frames, device='reference', **optional):
     started = state['started']
     real = state['last_qpos'].dtype
     cold = {'age': -1}
     history = ObservationState(*(
         np.where(started, state[field], cold.get(field, 0)).astype(np.int64 if field in ('age', 'remaining') else real)
         for field in HISTORY))
-    result = ops.reference('pd_observation_gap')(
+    result = ops.run('pd_observation_gap',
         pd_law.inertia(m, d), d.qpos, d.qvel, state['target_qpos'], state['target_qvel'], state['kp'], state['kd'],
         pd_law.timestep(m, d), valid=~state['missing'], max_age=max_age, recovery_frames=recovery_frames,
-        state=history, qfrc_applied=pd_law.held_load(d), **optional)
+        state=history, qfrc_applied=pd_law.held_load(d), device=device, **optional)
     changed = dict(zip(HISTORY, result.state, strict=True))
     changed.update({'started': np.ones_like(started), 'observed': result.valid, 'predicted': result.predicted,
                     'enabled': result.enabled, 'unlimited_force': result.unlimited_force,

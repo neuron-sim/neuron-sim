@@ -38,12 +38,12 @@ def check(model, constants):
 
 
 def apply(m, d, state, *, lower, upper, velocity_min, velocity_max, acceleration_min, acceleration_max,
-          position_rate, velocity_rate, **optional):
-    result = ops.reference('pd_motion_envelope')(
+          position_rate, velocity_rate, device='reference', **optional):
+    result = ops.run('pd_motion_envelope',
         pd_law.inertia(m, d), d.qpos, d.qvel, state['desired_qpos'], state['desired_qvel'], state['previous_qpos'],
         state['previous_qvel'], state['kp'], state['kd'], pd_law.timestep(m, d), lower, upper, velocity_min,
         velocity_max, acceleration_min, acceleration_max, position_rate, velocity_rate,
-        qfrc_applied=pd_law.held_load(d), **optional)
+        qfrc_applied=pd_law.held_load(d), device=device, **optional)
     previous_qpos, previous_qvel = result.history
     changed = {'previous_qpos': previous_qpos, 'previous_qvel': previous_qvel, 'feasible': result.feasible,
                'target_qpos': result.target_qpos, 'target_qvel': result.target_qvel,

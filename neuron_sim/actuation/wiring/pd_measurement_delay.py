@@ -49,11 +49,12 @@ def check(model, constants):
         raise OptionsError('actuation Options.pd_law: pd_law pd_measurement_delay needs a positive capacity')
 
 
-def apply(m, d, state, *, capacity, delay, **optional):
-    result = ops.reference('pd_measurement_delay')(
+def apply(m, d, state, *, capacity, delay, device='reference', **optional):
+    result = ops.run('pd_measurement_delay',
         pd_law.inertia(m, d), d.qpos, d.qvel, state['target_qpos'], state['target_qvel'], state['kp'], state['kd'],
         pd_law.held_load(d), pd_law.timestep(m, d), d.time, delay,
-        History(state['ring'], state['cursor'][:, 0], state['length'][:, 0]), enabled=state['enabled'], **optional)
+        History(state['ring'], state['cursor'][:, 0], state['length'][:, 0]), enabled=state['enabled'],
+        device=device, **optional)
     changed = {field: getattr(result, field) for field in RESULTS}
     changed.update(ring=result.history.ring, cursor=result.history.cursor, length=result.history.length,
                    index=result.index, stale=result.stale, valid=result.valid, force=result.actuator_force)

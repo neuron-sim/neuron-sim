@@ -43,7 +43,7 @@ def state(constants):
             ('load_angle', ('nu',), 'real'), ('load_velocity', ('nu',), 'real'))
 
 
-def apply(m, d, ctrl, force, state, *, inertia, stiffness, damping, connected=True):
+def apply(m, d, ctrl, force, state, *, inertia, stiffness, damping, connected=True, device='reference'):
     motor = force['actuator_force']
     dtype, (nenv, nu) = motor.dtype, motor.shape
     nodes = np.shape(inertia)[-1]
@@ -59,9 +59,9 @@ def apply(m, d, ctrl, force, state, *, inertia, stiffness, damping, connected=Tr
                                     'dissipation')}
     for slot in range(nu):
         end_torque = np.stack((motor[:, slot], np.zeros(nenv, dtype)), axis=1)
-        result = ops.reference('drive_torsion_chain')(
-            velocity[:, slot], state['twist'][:, slot].copy(), length[:, slot].copy(), end_torque, dt,
-            inertia[slot], stiffness[slot], damping[slot], connected=connected[slot])
+        result = ops.run('drive_torsion_chain', velocity[:, slot], state['twist'][:, slot].copy(),
+                         length[:, slot].copy(), end_torque, dt, inertia[slot], stiffness[slot], damping[slot],
+                         connected=connected[slot], device=device)
         for name, values in output.items():
             values.append(getattr(result, name))
     joined = {name: np.stack(values, axis=1) for name, values in output.items()}

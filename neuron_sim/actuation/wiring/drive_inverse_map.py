@@ -10,7 +10,6 @@ second). State ``torque`` (the map's torque at the command) and ``error`` (targe
 
 import numpy as np
 
-from neuron_sim import ops
 from neuron_sim.actuation.wiring import chain
 
 STAGE = 'ctrl'
@@ -51,11 +50,11 @@ def check(model, constants, nenv=None):
             chain.constant(name, key, constants[key], (nu,), nonnegative=True, env=nenv)
 
 
-def apply(m, d, ctrl, force, state, *, speed, command, torque, **optional):
+def apply(m, d, ctrl, force, state, *, speed, command, torque, device='reference', **optional):
     dtype = ctrl.dtype
     speed, command, torque = (np.asarray(value, dtype=dtype) for value in (speed, command, torque))
-    result = ops.reference('drive_inverse_map')(
-        d.actuator_velocity.astype(dtype, copy=False), ctrl, state['previous'], speed, command, torque,
-        dt=np.asarray(m.opt.timestep, dtype=dtype), **optional)
+    result = chain.run(
+        'drive_inverse_map', d.actuator_velocity.astype(dtype, copy=False), ctrl, state['previous'], speed, command,
+        torque, dt=np.asarray(m.opt.timestep, dtype=dtype), device=device, **optional)
     return {'ctrl': result.ctrl}, {'previous': result.ctrl, 'torque': result.actuator_force,
                                    'error': result.residual}

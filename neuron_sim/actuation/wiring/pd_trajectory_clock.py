@@ -40,16 +40,16 @@ def check(model, constants):
     pd_law.joint_space(model, 'pd_trajectory_clock')
 
 
-def apply(m, d, state, *, key_time, key_qpos, key_qvel, kp, kd, **optional):
+def apply(m, d, state, *, key_time, key_qpos, key_qvel, kp, kd, device='reference', **optional):
     started = state['started'][:, 0]
     first = np.asarray(key_time, dtype=d.qvel.dtype)[0]
     clock = ClockState(np.where(started, state['time'][:, 0], 0),
                        np.where(started, state['target_time'][:, 0], first),
                        np.where(started, state['rate'][:, 0], 0), started & state['paused'][:, 0])
-    result = ops.reference('pd_trajectory_clock')(
+    result = ops.run('pd_trajectory_clock',
         pd_law.inertia(m, d), d.qpos, d.qvel, key_time, key_qpos, key_qvel, kp, kd, pd_law.timestep(m, d),
         state=clock, pause=state['pause'][:, 0], speed=state['speed'][:, 0], qfrc_applied=pd_law.held_load(d),
-        **optional)
+        device=device, **optional)
     changed = {field: getattr(result.state, field)[:, None] for field in CLOCK}
     changed.update(started=np.ones_like(state['started']), target_qpos=result.target_qpos,
                    target_qvel=result.target_qvel, unlimited_force=result.unlimited_force,

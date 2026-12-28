@@ -41,12 +41,12 @@ def check(model, constants):
         raise OptionsError('actuation Options.pd_law: pd_law pd_multi_endpoint needs body indices other than the world')
 
 
-def apply(m, d, state, *, bodies, **optional):
+def apply(m, d, state, *, bodies, device='reference', **optional):
     bodies = np.reshape(bodies, (-1,))
-    result = ops.reference('pd_multi_endpoint')(
+    result = ops.run('pd_multi_endpoint',
         d.xpos[:, bodies], d.xquat[:, bodies], pd_law.jacobian(m, d, bodies), d.qvel, d.mass_response,
         state['target_xpos'], state['target_xquat'], state['target_vel'], state['kp'], state['kd'],
-        pd_law.timestep(m, d), enabled=state['enabled'], **optional)
+        pd_law.timestep(m, d), enabled=state['enabled'], device=device, **optional)
     return ({'qfrc_actuator': d.qfrc_actuator + result.qfrc_actuator},
             {'error': result.error, 'end_error': result.end_error, 'feedback': result.feedback, 'valid': result.valid,
              'unlimited_force': result.unlimited_force, 'force': result.qfrc_actuator})

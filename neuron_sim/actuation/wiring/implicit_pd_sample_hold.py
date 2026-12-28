@@ -66,20 +66,20 @@ def check(model, constants):
                            'substep_ticks')
 
 
-def apply(m, d, state, *, capacity, period, phase, delay, substep_ticks, **bounds):
+def apply(m, d, state, *, capacity, period, phase, delay, substep_ticks, device='reference', **bounds):
     slots = pd_law.outputs(m)
     # actuators of disabled groups give no force, so the law does not count on them
     enabled = state['enabled'] & pd_law.switched_on(m)
     previous = State(state['clock'][:, 0], state['next_sample'],
                      Samples(*(state[f'held_target_{field}'] for field in ('time', 'length', 'velocity'))),
                      Samples(*(state[f'held_measured_{field}'] for field in ('time', 'length', 'velocity'))))
-    result = ops.reference('implicit_pd_sample_hold')(
+    result = ops.run('implicit_pd_sample_hold',
         pd_law.inertia(m, d), d.actuator_moment[:, slots], d.qvel,
         Samples(state['target_time'], state['target_length'], state['target_velocity']),
         Samples(state['measured_time'], state['measured_length'], state['measured_velocity']),
         state['kp'], state['kd'], period, phase, delay, substep_ticks, pd_law.timestep(m, d) / substep_ticks,
         state=previous, reset_ids=np.flatnonzero(~state['started'][:, 0]), enabled=enabled,
-        qfrc_applied=pd_law.actuator_load(m, d, enabled), **bounds)
+        qfrc_applied=pd_law.actuator_load(m, d, enabled), device=device, **bounds)
     held = result.state
     changed = {'clock': held.time, 'next_sample': held.next_sample, 'sample_count': result.sample_count,
                'unlimited_force': result.unlimited_force, 'started': np.ones_like(state['started'])}

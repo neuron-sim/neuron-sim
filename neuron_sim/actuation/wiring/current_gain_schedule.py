@@ -51,16 +51,16 @@ def check(model, constants):
         chain.table(name, key, constants[key], (len(grids[0]), len(grids[1])), nonnegative=True)
 
 
-def apply(m, d, ctrl, force, state, *, torque_constant, enabled=True, **constants):
+def apply(m, d, ctrl, force, state, *, torque_constant, enabled=True, device='reference', **constants):
     candidate = force['actuator_force']
     dtype, nu = candidate.dtype, candidate.shape[1]
     constant = np.array(np.broadcast_to(np.asarray(torque_constant, dtype=dtype), (nu,)))
     target = np.divide(candidate, constant, out=np.zeros_like(candidate), where=constant != 0)
     previous = CurrentHistory(state['current'], state['bias'],
                               np.where(state['primed'], state['kp'], dtype.type(-1)))
-    result = ops.reference('current_gain_schedule')(
-        target, d.actuator_velocity, state['temperature'], previous, timestep(m, dtype),
-        torque_constant=constant, enabled=np.asarray(enabled, dtype=bool), **constants)
+    result = ops.run('current_gain_schedule', target, d.actuator_velocity, state['temperature'], previous,
+                     timestep(m, dtype), torque_constant=constant, enabled=np.asarray(enabled, dtype=bool), **constants,
+                     device=device)
     return ({'actuator_force': result.actuator_force},
             {'current': result.history.current, 'bias': result.history.bias, 'kp': result.history.kp,
              'primed': result.history.kp != -1, 'ki': result.ki, 'voltage': result.voltage,

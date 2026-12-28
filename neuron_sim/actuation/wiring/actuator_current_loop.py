@@ -36,16 +36,15 @@ def check(model, constants, nenv=None):
 
 
 def apply(m, d, ctrl, force, state, *, resistance, inductance, torque_constant, voltage_limit, current_limit,
-          bus_voltage, kp, ki, backcalc, enabled=True):
+          bus_voltage, kp, ki, backcalc, enabled=True, device='reference'):
     candidate = force['actuator_force']
     dtype, nu = candidate.dtype, candidate.shape[1]
     resistance, inductance, constant, voltage_limit, current_limit = parameters(
         dtype, (nu,), resistance, inductance, torque_constant, voltage_limit, current_limit)
     target = np.divide(candidate, constant, out=np.zeros_like(candidate), where=constant != 0)
-    result = ops.reference('actuator_current_loop')(
-        d.actuator_moment, d.qvel, target, state['current'], state['integral'], timestep(m, dtype), resistance,
-        inductance, constant, voltage_limit, current_limit, bus_voltage, kp, ki, backcalc,
-        np.asarray(enabled, dtype=bool))
+    result = ops.run('actuator_current_loop', d.actuator_moment, d.qvel, target, state['current'], state['integral'],
+                     timestep(m, dtype), resistance, inductance, constant, voltage_limit, current_limit, bus_voltage,
+                     kp, ki, backcalc, np.asarray(enabled, dtype=bool), device=device)
     return ({'actuator_force': result.actuator_force},
             {'current': result.current, 'integral': result.next_integral, 'voltage': result.voltage,
              'saturated': result.saturated})

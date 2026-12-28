@@ -29,8 +29,8 @@ def check(model, constants):
     pd_law.joint_space(model, 'implicit_pd_coupled')
 
 
-def apply(m, d, state, **optional):
-    unlimited, force, _ = ops.reference('implicit_pd_coupled')(
+def apply(m, d, state, *, device='reference', **optional):
+    unlimited, force, _ = ops.run('implicit_pd_coupled',
         pd_law.inertia(m, d), d.qpos, d.qvel, state['target_qpos'], state['target_qvel'], state['kp'],
-        state['kd'], pd_law.held_load(d), pd_law.timestep(m, d), enabled=state['enabled'], **optional)
+        state['kd'], pd_law.held_load(d), pd_law.timestep(m, d), enabled=state['enabled'], device=device, **optional)
     return {'qfrc_actuator': d.qfrc_actuator + force}, {'force': force, 'unlimited_force': unlimited}

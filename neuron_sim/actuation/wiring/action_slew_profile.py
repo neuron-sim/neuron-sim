@@ -12,7 +12,6 @@ for the step: its control is the last executed one, its history and previous_dt 
 
 import numpy as np
 
-from neuron_sim import ops
 from neuron_sim.actuation.wiring import chain
 
 STAGE = 'ctrl'
@@ -40,10 +39,10 @@ def check(model, constants, nenv=None):
                        env=nenv)
 
 
-def apply(m, d, ctrl, force, state, *, max_rate, max_accel):
+def apply(m, d, ctrl, force, state, *, max_rate, max_accel, device='reference'):
     dtype, nenv = ctrl.dtype, ctrl.shape[0]
-    result = ops.reference('action_slew_profile')(
-        ctrl, np.full(nenv, m.opt.timestep, dtype=dtype), state['history'], state['previous_dt'][:, 0],
-        bounds(m, dtype), max_rate, max_accel)
+    result = chain.run(
+        'action_slew_profile', ctrl, np.full(nenv, m.opt.timestep, dtype=dtype), state['history'],
+        state['previous_dt'][:, 0], bounds(m, dtype), max_rate, max_accel, device=device)
     return {'ctrl': result.ctrl}, {'history': result.history, 'previous_dt': result.previous_dt,
                                    'flags': result.flags.astype(np.int32)}

@@ -34,13 +34,13 @@ def check(model, constants):
         raise OptionsError('actuation Options.inserts: actuator_antagonistic needs pair, two distinct actuator indices')
 
 
-def apply(m, d, ctrl, force, state, *, pair, rest_length, kp, kd, preload=0, **optional):
+def apply(m, d, ctrl, force, state, *, pair, rest_length, kp, kd, preload=0, device='reference', **optional):
     pair = np.asarray(pair)
     candidate = force['actuator_force']
-    result = ops.reference('actuator_antagonistic')(
-        _support.full_m(m, d), d.actuator_moment[:, pair], d.actuator_length[:, pair],
+    result = ops.run(
+        'actuator_antagonistic', _support.full_m(m, d), d.actuator_moment[:, pair], d.actuator_length[:, pair],
         d.actuator_velocity[:, pair], rest_length, kp, kd, preload, state['differential'][:, 0],
-        np.asarray(m.opt.timestep, dtype=candidate.dtype), qfrc_applied=d.qfrc_applied, **optional)
+        np.asarray(m.opt.timestep, dtype=candidate.dtype), qfrc_applied=d.qfrc_applied, **optional, device=device)
     after = candidate.copy()
     after[:, pair] = -result.tension
     return ({'actuator_force': after},

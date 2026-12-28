@@ -47,11 +47,12 @@ def check(model, constants):
     check_winding('motor_current', constants, model.nu)
 
 
-def apply(m, d, ctrl, force, state, *, resistance, inductance, torque_constant, voltage_limit, current_limit):
+def apply(m, d, ctrl, force, state, *, resistance, inductance, torque_constant, voltage_limit, current_limit,
+          device='reference'):
     voltage = force['actuator_force']
     dtype, nu = voltage.dtype, voltage.shape[1]
     params = parameters(dtype, (nu,), resistance, inductance, torque_constant, voltage_limit, current_limit)
-    result = ops.reference('motor_current')(d.actuator_moment, d.qvel, voltage, state['current'],
-                                            timestep(m, dtype), *params)
+    result = ops.run('motor_current', d.actuator_moment, d.qvel, voltage, state['current'], timestep(m, dtype), *params,
+                     device=device)
     return ({'actuator_force': result.actuator_force},
             {'current': result.history, 'power': result.electrical_power, 'loss': result.copper_loss})

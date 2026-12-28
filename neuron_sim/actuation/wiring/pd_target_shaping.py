@@ -60,16 +60,16 @@ def check(model, constants, nenv=None):
         raise OptionsError('actuation Options.pd_law: pd_target_shaping constants force_min must not exceed force_max')
 
 
-def apply(m, d, state, *, velocity_min, velocity_max, acceleration_min, acceleration_max, **bounds):
+def apply(m, d, state, *, velocity_min, velocity_max, acceleration_min, acceleration_max, device='reference', **bounds):
     slots = pd_law.outputs(m)
     # actuators of disabled groups give no force, so the law does not count on them
     enabled = state['enabled'] & pd_law.switched_on(m)
-    result = ops.reference('pd_target_shaping')(
+    result = ops.run('pd_target_shaping',
         pd_law.inertia(m, d), d.actuator_moment[:, slots], d.actuator_length[:, slots],
         d.actuator_velocity[:, slots], state['command'], state['previous_length'], state['previous_velocity'],
         state['kp'], state['kd'], pd_law.timestep(m, d), velocity_min, velocity_max, acceleration_min,
         acceleration_max, reset=~state['started'], enabled=enabled,
-        qfrc_applied=pd_law.actuator_load(m, d, enabled), **bounds)
+        qfrc_applied=pd_law.actuator_load(m, d, enabled), device=device, **bounds)
     previous_length, previous_velocity = result.history
     return (pd_law.replace_forces(m, d, enabled, result.actuator_force),
             {'previous_length': previous_length, 'previous_velocity': previous_velocity,

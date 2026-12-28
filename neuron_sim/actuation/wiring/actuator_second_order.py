@@ -15,7 +15,6 @@ transmission, without ``forcerange``.
 
 import numpy as np
 
-from neuron_sim import ops
 from neuron_sim.actuation.wiring import chain
 
 STAGE = 'law'
@@ -34,15 +33,15 @@ def check(model, constants):
     chain.standard_actuators(model, 'actuator_second_order')
 
 
-def apply(m, d, ctrl, force, state, *, omega, damping, gain, bias, enabled=True):
+def apply(m, d, ctrl, force, state, *, omega, damping, gain, bias, enabled=True, device='reference'):
     dtype, nu = d.act.dtype, m.nu
     address = np.asarray(m.actuator_actadr, dtype=np.intp)
-    result = ops.reference('actuator_second_order')(
-        np.ascontiguousarray(d.act[:, address]), state['act_dot'], ctrl, np.asarray(m.opt.timestep, dtype=dtype),
-        chain.per_actuator(omega, nu, dtype), chain.per_actuator(damping, nu, dtype),
-        chain.bounds(m.actuator_actlimited, m.actuator_actrange, dtype),
+    result = chain.run(
+        'actuator_second_order', np.ascontiguousarray(d.act[:, address]), state['act_dot'], ctrl,
+        np.asarray(m.opt.timestep, dtype=dtype), chain.per_actuator(omega, nu, dtype),
+        chain.per_actuator(damping, nu, dtype), chain.bounds(m.actuator_actlimited, m.actuator_actrange, dtype),
         chain.per_actuator(gain, nu, dtype), chain.per_actuator(bias, nu, dtype), d.actuator_moment,
-        enabled=np.asarray(enabled, dtype=bool))
+        enabled=np.asarray(enabled, dtype=bool), device=device)
     act = d.act.copy()
     act[:, address] = result.act
     committed, load = chain.actuation_transmit(m, d, result.actuator_force, chain.masked_moment(d, enabled),

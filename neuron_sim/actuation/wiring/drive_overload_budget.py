@@ -10,7 +10,6 @@ reserve; zero: full reserve) is fed back on the next step; ``_current_limit``, `
 
 import numpy as np
 
-from neuron_sim import ops
 from neuron_sim.actuation.wiring import chain
 from neuron_sim.actuation.wiring.motor_current import parameters, timestep
 
@@ -37,14 +36,14 @@ def check(model, constants, nenv=None):
     chain.ordered(name, 'rated_current', rated, 'peak_current', peak)
 
 
-def apply(m, d, ctrl, force, state, *, capacity, torque_constant, enabled=True, **constants):
+def apply(m, d, ctrl, force, state, *, capacity, torque_constant, enabled=True, device='reference', **constants):
     candidate = force['actuator_force']
     dtype, nu = candidate.dtype, candidate.shape[1]
     capacity, constant = parameters(dtype, (nu,), capacity, torque_constant)
     requested = np.divide(candidate, constant, out=np.zeros_like(candidate), where=constant != 0)
-    result = ops.reference('drive_overload_budget')(
-        capacity - state['spent'], requested, timestep(m, dtype), capacity=capacity, torque_constant=constant,
-        enabled=np.asarray(enabled, dtype=bool), **constants)
+    result = chain.run(
+        'drive_overload_budget', capacity - state['spent'], requested, timestep(m, dtype), capacity=capacity,
+        torque_constant=constant, enabled=np.asarray(enabled, dtype=bool), device=device, **constants)
     return ({'actuator_force': result.actuator_force},
             {'spent': capacity - result.budget, 'current_limit': result.current_limit, 'current': result.current,
              'limited': result.limited})

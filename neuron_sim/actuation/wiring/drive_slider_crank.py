@@ -14,6 +14,8 @@ force goes through the same transmission (``transmit``): the slider-crank clips 
 torque; the state keeps the values of the law's own force.
 """
 
+import functools
+
 import numpy as np
 
 from neuron_sim import ops
@@ -60,7 +62,8 @@ def _forcerange(forcerange, dtype):
     return forcerange
 
 
-def transmit(m, d, force, *, crank, rod, offset, branch, stroke, forcerange=None, actuators=None):
+def transmit(m, d, force, *, crank, rod, offset, branch, stroke, forcerange=None, actuators=None,
+             device='reference'):
     """Joint loads of a replaced actuator force: crank torque at the cranks, the standard path for the rest."""
     cranks = _cranks(m, {'actuators': actuators})
     joint = np.asarray(m.actuator_trnid)[cranks, 0]
@@ -70,16 +73,16 @@ def transmit(m, d, force, *, crank, rod, offset, branch, stroke, forcerange=None
     moment = d.actuator_moment.copy()
     moment[:, out] = 0
     force, qfrc = chain.actuation_transmit(m, d, force, moment)
-    loaded = ops.reference('drive_slider_crank')(
-        d.qpos[:, position], d.qvel[:, dof], force[:, out], crank, rod, offset, branch, stroke,
-        _forcerange(forcerange, dtype), dtype.type(m.opt.timestep))
+    loaded = ops.run('drive_slider_crank', d.qpos[:, position], d.qvel[:, dof], force[:, out], crank, rod, offset,
+                     branch, stroke, _forcerange(forcerange, dtype), dtype.type(m.opt.timestep), device=device)
     force[:, out] = loaded.actuator_force
     for column, index in enumerate(dof):
         qfrc[:, index] += loaded.qfrc_actuator[:, column]
     return force, qfrc
 
 
-def apply(m, d, ctrl, force, state, *, crank, rod, offset, branch, stroke, forcerange=None, actuators=None):
+def apply(m, d, ctrl, force, state, *, crank, rod, offset, branch, stroke, forcerange=None, actuators=None,
+          device='reference'):
     cranks = _cranks(m, {'actuators': actuators})
     joint = np.asarray(m.actuator_trnid)[cranks, 0]
     position, dof = np.asarray(m.jnt_qposadr)[joint], np.asarray(m.jnt_dofadr)[joint]
@@ -88,14 +91,14 @@ def apply(m, d, ctrl, force, state, *, crank, rod, offset, branch, stroke, force
     forcerange = _forcerange(forcerange, dtype)
     angle, speed = d.qpos[:, position], d.qvel[:, dof]
     timestep = dtype.type(m.opt.timestep)
-    drive = ops.reference('drive_slider_crank')
+    drive = functools.partial(ops.run, 'drive_slider_crank', device=device)
     geometry = drive(angle, speed, np.zeros_like(angle), crank, rod, offset, branch, stroke, forcerange, timestep)
     length, velocity, moment = d.actuator_length.copy(), d.actuator_velocity.copy(), d.actuator_moment.copy()
     length[:, out] = geometry.actuator_length
     velocity[:, out] = geometry.actuator_velocity
     moment[:, out] = 0
-    result = ops.reference('actuation')(m, d.replace(ctrl=ctrl, actuator_length=length, actuator_velocity=velocity,
-                                                     actuator_moment=moment))
+    result = ops.run('actuation', m, d.replace(ctrl=ctrl, actuator_length=length, actuator_velocity=velocity,
+                                               actuator_moment=moment), device=device)
     loaded = drive(angle, speed, result.actuator_force[:, out], crank, rod, offset, branch, stroke, forcerange,
                    timestep)
     actuator_force = result.actuator_force.copy()

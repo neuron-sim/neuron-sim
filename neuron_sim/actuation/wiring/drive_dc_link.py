@@ -44,7 +44,8 @@ def check(model, constants):
                            'least one link')
 
 
-def apply(m, d, ctrl, force, state, *, group_id, capacitance, voltage_limit, torque_constant, connected=True):
+def apply(m, d, ctrl, force, state, *, group_id, capacitance, voltage_limit, torque_constant, connected=True,
+          device='reference'):
     candidate = force['actuator_force']
     dtype, nu = candidate.dtype, candidate.shape[1]
     group_id = np.asarray(group_id)
@@ -53,9 +54,9 @@ def apply(m, d, ctrl, force, state, *, group_id, capacitance, voltage_limit, tor
     current = np.abs(np.divide(candidate, constant, out=np.zeros_like(candidate), where=constant != 0))
     regen = candidate * d.actuator_velocity < 0
     drive = np.where(regen, 0, current).astype(dtype)
-    result = ops.reference('drive_dc_link')(
-        limit - state['sag'], capacitance, limit, group_id, state['supply_current'], drive,
-        np.where(regen, current, 0).astype(dtype), timestep(m, dtype), connected=np.asarray(connected, dtype=bool))
+    result = ops.run('drive_dc_link', limit - state['sag'], capacitance, limit, group_id, state['supply_current'],
+                     drive, np.where(regen, current, 0).astype(dtype), timestep(m, dtype),
+                     connected=np.asarray(connected, dtype=bool), device=device)
     active = np.asarray(connected, dtype=bool) & (group_id >= 0)
     rationed = active & (result.drive_current != drive)
     after = np.where(rationed, np.sign(candidate) * np.abs(constant) * result.drive_current, candidate)

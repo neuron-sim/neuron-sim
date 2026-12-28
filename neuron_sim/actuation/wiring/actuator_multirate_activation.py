@@ -53,7 +53,7 @@ def check(model, constants):
                            'integer')
 
 
-def apply(m, d, ctrl, force, state, *, period, phase, step_ticks, gain, bias, **response):
+def apply(m, d, ctrl, force, state, *, period, phase, step_ticks, gain, bias, device='reference', **response):
     dtype, nu = d.act.dtype, m.nu
     nenv = ctrl.shape[0]
     address = np.asarray(m.actuator_actadr, dtype=np.intp)
@@ -63,14 +63,14 @@ def apply(m, d, ctrl, force, state, *, period, phase, step_ticks, gain, bias, **
     previous = State(
         state['time'][:, 0].astype(np.int64), state['next_sample'].astype(np.int64), np.zeros((nenv, nu), np.int64),
         state['held'], np.ascontiguousarray(d.act[:, address]), state['act_dot'])
-    result = ops.reference('actuator_multirate_activation')(
-        np.broadcast_to(ctrl[:, None, :], (nenv, ticks, nu)), period, phase, ticks,
+    result = ops.run(
+        'actuator_multirate_activation', np.broadcast_to(ctrl[:, None, :], (nenv, ticks, nu)), period, phase, ticks,
         np.asarray(m.opt.timestep, dtype=dtype) / dtype.type(ticks),
         chain.bounds(m.actuator_ctrllimited, m.actuator_ctrlrange, dtype),
-        chain.bounds(m.actuator_actlimited, m.actuator_actrange, dtype),
-        chain.per_actuator(gain, nu, dtype), chain.per_actuator(bias, nu, dtype),
-        **{name: chain.per_actuator(value, nu, dtype) for name, value in response.items()},
-        state=previous, reset_ids=np.flatnonzero(fresh))
+        chain.bounds(m.actuator_actlimited, m.actuator_actrange, dtype), chain.per_actuator(gain, nu, dtype),
+        chain.per_actuator(bias, nu, dtype),
+        **{name: chain.per_actuator(value, nu, dtype) for name, value in response.items()}, state=previous,
+        reset_ids=np.flatnonzero(fresh), device=device)
     kept = result.state
     act = d.act.copy()
     act[:, address] = kept.act

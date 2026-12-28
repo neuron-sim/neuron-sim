@@ -37,12 +37,13 @@ def state(constants):
             ('dissipated_energy', ('nu',), 'real'))
 
 
-def apply(m, d, ctrl, force, state, *, stiffness, branch_stiffness, relaxation_time, enabled=True):
+def apply(m, d, ctrl, force, state, *, stiffness, branch_stiffness, relaxation_time, enabled=True, device='reference'):
     dtype = force['actuator_force'].dtype
-    result = ops.reference('drive_visco_link')(
-        state['drive_position'], d.actuator_length.astype(dtype, copy=False), state['drive_velocity'],
-        d.actuator_velocity.astype(dtype, copy=False), stiffness, np.asarray(branch_stiffness, dtype=dtype),
-        relaxation_time, timestep(m, dtype), state['branch_strain'], enabled=np.asarray(enabled))
+    result = ops.run(
+        'drive_visco_link', state['drive_position'], d.actuator_length.astype(dtype, copy=False),
+        state['drive_velocity'], d.actuator_velocity.astype(dtype, copy=False), stiffness,
+        np.asarray(branch_stiffness, dtype=dtype), relaxation_time, timestep(m, dtype), state['branch_strain'],
+        enabled=np.asarray(enabled), device=device)
     return ({'actuator_force': result.load_force},
             {'branch_strain': result.branch_strain, 'stored_energy': result.stored_energy,
              'dissipated_energy': result.dissipated_energy})

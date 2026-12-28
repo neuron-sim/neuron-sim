@@ -38,12 +38,13 @@ def check(model, constants, nenv=None):
     chain.constant(name, 'safe_ctrl', constants['safe_ctrl'], (model.nu,), env=nenv)
 
 
-def apply(m, d, ctrl, force, state, *, timeout, safe_ctrl):
+def apply(m, d, ctrl, force, state, *, timeout, safe_ctrl, device='reference'):
     dtype = ctrl.dtype
-    result = ops.reference('control_packet_state')(
-        ctrl, state['seq'][:, 0], state['arrival'][:, 0], state['dropped'][:, 0], d.time.astype(dtype, copy=False),
-        timeout, np.array(np.broadcast_to(np.asarray(safe_ctrl, dtype=dtype), ctrl.shape)), state['last_ctrl'],
-        state['received'][:, 0] - 1, state['last_arrival'][:, 0])
+    result = ops.run(
+        'control_packet_state', ctrl, state['seq'][:, 0], state['arrival'][:, 0], state['dropped'][:, 0],
+        d.time.astype(dtype, copy=False), timeout,
+        np.array(np.broadcast_to(np.asarray(safe_ctrl, dtype=dtype), ctrl.shape)), state['last_ctrl'],
+        state['received'][:, 0] - 1, state['last_arrival'][:, 0], device=device)
     return {'ctrl': result.ctrl}, {'last_ctrl': result.last_ctrl, 'received': result.last_seq + 1,
                                    'last_arrival': result.last_arrival, 'age': result.age,
                                    'accepted': result.accepted, 'timed_out': result.timed_out}

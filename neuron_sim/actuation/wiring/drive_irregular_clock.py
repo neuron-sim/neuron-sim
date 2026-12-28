@@ -53,17 +53,18 @@ def transmit(m, d, force, **constants):
     return chain.actuation_transmit(m, d, force)
 
 
-def apply(m, d, ctrl, force, state, *, capacity, **response):
+def apply(m, d, ctrl, force, state, *, capacity, device='reference', **response):
     dtype, nu = d.act.dtype, m.nu
     address = np.asarray(m.actuator_actadr, dtype=np.intp)
-    result = ops.reference('drive_irregular_clock')(
+    result = ops.run(
+        'drive_irregular_clock',
         IrregularClockState(d.time.astype(dtype, copy=False), state['command'],
                             np.ascontiguousarray(d.act[:, address]), state['act_dot'], state['event_time'],
                             state['event_ctrl'], state['event_count'][:, 0]),
-        np.asarray(m.opt.timestep, dtype=dtype),
+        np.asarray(m.opt.timestep, dtype=dtype), device=device,
         **{name: chain.per_actuator(value, nu, dtype) for name, value in response.items()})
     act = d.act.copy()
     act[:, address] = result.act
-    loads = ops.reference('actuation')(m, d.replace(act=act, ctrl=result.ctrl))
+    loads = ops.run('actuation', m, d.replace(act=act, ctrl=result.ctrl), device=device)
     return ({'act': act, 'actuator_force': loads.actuator_force, 'qfrc_actuator': loads.qfrc_actuator},
             {'command': result.ctrl, 'act_dot': result.act_dot, 'pending': result.count})

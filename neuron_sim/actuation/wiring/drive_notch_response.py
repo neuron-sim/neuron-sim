@@ -10,7 +10,13 @@ force. Constants ``gear`` (rotor travel per load travel), ``rotor_inertia``, ``s
 (per actuator). State ``rotor_velocity``, ``deflection``, the filter ``history`` (x[-1], x[-2], y[-1],
 y[-2]), ``filtered``, ``motor_torque`` and ``load_velocity`` (the operator's own load prediction; the step
 integrates the load itself).
+
+On the simulator the step runs the operator's kernel (built once per actuator count, launched port by port); on
+cpu its NumPy reference.
 """
+
+import functools
+import types
 
 import numpy as np
 
@@ -79,14 +85,46 @@ def check(model, constants, nenv=None):
                                f'timestep {timestep!r}, got {value[value * timestep >= 0.5].flat[0]!r}')
 
 
-def apply(m, d, ctrl, force, state, *, center_hz, bandwidth_hz, enabled=True, **constants):
+@functools.cache
+def _kernel(nu):
+    return ops.build('drive_notch_response', nu=nu)
+
+
+def _launch(device, rotor_velocity, deflection, qvel, ctrl, qfrc_applied, load_invweight, timestep, gear,
+            rotor_inertia, stiffness, damping, ctrlrange, *, center_hz, bandwidth_hz, history, enabled):
+    """The kernel's outputs by output name, shaped as the reference's ((nenv, nu), ``history`` (nenv, nu, 4),
+    ``coeff`` (nenv, nu, 5)): every per-actuator value broadcast over the environments and ``reset`` off."""
+    nenv, nu = ctrl.shape
+    shape = (nenv, nu)
+    if not np.isfinite(load_invweight).all():
+        raise ValueError('drive_notch_response: expected finite inverse load inertia')   # as the reference refuses
+    outputs = ops.launch(
+        _kernel(nu), device=device, rotor_velocity=rotor_velocity, deflection=deflection, qvel=qvel, ctrl=ctrl,
+        qfrc_applied=qfrc_applied, load_invweight=load_invweight, timestep=np.broadcast_to(timestep, shape),
+        gear=np.broadcast_to(gear, shape), rotor_inertia=np.broadcast_to(rotor_inertia, shape),
+        stiffness=np.broadcast_to(stiffness, shape), damping=np.broadcast_to(damping, shape),
+        ctrlrange=np.broadcast_to(ctrlrange, (*shape, 2)), center_hz=np.broadcast_to(center_hz, shape),
+        bandwidth_hz=np.broadcast_to(bandwidth_hz, shape), history=history,
+        enabled=np.broadcast_to(enabled, shape), reset=np.zeros(shape, dtype=bool))
+    result = {}
+    for name, value in outputs.items():
+        value = value.reshape(*shape, -1).astype(ctrl.dtype)
+        result[name] = value[..., 0] if value.shape[-1] == 1 else value
+    return result
+
+
+def apply(m, d, ctrl, force, state, *, center_hz, bandwidth_hz, enabled=True, device='reference', **constants):
     request = force['actuator_force']
     dtype, nu = request.dtype, request.shape[1]
     velocity, invweight, applied = load(m, d, dtype)
-    result = ops.reference('drive_notch_response')(
-        state['rotor_velocity'], state['deflection'], velocity, request, applied, invweight,
-        np.asarray(m.opt.timestep, dtype=dtype), *parameters(constants, nu, dtype), center_hz=center_hz,
-        bandwidth_hz=bandwidth_hz, history=state['history'], enabled=np.asarray(enabled))
+    arguments = (state['rotor_velocity'], state['deflection'], velocity, request, applied, invweight,
+                 np.asarray(m.opt.timestep, dtype=dtype), *parameters(constants, nu, dtype))
+    options = dict(center_hz=center_hz, bandwidth_hz=bandwidth_hz, history=state['history'],
+                   enabled=np.asarray(enabled))
+    if device != 'reference':
+        result = types.SimpleNamespace(**_launch(device, *arguments, **options))
+    else:
+        result = ops.reference('drive_notch_response')(*arguments, **options)
     return ({'actuator_force': result.qfrc_actuator},
             {'rotor_velocity': result.rotor_velocity, 'deflection': result.deflection, 'history': result.history,
              'filtered': result.filtered_ctrl, 'motor_torque': result.motor_torque, 'load_velocity': result.qvel})

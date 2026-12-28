@@ -28,15 +28,15 @@ def check(model, constants):
     chain.standard_actuators(model, 'drive_lag')
 
 
-def apply(m, d, ctrl, force, state, *, tau_rise, tau_release, gain, bias):
+def apply(m, d, ctrl, force, state, *, tau_rise, tau_release, gain, bias, device='reference'):
     dtype, nu = d.act.dtype, m.nu
     address = np.asarray(m.actuator_actadr, dtype=np.intp)
-    result = ops.reference('drive_lag')(
-        np.ascontiguousarray(d.act[:, address]), ctrl, np.asarray(m.opt.timestep, dtype=dtype),
+    result = ops.run(
+        'drive_lag', np.ascontiguousarray(d.act[:, address]), ctrl, np.asarray(m.opt.timestep, dtype=dtype),
         chain.per_actuator(tau_rise, nu, dtype), chain.per_actuator(tau_release, nu, dtype),
         chain.bounds(m.actuator_ctrllimited, m.actuator_ctrlrange, dtype),
-        chain.bounds(m.actuator_actlimited, m.actuator_actrange, dtype),
-        chain.per_actuator(gain, nu, dtype), chain.per_actuator(bias, nu, dtype))
+        chain.bounds(m.actuator_actlimited, m.actuator_actrange, dtype), chain.per_actuator(gain, nu, dtype),
+        chain.per_actuator(bias, nu, dtype), device=device)
     act = d.act.copy()
     act[:, address] = result.act
     committed, load = chain.actuation_transmit(m, d, result.actuator_force, d.actuator_moment, forcerange=True)

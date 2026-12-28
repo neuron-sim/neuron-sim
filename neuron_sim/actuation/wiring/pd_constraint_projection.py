@@ -38,15 +38,15 @@ def check(model, constants):
     pd_law.joint_space(model, 'pd_constraint_projection')
 
 
-def apply(m, d, state):
+def apply(m, d, state, *, device='reference'):
     # The row kinds come from the model's constraint layout, not the stored efc_type: no step stage writes
     # that field, a reset fills only its noncontact prefix (contact rows read 0, which is EQUALITY) and a
     # restore can leave it 0 on every row.
     kinds = make_constraint_layout(m).efc_type
     equality = (np.asarray(kinds) == ConstraintType.EQUALITY)[None, :] & d.efc_active
     jac = np.where(equality[..., None], d.efc_J, 0)
-    delta_qvel, force, reaction, residual = ops.reference('pd_constraint_projection')(
+    delta_qvel, force, reaction, residual = ops.run('pd_constraint_projection',
         d.mass_response, jac, state['target_qpos'] - d.qpos, state['target_qvel'] - d.qvel, d.qvel, state['kp'],
-        state['kd'], pd_law.timestep(m, d))
+        state['kd'], pd_law.timestep(m, d), device=device)
     return ({'qfrc_actuator': d.qfrc_actuator + force},
             {'force': force, 'reaction': reaction, 'delta_qvel': delta_qvel, 'residual': residual})

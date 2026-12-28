@@ -33,11 +33,12 @@ def check(model, constants):
     pd_law.joint_space(model, 'pd_voltage_envelope')
 
 
-def apply(m, d, state, *, resistance, inductance, torque_constant, voltage_limit, current_limit, **optional):
-    result = ops.reference('pd_voltage_envelope')(
+def apply(m, d, state, *, resistance, inductance, torque_constant, voltage_limit, current_limit,
+          device='reference', **optional):
+    result = ops.run('pd_voltage_envelope',
         pd_law.inertia(m, d), d.qpos, d.qvel, state['target_qpos'], state['target_qvel'], state['kp'], state['kd'],
         pd_law.held_load(d), pd_law.timestep(m, d), state['current'], resistance, inductance, torque_constant,
-        voltage_limit, current_limit, **optional)
+        voltage_limit, current_limit, device=device, **optional)
     changed = {field: getattr(result, field) for field in OUTPUTS}
     changed.update(current=result.current, force=result.actuator_force)
     return {'qfrc_actuator': d.qfrc_actuator + result.actuator_force}, changed

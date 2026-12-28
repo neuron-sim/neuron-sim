@@ -36,11 +36,10 @@ def check(model, constants):
                        nonnegative=key in nonnegative, env=False)
 
 
-def apply(m, d, ctrl, force, state, **constants):
+def apply(m, d, ctrl, force, state, *, device='reference', **constants):
     voltage = force['actuator_force']
-    result = ops.reference('winding_implicit_thermal')(
-        voltage, d.actuator_velocity, state['current'], state['temperature'], timestep(m, voltage.dtype),
-        **constants)
+    result = ops.run('winding_implicit_thermal', voltage, d.actuator_velocity, state['current'], state['temperature'],
+                     timestep(m, voltage.dtype), **constants, device=device)
     return ({'actuator_force': result.torque},
             {'current': result.current, 'temperature': result.temperature, 'resistance': result.resistance,
              'heat': result.heat, 'valid': result.valid})

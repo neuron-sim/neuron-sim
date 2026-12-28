@@ -10,7 +10,13 @@ its force is zero. Optional ``rounds`` bounds the active-set iterations. State
 ``drive_smooth_allocation_previous`` (the force of the last step; zero at the start, or give it with
 ``Options(initial=...)``) is fed back on the next step; ``_unmet`` (target minus delivered joint loads)
 reports the step.
+
+On the simulator the step runs the operator's kernel (built once per actuator count, joint count and ``rounds``,
+launched port by port); on cpu its NumPy reference.
 """
+
+import functools
+import types
 
 import numpy as np
 
@@ -73,9 +79,36 @@ def check(model, constants, nenv=None):
         chain.refuse(name, f'constant rounds must be None or a nonnegative integer, got {rounds!r}')
 
 
-def apply(m, d, ctrl, force, state, *, lower, upper, rise, fall, available=True, **costs):
+@functools.cache
+def _kernel(nu, nv, rounds):
+    return ops.build('drive_smooth_allocation', nu=nu, nv=nv, rounds=rounds)
+
+
+def _launch(device, target, actuator_moment, previous, dt, lower, upper, rise, fall, *, available, derate=1,
+            weight=1, change_weight=1, tracking_weight=1, rounds=None):
+    """The kernel's outputs by output name, (nenv, nu) or (nenv, nv): every per-actuator value broadcast to
+    (nenv, nu), ``tracking_weight`` to (nenv, nv), ``dt`` per environment."""
+    nenv, nu, nv = actuator_moment.shape
+    held = np.broadcast_to(available, (nenv, nu))
+    if not (np.isfinite(target).all() and np.isfinite(actuator_moment[held]).all() and np.isfinite(previous[held]).all()):
+        raise ValueError('drive_smooth_allocation: expected finite inputs on available axes')   # as the reference
+    axes = {name: np.broadcast_to(value, (nenv, nu)) for name, value in (
+        ('lower', lower), ('upper', upper), ('rise', rise), ('fall', fall), ('derate', derate),
+        ('available', available), ('weight', weight), ('change_weight', change_weight))}
+    outputs = ops.launch(_kernel(nu, nv, None if rounds is None else int(rounds)), device=device, target=target,
+                         actuator_moment=actuator_moment, previous=previous, dt=np.broadcast_to(dt, (nenv,)),
+                         tracking_weight=np.broadcast_to(tracking_weight, (nenv, nv)), **axes)
+    return {name: value.reshape(nenv, -1).astype(previous.dtype) for name, value in outputs.items()}
+
+
+def apply(m, d, ctrl, force, state, *, lower, upper, rise, fall, available=True, device='reference', **costs):
     candidate = force['actuator_force']
-    result = ops.reference('drive_smooth_allocation')(
-        _target(m, d, force['qfrc_actuator']), d.actuator_moment, state['previous'], timestep(m, candidate.dtype),
-        lower, upper, rise, fall, available=np.asarray(available, dtype=bool), **costs)
+    arguments = (_target(m, d, force['qfrc_actuator']), d.actuator_moment, state['previous'],
+                 timestep(m, candidate.dtype), lower, upper, rise, fall)
+    if device != 'reference':
+        result = types.SimpleNamespace(**_launch(device, *arguments, available=np.asarray(available, dtype=bool),
+                                                 **costs))
+    else:
+        result = ops.reference('drive_smooth_allocation')(*arguments, available=np.asarray(available, dtype=bool),
+                                                          **costs)
     return ({'actuator_force': result.actuator_force}, {'previous': result.history, 'unmet': result.unmet})

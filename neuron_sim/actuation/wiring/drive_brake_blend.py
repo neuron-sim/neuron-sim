@@ -50,7 +50,7 @@ def check(model, constants):
 
 
 def apply(m, d, ctrl, force, state, *, shaft_id, inertia, speed, brake, friction_limit, capacity, charge_limit,
-          enabled=True, **optional):
+          enabled=True, device='reference', **optional):
     candidate = force['actuator_force']
     slots = _slots(shaft_id)
     shaft = np.asarray(shaft_id)[slots]
@@ -58,10 +58,10 @@ def apply(m, d, ctrl, force, state, *, shaft_id, inertia, speed, brake, friction
     velocity = d.actuator_velocity[:, slots][:, first]
     law = candidate[:, slots]
     opposing = law * velocity[:, shaft] < 0
-    result = ops.reference('drive_brake_blend')(
-        velocity, inertia, shaft, np.where(opposing, np.abs(law), 0), speed, brake, friction_limit,
+    result = ops.run(
+        'drive_brake_blend', velocity, inertia, shaft, np.where(opposing, np.abs(law), 0), speed, brake, friction_limit,
         state['energy'][:, 0], capacity, charge_limit, timestep(m, candidate.dtype),
-        drive_force=np.where(opposing, 0, law), enabled=np.asarray(enabled, dtype=bool), **optional)
+        drive_force=np.where(opposing, 0, law), enabled=np.asarray(enabled, dtype=bool), **optional, device=device)
     after = candidate.copy()
     after[:, slots] = result.actuator_force
     return ({'actuator_force': after},

@@ -50,14 +50,13 @@ def check(model, constants, nenv=None):
         chain.fraction(name, key, constants.get(key, 1.), (model.nu,), env=nenv)
 
 
-def apply(m, d, ctrl, force, state, *, group_slots, capacity, enabled=True, **constants):
+def apply(m, d, ctrl, force, state, *, group_slots, capacity, enabled=True, device='reference', **constants):
     candidate = force['actuator_force']
     dtype = candidate.dtype
     slots = np.asarray(group_slots)
     (capacity,) = parameters(dtype, (len(slots),), capacity)
-    result = ops.reference('drive_dc_bus')(
-        d.actuator_moment, d.qvel, candidate, slots, capacity - state['drawn'], capacity, timestep(m, dtype),
-        enabled=np.asarray(enabled, dtype=bool), **constants)
+    result = ops.run('drive_dc_bus', d.actuator_moment, d.qvel, candidate, slots, capacity - state['drawn'], capacity,
+                     timestep(m, dtype), enabled=np.asarray(enabled, dtype=bool), **constants, device=device)
     return ({'actuator_force': np.where(listed(slots, candidate.shape[1]), result.actuator_force, candidate)},
             {'drawn': capacity - result.energy, 'bus_power': result.bus_power, 'bus_voltage': result.bus_voltage,
              'current': result.current, 'loss': result.loss})

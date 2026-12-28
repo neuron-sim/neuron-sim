@@ -1225,7 +1225,7 @@ class Options:
                 raise NotImplementedError(f"actuation: {names} run on the host (devices cpu and simulator); "
                                           "the trainium step program does not include them")
             return Attachment(solver, extensions=(wire_chain.extension(sim._model, law, inserts, nenv=sim.nenv,
-                                                                         dtype=sim.dtype),),
+                                                                         dtype=sim.dtype, device=sim._device),),
                               initial=dict(self.initial))
         if self.chambers is not None:
             # on trainium, finish places the widened act and act_dot of the resident batch again

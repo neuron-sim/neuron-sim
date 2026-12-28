@@ -27,10 +27,10 @@ def check(model, constants):
         chain.table(name, key, constants[key], shape, nonnegative=True)
 
 
-def apply(m, d, ctrl, force, state, *, onset, stiffness, cubic, compression, rebound):
+def apply(m, d, ctrl, force, state, *, onset, stiffness, cubic, compression, rebound, device='reference'):
     dtype = d.qvel.dtype
     tables = (np.asarray(value, dtype=dtype) for value in (onset, stiffness, cubic, compression, rebound))
-    result = ops.reference('drive_end_cushion')(d.actuator_moment, d.qvel, d.actuator_length,
-                                                force['actuator_force'], *tables)
+    result = ops.run('drive_end_cushion', d.actuator_moment, d.qvel, d.actuator_length, force['actuator_force'],
+                     *tables, device=device)
     return ({'actuator_force': result.actuator_force},
             {'stored_energy': result.stored_energy, 'dissipated_power': result.dissipated_power})

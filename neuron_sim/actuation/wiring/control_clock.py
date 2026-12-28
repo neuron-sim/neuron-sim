@@ -35,14 +35,14 @@ def check(model, constants):
                            'per environment)')
 
 
-def apply(m, d, ctrl, force, state, *, period):
+def apply(m, d, ctrl, force, state, *, period, device='reference'):
     nenv = ctrl.shape[0]
     requested = np.broadcast_to(np.asarray(period), (nenv,))
     running = state['period'][:, 0]
     clock = ClockState(np.where(running == 0, requested, running), state['phase'][:, 0], state['last'],
                        state['valid'][:, 0], state['frozen'][:, 0])
-    result = ops.reference('control_clock')(ctrl, clock, period=requested, active=~state['paused'][:, 0],
-                                            terminated=state['terminated'][:, 0])
+    result = ops.run('control_clock', ctrl, clock, period=requested, active=~state['paused'][:, 0],
+                     terminated=state['terminated'][:, 0], device=device)
     kept = result.state
     return {'ctrl': result.ctrl}, {'period': kept.period, 'phase': kept.phase, 'last': kept.last,
                                    'valid': kept.valid, 'frozen': kept.frozen, 'accepted': result.accepted}

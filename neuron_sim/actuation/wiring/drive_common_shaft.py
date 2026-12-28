@@ -46,12 +46,12 @@ def check(model, constants):
 
 
 def apply(m, d, ctrl, force, state, *, shaft_id, gear, rotor_inertia, load_inertia, enabled=True, fixed=False,
-          **damping):
+          device='reference', **damping):
     torque = force['actuator_force']
-    result = ops.reference('drive_common_shaft')(
-        state['shaft_velocity'], load_inertia, state['load_torque'], np.asarray(shaft_id), gear, rotor_inertia,
-        torque, timestep(m, torque.dtype), enabled=np.asarray(enabled, dtype=bool),
-        fixed=np.asarray(fixed, dtype=bool), **damping)
+    result = ops.run(
+        'drive_common_shaft', state['shaft_velocity'], load_inertia, state['load_torque'], np.asarray(shaft_id), gear,
+        rotor_inertia, torque, timestep(m, torque.dtype), enabled=np.asarray(enabled, dtype=bool),
+        fixed=np.asarray(fixed, dtype=bool), **damping, device=device)
     return ({'actuator_force': torque},
             {'shaft_velocity': result.shaft_velocity, 'shaft_acceleration': result.shaft_acceleration,
              'support_torque': result.support_torque, 'rotor_velocity': result.rotor_velocity,

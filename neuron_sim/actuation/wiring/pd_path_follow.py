@@ -44,13 +44,14 @@ def check(model, constants):
                            'at least two')
 
 
-def apply(m, d, state, *, body, points, **optional):
+def apply(m, d, state, *, body, points, device='reference', **optional):
     started = state['started'][:, 0]
-    result = ops.reference('pd_path_follow')(
+    result = ops.run('pd_path_follow',
         d.xpos[:, body], state['path'], pd_law.jacobian(m, d, [body])[:, 0, :, :3], d.qvel, d.mass_response,
         state['kp'][:, 0], state['kd'][:, 0], pd_law.timestep(m, d),
         previous_segment=np.where(started, state['segment'][:, 0], -1),
-        previous_arc=np.where(started, state['arc'][:, 0], 0), enabled=state['enabled'][:, 0], **optional)
+        previous_arc=np.where(started, state['arc'][:, 0], 0), enabled=state['enabled'][:, 0],
+        device=device, **optional)
     return ({'qfrc_actuator': d.qfrc_actuator + result.qfrc_actuator},
             {'segment': result.segment, 'arc': result.arc, 'started': np.ones_like(state['started']),
              'valid': result.valid, 'closest': result.closest, 'tangent': result.tangent,

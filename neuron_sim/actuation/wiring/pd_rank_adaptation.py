@@ -42,14 +42,14 @@ def check(model, constants):
     pd_law.check_body_list(model, 'pd_rank_adaptation', constants['bodies'])
 
 
-def apply(m, d, state, *, bodies, cutoff, damping_start, extra_damping, **optional):
+def apply(m, d, state, *, bodies, cutoff, damping_start, extra_damping, device='reference', **optional):
     bodies = np.reshape(bodies, (-1,))
     jacp = pd_law.jacobian(m, d, bodies)[..., :3]
     jac = jacp.transpose(0, 1, 3, 2).reshape(d.nenv, 3 * bodies.size, m.nv)
-    result = ops.reference('pd_rank_adaptation')(
+    result = ops.run('pd_rank_adaptation',
         pd_law.inertia(m, d), jac, d.xpos[:, bodies].reshape(d.nenv, -1), d.qvel, state['target_xpos'],
         state['target_vel'], state['kp'][:, 0], state['kd'][:, 0], pd_law.timestep(m, d), cutoff=cutoff,
-        damping_start=damping_start, extra_damping=extra_damping, **optional)
+        damping_start=damping_start, extra_damping=extra_damping, device=device, **optional)
     return ({'qfrc_actuator': d.qfrc_actuator + result.qfrc_actuator},
             {'rank': result.rank, 'spectrum': result.spectrum, 'valid': result.valid, 'projector': result.projector,
              'unreachable': result.unreachable, 'end_error': result.end_error, 'feedback': result.feedback,

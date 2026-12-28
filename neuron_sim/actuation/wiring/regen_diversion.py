@@ -13,7 +13,6 @@ fed back on the next step, the dump cooling through ``heat_capacity`` and ``cond
 
 import numpy as np
 
-from neuron_sim import ops
 from neuron_sim.actuation.wiring import chain
 from neuron_sim.actuation.wiring.drive_dc_bus import listed
 from neuron_sim.actuation.wiring.motor_current import timestep
@@ -45,12 +44,13 @@ def check(model, constants, nenv=None):
 
 
 def apply(m, d, ctrl, force, state, *, group_slots, capacity, charge_limit, dump_limit, ambient, heat_capacity,
-          conductance, onset, cutoff):
+          conductance, onset, cutoff, device='reference'):
     candidate = force['actuator_force']
     slots = np.asarray(group_slots)
-    result = ops.reference('regen_diversion')(
-        d.actuator_moment, d.qvel, candidate, slots, state['energy'], capacity, charge_limit, dump_limit,
-        state['temperature'], timestep(m, candidate.dtype), ambient, heat_capacity, conductance, onset, cutoff)
+    result = chain.run(
+        'regen_diversion', d.actuator_moment, d.qvel, candidate, slots, state['energy'], capacity, charge_limit,
+        dump_limit, state['temperature'], timestep(m, candidate.dtype), ambient, heat_capacity, conductance, onset,
+        cutoff, device=device)
     keep = listed(slots, candidate.shape[1])
     return ({'actuator_force': np.where(keep, result.actuator_force, candidate)},
             {'energy': result.energy, 'temperature': result.temperature,

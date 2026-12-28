@@ -43,11 +43,12 @@ def check(model, constants, nenv=None):
         chain.increasing(name, key, chain.constant(name, key, constants[key], (nu, knots[0]), env=nenv))
 
 
-def apply(m, d, ctrl, force, state, *, resistance, current_table, flux_table, emf_constant, torque_constant):
+def apply(m, d, ctrl, force, state, *, resistance, current_table, flux_table, emf_constant, torque_constant,
+          device='reference'):
     voltage = force['actuator_force']
-    result = ops.reference('drive_flux_curve')(
-        d.actuator_moment, d.qvel, state['flux'], voltage, resistance, np.asarray(current_table),
-        np.asarray(flux_table), timestep(m, voltage.dtype), emf_constant, torque_constant)
+    result = ops.run('drive_flux_curve', d.actuator_moment, d.qvel, state['flux'], voltage, resistance,
+                     np.asarray(current_table), np.asarray(flux_table), timestep(m, voltage.dtype), emf_constant,
+                     torque_constant, device=device)
     return ({'actuator_force': result.actuator_force},
             {'flux': result.flux, 'current': result.current, 'magnetic_energy': result.magnetic_energy,
              'bad': result.bad_env})

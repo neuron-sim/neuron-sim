@@ -45,14 +45,14 @@ def check(model, constants):
                            'many modes as task coordinates')
 
 
-def apply(m, d, state, *, bodies, basis, **optional):
+def apply(m, d, state, *, bodies, basis, device='reference', **optional):
     bodies = np.reshape(bodies, (-1,))
     jacp = pd_law.jacobian(m, d, bodies)[..., :3]
     jac = jacp.transpose(0, 2, 1, 3).reshape(d.nenv, m.nv, 3 * bodies.size)
-    result = ops.reference('pd_modal_gain')(
+    result = ops.run('pd_modal_gain',
         d.xpos[:, bodies].reshape(d.nenv, -1), jac, d.qvel, d.mass_response, state['target_xpos'],
         state['target_vel'], basis, state['frequency_hz'], state['damping_ratio'], pd_law.timestep(m, d),
-        enabled=state['enabled'], **optional)
+        enabled=state['enabled'], device=device, **optional)
     return ({'qfrc_actuator': d.qfrc_actuator + result.qfrc_actuator},
             {'kp': result.kp, 'kd': result.kd, 'effective_inertia': result.effective_inertia,
              'modal_force': result.modal_force, 'valid': result.valid, 'unlimited_force': result.unlimited_force,

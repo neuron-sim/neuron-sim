@@ -46,14 +46,13 @@ def check(model, constants, nenv=None):
                        positive=key in POSITIVE, nonnegative=key in NONNEGATIVE, env=nenv)
 
 
-def apply(m, d, ctrl, force, state, **constants):
+def apply(m, d, ctrl, force, state, *, device='reference', **constants):
     command = force['actuator_force']
     dtype = command.dtype
     length = d.actuator_length.astype(dtype, copy=False)
     start = np.where(state['started'][:, :1], state['length'], length)
-    result = ops.reference('pneumatic_drive')(
-        state['mass'], state['temperature'], command, start, length, d.actuator_moment, timestep(m, dtype),
-        **constants)
+    result = ops.run('pneumatic_drive', state['mass'], state['temperature'], command, start, length, d.actuator_moment,
+                     timestep(m, dtype), **constants, device=device)
     return ({'actuator_force': result.actuator_force},
             {'mass': result.mass, 'temperature': result.temperature, 'pressure': result.pressure,
              'mass_in': result.mass_in, 'mass_out': result.mass_out, 'valid': result.valid, 'length': length,

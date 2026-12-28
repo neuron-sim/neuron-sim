@@ -6,7 +6,6 @@ and ``_unmet_power`` per actuator and ``_group_used`` per group, all of the last
 
 import numpy as np
 
-from neuron_sim import ops
 from neuron_sim.actuation.wiring import chain
 
 STAGE = 'force'
@@ -37,11 +36,12 @@ def check(model, constants, nenv=None):
     chain.integer(name, 'priority', constants['priority'], shape, env=nenv)
 
 
-def apply(m, d, ctrl, force, state, *, group_slots, drive_budget, minimum_power, priority, **optional):
+def apply(m, d, ctrl, force, state, *, group_slots, drive_budget, minimum_power, priority, device='reference',
+          **optional):
     candidate = force['actuator_force']
     slots = np.asarray(group_slots)
-    result = ops.reference('drive_power_priority')(d.actuator_moment, d.qvel, candidate, slots, drive_budget,
-                                                   minimum_power, np.asarray(priority), **optional)
+    result = chain.run('drive_power_priority', d.actuator_moment, d.qvel, candidate, slots, drive_budget,
+                       minimum_power, np.asarray(priority), device=device, **optional)
     listed = np.zeros(candidate.shape[1], dtype=bool)
     listed[slots[slots >= 0]] = True
     return ({'actuator_force': np.where(listed, result.actuator_force, candidate)},

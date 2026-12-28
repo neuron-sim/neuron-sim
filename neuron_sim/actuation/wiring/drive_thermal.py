@@ -13,7 +13,6 @@ keep their force, and ``inputs.temperature`` as
 
 import numpy as np
 
-from neuron_sim import ops
 from neuron_sim.actuation.wiring import chain
 
 STAGE = 'force'
@@ -40,10 +39,10 @@ def check(model, constants, nenv=None):
 
 
 def apply(m, d, ctrl, force, state, *, lower, upper, ambient, capacity, conductance, loss_coeff, onset, cutoff,
-          enabled=True):
+          enabled=True, device='reference'):
     candidate = force['actuator_force']
-    result = ops.reference('drive_thermal')(
-        state['temperature'], candidate, np.asarray(m.opt.timestep, dtype=candidate.dtype),
+    result = chain.run(
+        'drive_thermal', state['temperature'], candidate, np.asarray(m.opt.timestep, dtype=candidate.dtype),
         lower, upper, ambient, capacity, conductance, loss_coeff, onset, cutoff,
-        enabled=np.asarray(enabled, dtype=bool))
+        enabled=np.asarray(enabled, dtype=bool), device=device)
     return {'actuator_force': result.actuator_force}, {'temperature': result.temperature, 'heat': result.heat}

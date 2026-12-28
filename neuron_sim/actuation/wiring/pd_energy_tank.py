@@ -40,16 +40,16 @@ def check(model, constants):
     pd_law.check_groups(model, 'pd_energy_tank', constants['group_slots'])
 
 
-def apply(m, d, state, *, group_slots, capacity, recovery_ratio):
+def apply(m, d, state, *, group_slots, capacity, recovery_ratio, device='reference'):
     slots = pd_law.outputs(m)
     group_slots = np.asarray(group_slots)
     # actuators of disabled groups give no force, so the law does not count on them
     enabled = state['enabled'] & pd_law.switched_on(m)
     used = pd_law.grouped(m, group_slots, enabled)
-    result = ops.reference('pd_energy_tank')(
+    result = ops.run('pd_energy_tank',
         pd_law.inertia(m, d), d.actuator_moment[:, slots], d.actuator_length[:, slots], d.qvel,
         state['target_length'], state['target_velocity'], state['kp'], state['kd'], pd_law.timestep(m, d),
         group_slots, state['energy'], capacity, recovery_ratio, enabled=enabled,
-        qfrc_applied=pd_law.actuator_load(m, d, used))
+        qfrc_applied=pd_law.actuator_load(m, d, used), device=device)
     return (pd_law.replace_forces(m, d, used, result.actuator_force),
             {**{field: getattr(result, field) for field in GROUP}, 'unlimited_force': result.unlimited_force})

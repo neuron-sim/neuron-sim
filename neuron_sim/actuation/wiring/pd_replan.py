@@ -42,7 +42,7 @@ def check(model, constants):
     pd_law.joint_space(model, 'pd_replan')
 
 
-def apply(m, d, state, **optional):
+def apply(m, d, state, *, device='reference', **optional):
     started = state['started']
     goal = tuple(state[f'goal_{order}'] for order in ORDERS)
     measured = (d.qpos, d.qvel, np.zeros_like(d.qvel))
@@ -54,10 +54,10 @@ def apply(m, d, state, **optional):
     history = History(carried('start', measured), carried('planned', goal),
                       np.where(started, state['planned_duration'], state['duration']),
                       np.where(started, state['elapsed'], 0), carried('target', measured))
-    result = ops.reference('pd_replan')(
+    result = ops.run('pd_replan',
         pd_law.inertia(m, d), d.qpos, d.qvel, history, *goal, state['duration'], state['kp'], state['kd'],
         pd_law.timestep(m, d), enabled=state['enabled'], qfrc_bias=d.qfrc_bias, qfrc_applied=pd_law.held_load(d),
-        **optional)
+        device=device, **optional)
     committed = result.history
     changed = {'planned_duration': committed.duration, 'elapsed': committed.elapsed,
                'started': np.ones_like(started), 'feedforward_force': result.feedforward_force,

@@ -42,7 +42,7 @@ def check(model, constants):
         raise OptionsError('actuation Options.pd_law: pd_law pd_rotation_curve needs a model with a ball joint')
 
 
-def apply(m, d, state, **optional):
+def apply(m, d, state, *, device='reference', **optional):
     mass, load = pd_law.inertia(m, d), pd_law.held_load(d)
     qfrc = d.qfrc_actuator.copy()
     changed = {field: np.zeros_like(state[field]) for field in
@@ -50,10 +50,10 @@ def apply(m, d, state, **optional):
     for index, joint in enumerate(implicit_pd_ball._balls(m)):
         pos, dof = int(m.jnt_qposadr[joint]), int(m.jnt_dofadr[joint])
         axes = slice(dof, dof + 3)
-        result = ops.reference('pd_rotation_curve')(
+        result = ops.run('pd_rotation_curve',
             np.ascontiguousarray(mass[:, axes, axes]), d.qpos[:, pos:pos + 4], d.qvel[:, axes], d.time,
             *(state[field][:, index] for field in INPUTS[:8]), pd_law.timestep(m, d),
-            enabled=state['enabled'][:, index], qfrc_applied=load[:, axes], **optional)
+            enabled=state['enabled'][:, index], qfrc_applied=load[:, axes], device=device, **optional)
         changed['target_qpos'][:, index] = result.target_qpos
         changed['target_qvel'][:, index] = result.target_qvel
         changed['rotation_error'][:, index] = result.rotation_error
