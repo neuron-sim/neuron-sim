@@ -192,6 +192,28 @@ def test_exact_faces_and_scalar_spacing(dtype):
     assert_array_equal(result.crossings, [[[-1, 1, 2]]])
 
 
+def test_float32_seam_rounding():
+    """One float32 ulp below each lower face: x keeps a remainder below its period of 2, one turn down; for y and z,
+    10 - 2**-22 and 3 - 2**-23 round to the period, so the point is on the face, with no turn, and its stencil is
+    that of the face."""
+    origin = REFERENCE_ORIGIN.astype(np.float32)
+    below = np.nextafter(origin, np.float32(-np.inf))
+    counts = np.full((1, 1, 3), 5, np.int64)
+    rest = np.zeros((1, 1, 3), np.float32)
+
+    def step(point):
+        return transfer.run(point[None, None], np.ones((1, 1), np.float32), rest, np.zeros((1, 1, 3, 3), np.float32),
+                            np.ones((1, 1), bool), REFERENCE_ORIGIN, REFERENCE_SPACING, (4, 5, 3), ALL, 1, counts)
+
+    result = step(below)
+    assert_array_equal(result.crossings, [[[4, 5, 5]]], strict=True)
+    face = np.array([origin[0] + (np.float32(2) - (origin[0] - below[0])), origin[1], origin[2]], np.float32)
+    assert_array_equal(result.particle_position, face[None, None], strict=True)
+    beside = step(np.array([below[0], origin[1], origin[2]], np.float32))
+    for name in ('node_index', 'weight', 'relative'):
+        assert_array_equal(getattr(result, name), getattr(beside, name), strict=True, err_msg=name)
+
+
 @pytest.mark.parametrize('dtype', [np.float32, np.float64])
 def test_empty_particles(dtype):
     _check(*_particles(dtype, np.empty((0, 3))), (2, 1, 5), ALL, 0)
@@ -299,7 +321,7 @@ def _sum_scales(model, expected, position, mass, velocity, affine, valid):
     shape = np.asarray(model.grid_shape)
     flags = np.asarray(model.periodic)
     local = position - np.asarray(model.origin, np.float32)
-    local[..., flags] %= (shape.astype(np.float32) * spacing)[flags]
+    local[..., flags] = numpy_ref._wrap(local[..., flags], (shape.astype(np.float32) * spacing)[flags])[1]
     _, _, _, offset, center, variance = numpy_ref._neighbors(local / spacing, valid & (mass > 0), shape, flags)
     samples = expected.grid_velocity[target].astype(float)
     mean = np.zeros_like(velocity, dtype=float)
@@ -312,17 +334,41 @@ def _sum_scales(model, expected, position, mass, velocity, affine, valid):
     return {'grid_momentum': momentum, 'particle_affine_new': cross}
 
 
-def _compare(actual, expected, scales, steps):
+def _seam_shift(model, actual, expected):
+    """Whole periods to add to the kernel's position so that it names the reference's image of the particle.
+
+    A particle that ends within rounding of a periodic seam may land on either side of it: the kernel position is
+    then one period from the reference's, and its crossing count differs by one the other way. Measured on trn2
+    (2026-12-28, 'history' case, environment 17, z): the particle advects from -0.46875 at -0.6875 for 1.5, exactly
+    onto the seam at -1.5 (z period 1). The chip fits a z velocity of -0.68750006, the reference -0.68749994 (1 ulp,
+    within the velocity tolerance), so the chip advects to -1.50000012 and wraps to 0.49999988 with crossing count
+    -3, the reference to -1.49999988, which stays at -0.49999988 with -2. Shifted by its count difference, the chip
+    position is -0.50000012: 2.4e-7 from the reference, ratio 0.08 of the position tolerance. A count difference
+    other than 0 or 1, on a bounded axis or of a particle the step leaves alone, still fails; and a particle the
+    shift does not bring within the position tolerance of the reference (one that is not at a seam) fails below.
+    """
+    periodic = np.asarray(model.periodic)
+    shift = actual.crossings - expected.crossings
+    assert np.all(np.abs(shift) <= periodic) and not shift[~expected.updated].any(), 'crossings differ off a seam'
+    spacing = np.broadcast_to(np.asarray(model.spacing, np.float32), (3,))
+    return shift * (np.asarray(model.grid_shape) * spacing).astype(np.float32)
+
+
+def _compare(actual, expected, scales, steps, model):
     peak = 0.
     assert actual._fields == expected._fields
+    shift = _seam_shift(model, actual, expected)
     for name, value, ref in zip(expected._fields, actual, expected, strict=True):
         assert value.shape == ref.shape and value.dtype == ref.dtype
+        if name == 'crossings':  # checked by _seam_shift and, through the shift, by the position check
+            continue
         if ref.dtype.kind != 'f':
             np.testing.assert_array_equal(value, ref, err_msg=name)
             continue
         assert np.isfinite(value).all()
         scale = steps * (scales[name] + 1) if name in scales else np.abs(ref.astype(float)) + 1
-        ratio = np.abs(value.astype(float) - ref) / (16 * np.finfo(np.float32).eps * scale)
+        read = value.astype(float) + (shift if name == 'particle_position' else 0)
+        ratio = np.abs(read - ref) / (16 * np.finfo(np.float32).eps * scale)
         peak = max(peak, ratio.max(initial=0.))
         assert peak <= 1, (name, peak, np.unravel_index(ratio.argmax(), ratio.shape))
         if name.startswith('particle_'):
@@ -353,12 +399,12 @@ def test_transfer(level, nenv, shape, periodic, coords, tmp_path, monkeypatch):
         np.testing.assert_array_equal(result.crossings, result.crossings.astype(np.uint16))
         actual = kernel.unpack(result)
         scales = _sum_scales(model, expected, old_position, mass, old_velocity, old_affine, valid)
-        _compare(actual, expected, scales, step + 1)
+        _compare(actual, expected, scales, step + 1, model)
         if step:
             local = numpy_ref.run(position, mass, velocity, affine, valid, KERNEL_ORIGIN, KERNEL_SPACING, shape,
                                   periodic, dt, counts)
             scales = _sum_scales(model, local, position, mass, velocity, affine, valid)
-            _compare(actual, local, scales, 1)
+            _compare(actual, local, scales, 1, model)
         if all(periodic):
             unique = prod(min(3, size) for size in shape)
             for row in actual.node_index.reshape(-1, 27):
@@ -370,6 +416,55 @@ def test_transfer(level, nenv, shape, periodic, coords, tmp_path, monkeypatch):
         velocity, affine, position, counts = actual[-4:]
         reference = (expected.particle_position, expected.particle_velocity_new,
                      expected.particle_affine_new, expected.crossings)
+
+
+def _seam_state(model, nenv):
+    """Particles at rest on, one ulp beside, and several periods out of each periodic face.
+
+    The fit of a particle at rest is exactly zero, so the advected position is the start position bit for bit and
+    every wrap below sees its coordinate unrounded. One ulp below the lower face of x (-0.25) and of y (1), the
+    remainder rounds to the period itself (1 - 2**-25 and 3 - 2**-24 are not float32 numbers).
+    """
+    origin = np.asarray(model.origin, np.float32)
+    period = (np.asarray(model.grid_shape) * np.asarray(model.spacing)).astype(np.float32)
+    down, up = (lambda value: np.nextafter(value, np.float32(-np.inf))), (lambda value: np.nextafter(
+        value, np.float32(np.inf)))
+    faces = [origin, origin + period, origin - period, origin + 3 * period, origin - 5 * period]
+    kinds = np.stack([*faces, *map(down, faces), *map(up, faces)])
+    env, particle, axis = np.ogrid[:nenv, :model.nparticle, :3]
+    position = kinds[(env + 3 * particle + 5 * axis) % len(kinds), axis]
+    shape = (nenv, model.nparticle)
+    mass = np.broadcast_to(np.arange(1, model.nparticle + 1, dtype=np.float32), shape).copy()
+    zeros = np.zeros((*shape, 3), np.float32)
+    dt = (1 + np.arange(nenv) % 3).astype(np.float32) / 4
+    counts = np.broadcast_to([-(1 << 45), (1 << 48) - 1, -1], zeros.shape).astype(np.int64)
+    return position, mass, zeros, np.zeros((*shape, 3, 3), np.float32), np.ones(shape, bool), dt, counts
+
+
+@pytest.mark.parametrize('level', [pytest.param('nki', marks=pytest.mark.simulator),
+                                   pytest.param('trn2', marks=pytest.mark.compiled)])
+def test_seams(level, tmp_path, monkeypatch):
+    from neuron_sim.mpm.domain.mpm_periodic_transfer import kernel
+
+    model = kernel.Grid(6, KERNEL_ORIGIN, KERNEL_SPACING, (2, 3, 4), ALL)
+    fields = _seam_state(model, 129)
+    position, mass, velocity, affine, valid, dt, counts = fields
+    program = kernel.build(model)
+    result = _execute(level, program, kernel.pack(model, *fields), tmp_path, monkeypatch)
+    expected = numpy_ref.run(position, mass, velocity, affine, valid, KERNEL_ORIGIN, KERNEL_SPACING,
+                             model.grid_shape, model.periodic, dt, counts)
+    actual = kernel.unpack(result)
+    assert actual.updated.all()
+    np.testing.assert_array_equal(actual.particle_velocity_new, 0)
+    _compare(actual, expected, _sum_scales(model, expected, *fields[:5]), 1, model)
+    np.testing.assert_array_equal(actual.particle_position, expected.particle_position, strict=True)
+    origin = np.float32(KERNEL_ORIGIN)
+    period = (np.asarray(model.grid_shape) * np.float32(KERNEL_SPACING)).astype(np.float32)
+    wrapped = actual.particle_position
+    assert ((wrapped >= origin) & (wrapped < origin + period)).all()
+    unwrapped = (wrapped - origin).astype(float) + (actual.crossings - counts) * period
+    error = np.abs(unwrapped - (position - origin).astype(float))
+    assert (error <= np.spacing(np.maximum(np.abs(position - origin), period))).all()
 
 
 @pytest.mark.parametrize('level', [pytest.param('nki', marks=pytest.mark.simulator),
@@ -388,5 +483,5 @@ def test_single_support(level, tmp_path, monkeypatch):
                              model.grid_shape, model.periodic, dt, counts)
     scales = _sum_scales(model, expected, position, mass, velocity, affine, valid)
     actual = kernel.unpack(result)
-    _compare(actual, expected, scales, 1)
+    _compare(actual, expected, scales, 1, model)
     np.testing.assert_array_equal(actual.particle_affine_new[:, 0, :, 0], 0)

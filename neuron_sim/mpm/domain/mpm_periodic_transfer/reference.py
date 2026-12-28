@@ -25,6 +25,17 @@ class Transfer(NamedTuple):
     crossings: np.ndarray
 
 
+def _wrap(local, period):
+    """Whole periods below ``local`` and the remainder in [0, period), from the same floor.
+
+    A coordinate a fraction of an ulp below a seam has a remainder that rounds to the period itself
+    (``np.float32(-1e-9) % 3`` is 3): that is the seam, so it counts one more period and keeps 0.
+    """
+    turns, remainder = np.divmod(local, period)
+    seam = remainder >= period
+    return turns + seam, np.where(seam, remainder.dtype.type(0), remainder)
+
+
 def _neighbors(coord, active, shape, periodic):
     """Take moments on the image grid, then merge aliases along each axis."""
     dtype = coord.dtype
@@ -102,7 +113,7 @@ def run(position, mass, velocity, affine, valid, origin, spacing, grid_shape, pe
     active = valid & (mass > 0)
     period = shape.astype(dtype) * spacing
     local = np.where(active[..., None], position, origin) - origin
-    local[..., periodic] %= period[periodic]
+    local[..., periodic] = _wrap(local[..., periodic], period[periodic])[1]
     index, inside, weight, offset, center, variance = _neighbors(local / spacing, active, shape, periodic)
     relative = offset * spacing
     updated = (weight > 0).any(-1)
@@ -127,7 +138,8 @@ def run(position, mass, velocity, affine, valid, origin, spacing, grid_shape, pe
     new_affine = np.where(updated[..., None, None], slope / spacing, affine)
     advanced = mpm_particle_advection(position, new_velocity, dt, updated)
     wrap = updated[..., None] & periodic
-    turns, remainder = np.divmod(np.where(wrap, advanced, origin) - origin, period)
-    advanced = np.where(wrap & (turns != 0), origin + remainder, advanced)
+    local = np.where(wrap, advanced, origin) - origin
+    turns, remainder = _wrap(local, period)
+    advanced = np.where(wrap & ((local < 0) | (local >= period)), origin + remainder, advanced)
     return Transfer(index, inside, weight, relative, updated, grid_mass, momentum, grid_velocity,
                     new_velocity, new_affine, advanced, crossings + turns.astype(np.int64))

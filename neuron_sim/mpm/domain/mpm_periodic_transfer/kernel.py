@@ -63,11 +63,20 @@ def _floor(cx, value):
 
 
 def _wrap(cx, local, period):
+    """Whole periods below ``local`` and the remainder in [0, period), both from the one floored count.
+
+    The quotient may round across an integer, so the remainder corrects the count by one either way. Adding the
+    period back to a remainder a fraction of an ulp below 0 rounds to the period itself: that is the seam, so the
+    count takes one more period and the remainder is 0, as in the reference.
+    """
     turns = _floor(cx, cx.binary('scale', local, 1. / period))
     rest = cx.binary('sub', local, cx.binary('scale', turns, period))
     correction = cx.binary('sub', cx.binary('ge', rest, period), cx.binary('lt', rest, 0.))
     cx.issue('add', turns, turns, correction)
     cx.issue('sub', rest, rest, cx.binary('scale', correction, period))
+    seam = cx.binary('ge', rest, period)
+    cx.issue('add', turns, turns, seam)
+    cx.issue('sub', rest, rest, cx.binary('scale', seam, period))
     return turns, rest
 
 
@@ -260,8 +269,12 @@ def _advance(cx, axes):
         advanced = op('add', position, op('mul_rows', speed, fields['dt']))
         if periodic:
             local = op('offset', cx.select(fields['updated'], advanced, start), -start)
-            turns, rest = _wrap(cx, local, float(np.float32(size * step)))
-            advanced = cx.select(op('ge', op('abs', turns), 1.), op('offset', rest, start), advanced)
+            period = float(np.float32(size * step))
+            turns, rest = _wrap(cx, local, period)
+            # Outside [0, period), not turns != 0: a point a fraction of an ulp below the seam wraps to the seam
+            # with no turn. Inside, the advanced bits are kept.
+            outside = op('add', op('lt', local, 0.), op('ge', local, period))
+            advanced = cx.select(outside, op('offset', rest, start), advanced)
             for word in range(4):
                 digit = counts.cols(4 * axis + word)
                 total = op('add', digit, turns)
