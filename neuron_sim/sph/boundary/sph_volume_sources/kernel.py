@@ -1,4 +1,9 @@
-"""Distributed SPH exchange on resident particle and source tiles."""
+"""Distributed SPH exchange on resident particle and source tiles.
+
+``box = (box_size, periodic)`` (the periodic form, ``Options(advance='periodic')``) gives the source-particle
+offsets their minimum images, as the reference's ``box``: particles and source centres are reduced into the box and
+each offset is moved to its nearest image (the emitters of ``sph_adaptive_support``).
+"""
 
 from types import SimpleNamespace
 
@@ -10,6 +15,7 @@ import numpy as np
 from neuron_sim.runtime.conv import CAPACITY, CapacityError, Context, Kernel, execute_ops
 from neuron_sim.primitives.vector_math.kernel import _release, emit_dot3
 from neuron_sim.primitives.prim_recip import emit_recip
+from neuron_sim.sph.core.sph_adaptive_support.kernel import _axes, _nearest, _wrap
 from neuron_sim.types import Binding
 
 BINDING = Binding('sph_volume_sources',
@@ -56,7 +62,7 @@ def _sum(cx, target, values):
         cx.issue('add', target, target, values.rows(index, 1))
 
 
-def _weights(cx, pos, active, centers, enabled, radius, requested):
+def _weights(cx, pos, active, centers, enabled, radius, requested, axes=()):
     count, sources = pos.shape[0], centers.shape[0]
     weights = cx.temp(sources * count, 1)
     wanted = cx.binary('fill', active, 0.)
@@ -64,6 +70,12 @@ def _weights(cx, pos, active, centers, enabled, radius, requested):
     clean = cx.binary('fill', pos, 0.)
     for axis in range(3):
         cx.issue('copy_if', clean.cols(axis), pos.cols(axis), active)
+    if axes:
+        # a disabled source's centre may be non-finite: it is wrapped as well and never copied below
+        wrapped = _wrap(cx, clean, axes)
+        cx.release(clean)
+        clean = wrapped
+        centers = _wrap(cx, centers, axes)
     safe = cx.select(enabled, radius, 1.)
     squared = cx.binary('mul', safe)
     inverse = _inverse(cx, squared)
@@ -77,6 +89,8 @@ def _weights(cx, pos, active, centers, enabled, radius, requested):
             cx.issue('copy_if', center.cols(axis), centers.rows(source, 1).cols(axis), enabled.rows(source, 1))
         delta = cx.binary('mul_rows', ones, center)
         cx.issue('sub', delta, clean, delta)
+        if axes:
+            _nearest(cx, delta, axes)
         distance = emit_dot3(cx, delta, delta)
         limit = cx.binary('mul_rows', ones.cols(0), squared.rows(source, 1))
         inside = cx.binary('greater', limit, distance)
@@ -95,6 +109,8 @@ def _weights(cx, pos, active, centers, enabled, radius, requested):
         cx.issue('add', wanted, wanted, demand)
         _release(cx, center, delta, distance, inside, limit, factor, total, norm, demand)
     _release(cx, ones, clean, safe, squared, inverse, negative, sinks)
+    if axes:
+        cx.release(centers)
     return weights, wanted
 
 
@@ -115,14 +131,14 @@ def _limit(cx, mass, floor, wanted):
 
 
 def emit(cx, pos, vel, mass, temperature, heat_capacity, valid, source_pos, mass_rate, source_vel,
-         source_temperature, source_specific_heat, source_valid, smoothing_length, dt, min_mass):
+         source_temperature, source_specific_heat, source_valid, smoothing_length, dt, min_mass, *, axes=()):
     """Borrow raw fields; pair tiles use contiguous source-major blocks of N rows."""
     count, sources = mass.shape[0], mass_rate.shape[0]
     active = _active(cx, valid, pos, vel, mass, temperature, heat_capacity)
     enabled = cx.binary('copy', source_valid)
     requested = cx.select(enabled, mass_rate, 0.)
     cx.issue('mul_rows', requested, requested, dt)
-    weight, wanted = _weights(cx, pos, active, source_pos, enabled, smoothing_length, requested)
+    weight, wanted = _weights(cx, pos, active, source_pos, enabled, smoothing_length, requested, axes)
     old_mass = cx.select(active, mass, 0.)
     ratio, remaining = _limit(cx, old_mass, min_mass, wanted)
     old_capacity = cx.select(active, heat_capacity, 0.)
@@ -197,17 +213,19 @@ def _dimensions(name, count, sources):
     return rows, 3 if name in ('pos', 'vel', 'source_pos', 'source_vel') else 1
 
 
-def build(m=None, G=1, *, count=1, sources=1):
+def build(m=None, G=1, *, count=1, sources=1, box=None):
     if any(type(size) is not int or size < 1 for size in (count, sources)):
         raise ValueError('expected positive particle and source counts')
+    axes = _axes(box)
     if m is not None:
-        return m.cache((__name__, G, count, sources), lambda: build(G=G, count=count, sources=sources))
+        return m.cache((__name__, G, count, sources, axes),
+                       lambda: build(G=G, count=count, sources=sources, box=box))
     cx = Context(G)
     inputs = []
     for name in BINDING.reads:
         rows, width = _dimensions(name, count, sources)
         inputs.append(cx.temp(rows, width, nl.int32 if name.endswith('valid') else nl.float32))
-    indices = tuple(tile.slot for tile in emit(cx, *inputs))
+    indices = tuple(tile.slot for tile in emit(cx, *inputs, axes=axes))
     shapes, types, ops = tuple(cx.shapes), tuple(cx.dtypes), tuple(cx.ops)
     if cx.slot_bytes > CAPACITY:
         raise CapacityError(f'{cx.slot_bytes} bytes/partition exceeds {CAPACITY}')
@@ -236,8 +254,12 @@ def build(m=None, G=1, *, count=1, sources=1):
 
 
 def run(pos, vel, mass, temperature, heat_capacity, valid, source_pos, mass_rate, source_vel,
-        source_temperature, source_specific_heat, source_valid, smoothing_length, dt, min_mass=0., *, G=1):
-    """Pack arrays, simulate physical batches and trim disabled padding slots."""
+        source_temperature, source_specific_heat, source_valid, smoothing_length, dt, min_mass=0., *, box=None,
+        G=1):
+    """Pack arrays, simulate physical batches and trim disabled padding slots.
+
+    ``box = (box_size, periodic)``: source-particle offsets take minimum images (the reference's ``box``).
+    """
     pos = np.asarray(pos)
     mass_rate = np.asarray(mass_rate, np.float32)
     if pos.dtype != np.float32 or pos.ndim != 3 or pos.shape[-1] != 3:
@@ -250,7 +272,7 @@ def run(pos, vel, mass, temperature, heat_capacity, valid, source_pos, mass_rate
               source_temperature, source_specific_heat, source_valid,
               np.broadcast_to(smoothing_length, mass_rate.shape), np.broadcast_to(dt, (nenv,)),
               np.broadcast_to(min_mass, pos.shape[:2]))
-    kernel = build(G=G, count=max(1, count), sources=max(1, sources))
+    kernel = build(G=G, count=max(1, count), sources=max(1, sources), box=box)
     data = SimpleNamespace(nenv=nenv)
     for name, value, dtype in zip(kernel.reads, fields, kernel.dtypes, strict=True):
         array = np.asarray(value, bool if dtype == np.int32 else dtype)

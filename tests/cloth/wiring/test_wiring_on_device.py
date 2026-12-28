@@ -9,6 +9,9 @@ recorded on cpu and attached again to a Sim on the simulator, which takes one st
 the reference agrees with it within 16 float32 eps of 1 + |value| unless a case says otherwise
 (``tests.support.wiring_device.agree``).
 
+``membrane='tension_field'`` (``cloth_tension_field``) runs ``cloth_orthotropic`` with ``tension_field=True``: its
+kernel relaxes the stress with the ``cloth_tension_field`` emitter, so the NumPy tension field never runs either.
+
 ``cloth_seam_vent`` has no array-level kernel entry: the term builds the kernel per slot topology and launches it
 with ``ops.launch``; its case compares the launch with the reference within the bounds of the operator's kernel
 test (``tests/cloth/seams/test_cloth_seam_vent.py``, ``compare``).
@@ -123,6 +126,26 @@ def test_on_simulator(name):
         sim.step(1)
     for operator in names:
         agree(operator, record.last(operator), **BOUNDS.get(operator, {}))
+    state = sim.solver('cloth').read()
+    for field in ('position', 'velocity'):
+        assert np.isfinite(state[field]).all(), field
+
+
+@pytest.mark.simulator
+def test_tension_field_on_simulator():
+    """Before 2026-12-28 this variant ran the NumPy reference on every device: the orthotropic kernel had no
+    tension-field mode."""
+    from neuron_sim.cloth.core.cloth_orthotropic import reference as orthotropic
+
+    options = recorded('cloth_tension_field')
+    sim = simulator(options)
+    with (recording(('cloth_orthotropic',)) as record,
+          mock.patch.object(orthotropic, 'cloth_tension_field', wraps=orthotropic.cloth_tension_field) as relaxed):
+        sim.step(1)
+    assert relaxed.call_count == 0, relaxed.call_count
+    args, kwargs, _ = record.last('cloth_orthotropic')
+    assert kwargs.get('tension_field') is True, kwargs
+    agree('cloth_orthotropic', record.last('cloth_orthotropic'))
     state = sim.solver('cloth').read()
     for field in ('position', 'velocity'):
         assert np.isfinite(state[field]).all(), field

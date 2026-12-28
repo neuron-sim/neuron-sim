@@ -14,7 +14,10 @@ of 1 + |value| (the bound of tests/sph/core/test_sph_density.py and of the mpm_g
 
 Already on the device (the ``ops.reference`` call in their wiring is the cpu branch, ``launch is None``): the rigid
 link variants ``mpm_rigid_coupling``, ``fem_rigid_attachment``, ``cloth_rigid_coupling``, ``cloth_wet_anchor`` and
-``cable_rigid_slider``. On the simulator their kernels run and their references are never called.
+``cable_rigid_slider``. On the simulator their kernels run and their references are never called. The last two
+declare their step with a ``plan.Implementation`` whose build is a ``conv.LocalPlan`` (the link step launching its
+leaves); the simulator launcher runs such a plan (``conv.run_local_plan``), and three steps of each agree with the
+cpu Sim within 16 float32 eps of 1 + |value|.
 """
 
 from functools import partial
@@ -131,13 +134,13 @@ def _fem_rigid():
                  variant='fem_rigid_attachment')[0]
 
 
-def _cloth_rigid(wet):
+def _cloth_rigid(wet, device='sim'):
     from neuron_sim.coupling.cloth_rigid import cloth_rigid_step
     from tests.coupling.cloth_rigid.test_cloth_rigid_step_behaviour import _case, _start
     from tests.coupling.wiring.test_cable_rigid_heat import build
 
     mesh, frames = _case(3, True)
-    start = partial(_start, 'sim', mesh, frames[0])
+    start = partial(_start, device, mesh, frames[0])
     if not wet:
         return build(cloth_rigid_step, ('cloth', 'rigid'), start, variant='cloth_rigid_coupling')
     snapshot = frames[0][0]
@@ -147,7 +150,7 @@ def _cloth_rigid(wet):
     return build(cloth_rigid_step, ('cloth', 'rigid'), start, variant=material, moisture=moisture)
 
 
-def _cable_rigid():
+def _cable_rigid(device='sim'):
     from neuron_sim.coupling.solver import Link, Options
     from neuron_sim.runtime import loader
     from tests.chip.coupling.test_cable_rigid_step import MATERIALS, XML, _target
@@ -163,7 +166,7 @@ def _cable_rigid():
                    for link, identity in enumerate(data['connection_id'][0]))
     table = slider(count)
     table['anchor'] = np.array([[.25, 0., 0.]], np.float32)
-    sim = Sim(XML, count, 'sim')
+    sim = Sim(XML, count, device)
     sim.attach(Options(Link('cable', 'rigid', target=target, bindings=MATERIALS, endpoints=mounts,
                             link_stiffness=data['stiffness'] / 4, link_damping=data['damping']), slider=table))
     sim.write(qpos=data['phase'], qvel=data['spin'])
@@ -178,17 +181,9 @@ VARIANTS = {
     'cloth_wet_anchor': (partial(_cloth_rigid, True), 'cloth_wet_anchor'),
     'cable_rigid_slider': (_cable_rigid, None),
 }
-# Open (found 2026-12-28, also at 1a31b3ed): these two variants declare their step with an explicit
-# plan.Implementation whose build returns a conv.LocalPlan; on device "simulator" launcher._kernel accepts only a
-# conv.Kernel and the first step raises "kernel binding mismatch". Their kernels never run on a Sim; the cases
-# fail strictly until the launcher runs such a plan.
-UNRUNNABLE = ('cable_rigid_slider', 'cloth_wet_anchor')
 
 
-@pytest.mark.parametrize('name', [
-    pytest.param(name, marks=pytest.mark.xfail(strict=True, raises=ValueError,
-                                               reason='kernel binding mismatch on device simulator'))
-    if name in UNRUNNABLE else name for name in sorted(VARIANTS)])
+@pytest.mark.parametrize('name', sorted(VARIANTS))
 def test_rigid_variant_already_on_simulator(name):
     """The wiring's ``ops.reference`` call is the cpu branch: on the simulator the step launches the operator's
     kernel and never calls its NumPy reference."""
@@ -206,3 +201,27 @@ def test_rigid_variant_already_on_simulator(name):
     modules = [_function_module(item) or '' for item in launched]
     assert numpy.call_count == 0, numpy.call_count
     assert build.call_count or any(module.startswith(package) for module in modules), (build.call_count, modules)
+
+
+PLANS = {'cloth_wet_anchor': (partial(_cloth_rigid, True), ('cloth_position', 'cloth_velocity', 'exchange_point_force',
+                                                             'qfrc_coupling')),
+         'cable_rigid_slider': (_cable_rigid, ('slider_arc_length', 'qfrc_coupling'))}
+
+
+@pytest.mark.parametrize('name', sorted(PLANS))
+def test_rigid_variant_plan_matches_cpu(name):
+    """A step declared as a ``conv.LocalPlan`` runs on the simulator (it stopped at the first step with "kernel
+    binding mismatch" before 2026-12-28) and its three steps agree with the cpu Sim's."""
+    make, ports = PLANS[name]
+    results = {}
+    for device in ('reference', 'sim'):
+        sim = make(device=device)
+        for _ in range(3):
+            sim.step()
+        results[device] = {**sim.solver('coupling').read(*ports), **sim.read('qpos', 'qvel')}
+        if device == 'sim':
+            assert sim.last_run()['execution'] == 'simulator'
+    for port, expected in results['reference'].items():
+        expected = np.asarray(expected, np.float64)
+        error = np.abs(results['sim'][port] - expected) / (16 * EPS * (1 + np.abs(expected)))
+        assert error.max() <= 1, (port, float(error.max()))

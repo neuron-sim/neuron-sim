@@ -117,16 +117,17 @@ The cloth topic has no queries. The full list, with the status of each operator:
   optional fields; a cloth without such a term keeps the plain program and allocates neither.
 - The operators of the terms and variants run on the Sim's device: on cpu their NumPy references, on the
   simulator and trainium their kernels (the wired step around them runs on the host). `cloth_seam_vent`, a kernel
-  without an array-level entry, is built once per slot topology and launched port by port. One exception:
-  `membrane='tension_field'` runs the NumPy reference of `cloth_orthotropic` on every device, because no kernel
-  returns the orthotropic stress that the `cloth_tension_field` kernel takes as input.
+  without an array-level entry, is built once per slot topology and launched port by port.
+  `membrane='tension_field'` runs the `cloth_orthotropic` kernel with `tension_field=True`, which relaxes the
+  stress as `cloth_tension_field` does before the forces.
 - `cloth_restart` runs on every device.
 - The cloth-rigid link behind `attach=` runs on all three devices.
 
 ## Examples
 
 - `examples/cloth/hanging_cloth.py`: a square cloth pinned along one edge swings down. It runs on cpu and the
-  simulator, because the weight term runs on the host. Run `python examples/cloth/hanging_cloth.py`.
+  simulator, the devices on which `add_deformable` accepts a cloth with weight (the `cloth_mass_load` term, which
+  runs its kernel on the simulator). Run `python examples/cloth/hanging_cloth.py`.
 
 ## Limits
 

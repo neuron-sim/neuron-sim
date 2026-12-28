@@ -1,4 +1,9 @@
-"""Fixed-round adaptive Poly6 support on resident particle tiles."""
+"""Fixed-round adaptive Poly6 support on resident particle tiles.
+
+``box = (box_size, periodic)`` (the periodic form, ``Options(advance='periodic')``) gives the pair offsets their
+minimum images, as the reference's ``box``: each periodic coordinate is first reduced into ``[0, box_size)``
+(``_wrap``), so the offset of two particles lies within one box and ``_nearest`` takes its nearest image.
+"""
 
 from math import pi
 from types import SimpleNamespace
@@ -47,6 +52,67 @@ def _cbrt(cx, value):
     return root
 
 
+# Binary long division removes up to 2**_TURNS - 1 whole boxes: a periodic coordinate within 2**24 boxes of the
+# origin (beyond, one float32 ulp of the coordinate exceeds the box)
+_TURNS = 24
+
+
+def _axes(box):
+    """The periodic axes of ``box = (box_size, periodic)`` as ``((axis, float32 length), ...)``; () for None."""
+    if box is None:
+        return ()
+    length = np.asarray(box[0], np.float32)
+    periodic = np.asarray(box[1], bool)
+    if not length.shape == periodic.shape == (3,) or not np.all(np.isfinite(length) & (length > 0)):
+        raise ValueError('expected positive finite xyz box_size and xyz periodic flags')
+    return tuple((axis, float(length[axis])) for axis in range(3) if periodic[axis])
+
+
+def _wrap(cx, tile, axes):
+    """A copy of ``tile`` (rows, 3) with each periodic coordinate reduced into ``[0, length)``.
+
+    Binary long division by the box, as ``sph_periodic_multires`` wraps positions: each subtraction of
+    ``length * 2**bit`` is exact (the remainder is below twice it), so no large quotient is rounded.
+    """
+    wrapped = cx.binary('copy', tile)
+    rows = tile.shape[0]
+    remainder, trial, take = cx.temp(rows, 1), cx.temp(rows, 1), cx.temp(rows, 1)
+    for axis, length in axes:
+        value = wrapped.cols(axis)
+        cx.issue('abs', remainder, value)
+        for bit in reversed(range(_TURNS)):
+            cx.issue('offset', trial, remainder, -length * 2.**bit)
+            cx.issue('ge', take, trial, 0.)
+            cx.issue('copy_if', remainder, trial, take)
+        # a negative coordinate with a nonzero remainder lies length - remainder above the origin
+        cx.issue('lt', take, value, 0.)
+        cx.issue('gt', trial, remainder, 0.)
+        cx.issue('mul', take, take, trial)
+        cx.issue('offset', trial, remainder, -length)
+        cx.issue('neg', trial, trial)
+        cx.issue('copy', value, remainder)
+        cx.issue('copy_if', value, trial, take)
+    _release(cx, remainder, trial, take)
+    return wrapped
+
+
+def _nearest(cx, delta, axes):
+    """Move ``delta`` (rows, 3), the offset of two wrapped points, to its nearest image on each periodic axis.
+
+    An offset above half the box moves down one box and one below minus half moves up one: the reference's
+    ``delta - length * round(delta / length)`` (a tie at exactly half the box stays).
+    """
+    rows = delta.shape[0]
+    mask, moved = cx.temp(rows, 1), cx.temp(rows, 1)
+    for axis, length in axes:
+        value = delta.cols(axis)
+        for test, limit, step in (('gt', .5 * length, -length), ('lt', -.5 * length, length)):
+            cx.issue(test, mask, value, limit)
+            cx.issue('offset', moved, value, step)
+            cx.issue('copy_if', value, moved, mask)
+    _release(cx, mask, moved)
+
+
 def _clip(cx, radius, lower, upper):
     mask = cx.binary('greater', lower, radius)
     cx.issue('copy_if', radius, lower, mask)
@@ -55,11 +121,15 @@ def _clip(cx, radius, lower, upper):
     cx.release(mask)
 
 
-def _pairs(cx, pos, active, upper):
+def _pairs(cx, pos, active, upper, axes=()):
     count = pos.shape[0]
     clean = cx.binary('fill', pos, 0.)
     for axis in range(3):
         cx.issue('copy_if', clean.cols(axis), pos.cols(axis), active)
+    if axes:
+        wrapped = _wrap(cx, clean, axes)
+        cx.release(clean)
+        clean = wrapped
     ones = cx.binary('fill', pos, 1.)
     limit = cx.binary('mul', upper)
     distances = cx.temp(count, count)
@@ -67,6 +137,8 @@ def _pairs(cx, pos, active, upper):
     for source in range(count):
         delta = cx.binary('mul_rows', ones, clean.rows(source, 1))
         cx.issue('sub', delta, clean, delta)
+        if axes:
+            _nearest(cx, delta, axes)
         squared = emit_dot3(cx, delta, delta)
         cx.issue('copy', distances.cols(source), squared)
         mask = cx.binary('greater', limit, squared)
@@ -110,7 +182,7 @@ def _reduce(cx, distances, candidates, mass, radius, neighbors):
     return density, total, moment
 
 
-def emit(cx, pos, mass, valid, initial, lower, upper, eta, *, iterations):
+def emit(cx, pos, mass, valid, initial, lower, upper, eta, *, iterations, axes=()):
     count = mass.shape[0]
     zero = cx.binary('fill', mass, 0.)
     active = cx.binary('greater', mass, zero)
@@ -121,7 +193,7 @@ def emit(cx, pos, mass, valid, initial, lower, upper, eta, *, iterations):
     clean_mass = cx.select(active, mass, 0.)
     radius = cx.binary('copy', initial)
     _clip(cx, radius, lower, upper)
-    distances, candidates = _pairs(cx, pos, active, upper)
+    distances, candidates = _pairs(cx, pos, active, upper, axes)
     neighbors = cx.temp(count, count, nl.int32)
     for step in range(iterations + 1):
         safe = cx.select(active, radius, 1.)
@@ -160,16 +232,18 @@ def _rounds(iterations):
     return int(iterations)
 
 
-def build(m=None, G=1, *, count=1, iterations=1):
+def build(m=None, G=1, *, count=1, iterations=1, box=None):
     if type(count) is not int or count < 1:
         raise ValueError('expected positive particle count')
     iterations = _rounds(iterations)
+    axes = _axes(box)
     if m is not None:
-        return m.cache((__name__, G, count, iterations), lambda: build(G=G, count=count, iterations=iterations))
+        return m.cache((__name__, G, count, iterations, axes),
+                       lambda: build(G=G, count=count, iterations=iterations, box=box))
     cx = Context(G)
     inputs = (cx.temp(count, 3), cx.temp(count, 1), cx.temp(count, 1, nl.int32),
               cx.temp(count, 1), cx.temp(count, 1), cx.temp(count, 1), cx.temp(1, 1))
-    indices = tuple(tile.slot for tile in emit(cx, *inputs, iterations=iterations))
+    indices = tuple(tile.slot for tile in emit(cx, *inputs, iterations=iterations, axes=axes))
     shapes, dtypes, ops = tuple(cx.shapes), tuple(cx.dtypes), tuple(cx.ops)
     if cx.slot_bytes > CAPACITY:
         raise CapacityError(f'{cx.slot_bytes} bytes/partition exceeds {CAPACITY}')
@@ -195,8 +269,11 @@ def build(m=None, G=1, *, count=1, iterations=1):
                   shapes[:len(inputs)], types)
 
 
-def run(pos, mass, valid, smoothing_length, h_min, h_max, eta, iterations, *, G=1):
-    """Simulate the float32 array interface, padding only the environment axis."""
+def run(pos, mass, valid, smoothing_length, h_min, h_max, eta, iterations, *, box=None, G=1):
+    """Simulate the float32 array interface, padding only the environment axis.
+
+    ``box = (box_size, periodic)``: pair offsets take minimum images (the reference's ``box``).
+    """
     pos = np.asarray(pos)
     mass, valid = np.asarray(mass, np.float32), np.asarray(valid, bool)
     if pos.ndim != 3 or pos.shape[-1] != 3 or pos.dtype != np.float32:
@@ -215,12 +292,13 @@ def run(pos, mass, valid, smoothing_length, h_min, h_max, eta, iterations, *, G=
         raise ValueError('active positions and initial lengths must be finite')
     nenv, count = mass.shape
     iterations = _rounds(iterations)
+    _axes(box)
     data = SimpleNamespace(nenv=nenv, pos=pos, mass=mass, valid=valid, smoothing_length=initial,
                            h_min=lower, h_max=upper, eta=np.broadcast_to(eta, (nenv,)))
     outputs = {name: np.empty(mass.shape + (count,), bool) if name.endswith('_valid') else np.empty_like(mass)
                for name in BINDING.writes}
     if count and nenv:
-        kernel = build(G=G, count=count, iterations=iterations)
+        kernel = build(G=G, count=count, iterations=iterations, box=box)
         width = 128 * G
         for batch, args in enumerate(kernel.batches(data)):
             for target, result in zip(outputs.values(), kernel.simulate_batch(*args), strict=True):

@@ -5,7 +5,9 @@ The sources are the declared state ``source_pos``, ``source_mass_rate``, ``sourc
 (``Options(sources=...)``); write them through ``sim.solver('sph')`` to move or change a source.
 Each source spreads over the active particles within the support radius of its environment.
 With ``Options(advance='periodic')`` the source-particle offsets take minimum images in the box of
-the SPH ``Config``, so a source near a periodic face spreads over the particles on both sides.
+the SPH ``Config``, so a source near a periodic face spreads over the particles on both sides. The
+operator runs on the Sim's device (the periodic form included): on ``"cpu"`` its NumPy reference, on
+``"simulator"`` and ``"trainium"`` its kernel.
 
 Constants: ``heat_capacity`` (total J/K of a particle, scalar or ``(E, N)``), ``min_mass`` (kg a
 sink leaves in a particle, scalar or ``(E, N)``) and the optional ``source_latent_heat`` (J/kg the
@@ -34,7 +36,6 @@ The declared per-particle term state follows the mass in the same call (``wiring
 import numpy as np
 
 from neuron_sim import ops
-from neuron_sim.sph.boundary.sph_volume_sources.reference import _volume_sources
 from neuron_sim.sph.wiring import _carry
 from neuron_sim.sph.wiring._groups import by_particle
 
@@ -101,11 +102,9 @@ def entry(sim, source_pos, mass_rate, source_vel, source_temperature, source_spe
                  fields['valid'], source_pos, mass_rate, source_vel, source_temperature, source_specific_heat,
                  source_valid, radius, dt)
     floor = by_particle(min_mass, shape, dtype)
-    if solver.options.advance == 'periodic':
-        config = solver.options.config
-        result = _volume_sources(*arguments, min_mass=floor, box=(config.box_size, config.periodic))
-    else:
-        result = ops.run('sph_volume_sources', *arguments, min_mass=floor, device=sim._device)
+    config = solver.options.config
+    box = (config.box_size, config.periodic) if solver.options.advance == 'periodic' else None
+    result = ops.run('sph_volume_sources', *arguments, min_mass=floor, box=box, device=sim._device)
     result['valid'] = fields['valid'] & (result['mass'] > 0)
     latent = np.broadcast_to(np.asarray(source_latent_heat, np.float64), np.shape(mass_rate))
     if not np.isfinite(latent).all():

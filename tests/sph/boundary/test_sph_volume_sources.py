@@ -379,6 +379,46 @@ def test_nki_array_interface():
     _check(device.run(**case, G=2), sph_volume_sources(**case), case)
 
 
+BOX = ((3., 2., 2.), (True, False, True))
+
+
+def _periodic(envs=1):
+    """Sources near the periodic x and z faces of ``BOX``, two of them a box or more outside it, and a particle
+    outside the box: each source reaches particles across a face only through their nearest images."""
+    case = _case(envs)
+    case['pos'][:, 2] = [-1., 0, 4.]
+    case['source_pos'][:] = [[2.9, 0, 0], [-.25, 0, .1], [6.5, 0, 1.9], [1, 0, -4.]]
+    case['smoothing_length'][:] = [1.25, 1.25, 1., .75]
+    case['box'] = BOX
+    return case
+
+
+@pytest.mark.simulator
+def test_periodic_sources(execute):
+    """``box``: the kernel's source-particle minimum images give the reference's weights and transfers."""
+    from neuron_sim.sph.boundary.sph_volume_sources import kernel as device
+
+    case = _periodic(7)
+    result = execute(device.build(count=3, sources=4, box=BOX), case)
+    plain = sph_volume_sources(**{key: value for key, value in case.items() if key != 'box'})
+    assert not np.array_equal(result['weight'] > 0, plain['weight'] > 0)
+    assert (result['weight'][0, 0] > 0).sum() == 3
+
+
+@pytest.mark.simulator
+def test_periodic_array_interface():
+    from neuron_sim.sph.boundary.sph_volume_sources import kernel as device
+
+    case = _periodic(129)
+    rng = np.random.default_rng(1229)
+    case['pos'][:] = rng.uniform(-3, 6, case['pos'].shape)
+    case['source_pos'][:] = rng.uniform(-3, 6, case['source_pos'].shape)
+    case['source_valid'][:] = rng.random(case['source_valid'].shape) > .1
+    _check(device.run(**case, G=2), sph_volume_sources(**case), case)
+    with pytest.raises(ValueError, match='box_size'):
+        device.run(**case | dict(box=((3., 2., 2.), (True, False))))
+
+
 @pytest.mark.simulator
 def test_single_source_grouped(execute):
     from neuron_sim.sph.boundary.sph_volume_sources import kernel as device

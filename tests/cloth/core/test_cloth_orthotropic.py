@@ -249,6 +249,58 @@ def test_level1(case):
     _kernel_check(case, actual, expected)
 
 
+# The reference refuses a NaN stress as asymmetric (cloth_tension_field), so the tension-field mode has no
+# 'nonfinite' case.
+TENSION_CASES = tuple(case for case in CASES if case != 'nonfinite')
+
+
+@pytest.mark.simulator
+@pytest.mark.parametrize('case', TENSION_CASES)
+def test_level1_tension_field(case):
+    """``tension_field=True``: the kernel relaxes the stress as cloth_tension_field does; energies unrelaxed."""
+    from neuron_sim.cloth.core.cloth_orthotropic import kernel
+    from tests.support.kernel_contract_checks import simulator_only
+
+    args = _case(case)
+    expected = numpy_ref(*args, tension_field=True)
+    with simulator_only():
+        actual = kernel.cloth_orthotropic(*args, tension_field=True, G=2 if case == 'grouped' else 1)
+    _kernel_check(case, actual, expected)
+
+
+@pytest.mark.simulator
+def test_tension_field_relaxes_compression():
+    """A face compressed along the weft and stretched along the warp: the tension-field forces differ from the
+    orthotropic ones (the compression is dropped), and the energies are the same."""
+    from neuron_sim.cloth.core.cloth_orthotropic import kernel
+    from tests.support.kernel_contract_checks import simulator_only
+
+    reference, current, faces, *stiffness = _case('warp')
+    current = current.copy()
+    current[:, 2, 1] = 0.75
+    with simulator_only():
+        plain = kernel.cloth_orthotropic(reference, current, faces, *stiffness)
+        relaxed = kernel.cloth_orthotropic(reference, current, faces, *stiffness, tension_field=True)
+    expected = numpy_ref(reference, current, faces, *stiffness, tension_field=True)
+    _kernel_check('warp', relaxed, expected)
+    for name in ('warp_energy', 'weft_energy', 'shear_energy', 'valid'):
+        np.testing.assert_array_equal(getattr(relaxed, name), getattr(plain, name))
+    assert not np.allclose(relaxed.force, plain.force)
+
+
+@pytest.mark.simulator
+def test_default_mode_program_is_unchanged():
+    """The tension-field mode adds instructions only when it is selected."""
+    from neuron_sim.cloth.core.cloth_orthotropic import kernel
+
+    reference, current, faces, *_ = _case('shared')
+    plain = kernel.build(reference, faces, current.shape[1])
+    assert dict(plain.instructions) == dict(kernel.build(reference, faces, current.shape[1],
+                                                         tension_field=False).instructions)
+    relaxed = kernel.build(reference, faces, current.shape[1], tension_field=True)
+    assert sum(relaxed.instructions.values()) > sum(plain.instructions.values())
+
+
 @pytest.mark.compiled
 @pytest.mark.parametrize('case', CASES)
 def test_level2(case, tmp_path):
@@ -272,5 +324,29 @@ def test_level2(case, tmp_path):
         expected = numpy_ref(*args)
         with patch.object(Kernel, 'simulate_batch', compiled):
             actual = kernel.cloth_orthotropic(*args, G=2 if case == 'grouped' else 1)
+    assert len(launches) == (2 if case in ('tail', 'grouped') else 1)
+    _kernel_check(case, actual, expected)
+
+
+@pytest.mark.compiled
+@pytest.mark.parametrize('case', TENSION_CASES)
+def test_level2_tension_field(case, tmp_path):
+    from neuron_sim.cloth.core.cloth_orthotropic import kernel
+    from neuron_sim.runtime.conv import Kernel
+
+    compile_trn2 = compiled_support.namespace()['compile_trn2']
+    launches = []
+
+    def compiled(program, *inputs):
+        folder = tmp_path / str(len(launches))
+        folder.mkdir()
+        neff, outputs = compile_trn2(program.function, *inputs, artifacts_dir=str(folder), simulate_compiled=True)
+        launches.append(neff)
+        return outputs
+
+    args = _case(case)
+    expected = numpy_ref(*args, tension_field=True)
+    with patch.object(Kernel, 'simulate_batch', compiled):
+        actual = kernel.cloth_orthotropic(*args, tension_field=True, G=2 if case == 'grouped' else 1)
     assert len(launches) == (2 if case in ('tail', 'grouped') else 1)
     _kernel_check(case, actual, expected)

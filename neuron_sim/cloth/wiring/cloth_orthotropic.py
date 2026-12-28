@@ -2,8 +2,9 @@
 
 Parameters ``warp``, ``weft`` and ``shear`` (``Options(parameters={'cloth_orthotropic': {...}})``) are scalars
 or arrays in material face order. The operator runs on the Sim's device (``Config.device``): on ``"cpu"`` its
-NumPy reference, on ``"simulator"`` its kernel. ``membrane='tension_field'`` (``cloth_tension_field``) runs the
-reference on every device: no kernel returns the orthotropic stress that the tension-field kernel takes.
+NumPy reference, on ``"simulator"`` its kernel (a membrane variant runs in the wired host step, which trainium
+refuses). ``membrane='tension_field'`` (``cloth_tension_field``) runs the same operator with ``tension_field=True``:
+its kernel relaxes the stress with the ``cloth_tension_field`` emitter before the forces.
 """
 
 from neuron_sim import ops
@@ -18,11 +19,5 @@ def step(mesh, wiring, data, result, fields, row, *, name='cloth_orthotropic', *
     values = wiring.parameters_of(name)
     arguments = (_glue.face_uv(mesh, wiring.uv, order), data.position[row:row + 1, :count], data.faces[row],
                  *(_glue.by_id(values[key], order, mesh.nface) for key in REQUIRED))
-    if switches:
-        # membrane='tension_field': the kernel of cloth_orthotropic has no tension-field mode and the kernel of
-        # cloth_tension_field takes the orthotropic stress as an input, which no kernel returns; the NumPy
-        # reference runs on every device
-        membrane = ops.reference('cloth_orthotropic')(*arguments, **switches)
-    else:
-        membrane = ops.run('cloth_orthotropic', *arguments, device=wiring.device)
+    membrane = ops.run('cloth_orthotropic', *arguments, device=wiring.device, **switches)
     result.triangle_force[row] = membrane.force[0]

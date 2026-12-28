@@ -1,4 +1,8 @@
-"""Orthotropic membrane on a static material mesh, with dynamic stiffness."""
+"""Orthotropic membrane on a static material mesh, with dynamic stiffness.
+
+``tension_field=True`` relaxes the material stress as ``cloth_tension_field`` does (its emitter, ``_relax``) before
+the forces: the energies stay unrelaxed and the forces are the tension-only forces, as in the reference.
+"""
 
 from types import SimpleNamespace
 from typing import NamedTuple
@@ -10,6 +14,7 @@ import numpy as np
 
 from neuron_sim.runtime.conv import Context, Kernel, execute_ops, gather_static, scatter_add_static
 from neuron_sim.primitives.prim_recip import emit_recip_or
+from neuron_sim.cloth.core.cloth_tension_field.kernel import _relax
 from neuron_sim.cloth.core.surface_triangle_deformation.kernel import _norm
 from neuron_sim.cloth.core.surface_tangent_green_strain import emit as emit_strain
 from neuron_sim.types import Binding
@@ -63,7 +68,22 @@ def _combine(cx, dst, left, right, first, second):
     cx.release(term)
 
 
-def emit(cx, faces, reference):
+def _tension_field(cx, stress, plain, area, valid):
+    """Replace the area-weighted stress with the area-weighted effective stress of the material stress ``plain``.
+
+    ``plain`` holds the stress without the area factor as a symmetric (2, 2) row (warp, shear, shear, weft);
+    ``stress`` holds (warp, weft, shear) columns, the layout of the force assembly.
+    """
+    cx.issue('copy', plain.cols(2), plain.cols(1))
+    principal, projector, effective = _relax(cx, plain, valid)
+    for tile in (principal, projector, plain):
+        cx.release(tile)
+    for index, column in enumerate((0, 3, 1)):
+        cx.issue('mul', stress.cols(index), effective.cols(column), area)
+    cx.release(effective)
+
+
+def emit(cx, faces, reference, *, tension_field=False):
     count = len(faces)
     current = cx.fields['current']
     valid = cx.fields['valid']
@@ -86,15 +106,21 @@ def emit(cx, faces, reference):
     strain = emit_strain(cx, gradient, valid)
     cx.issue('scale', strain.cols(1), strain.cols(1), 2.)
     stress = cx.temp(count, 3)
+    plain = cx.temp(count, 4) if tension_field else None
     for index, (name, column) in enumerate(zip(BINDING.reads[1:], (0, 3, 1), strict=True)):
         mode = strain.cols(column)
         value = stress.cols(index)
         energy = cx.fields[name + '_energy']
         cx.issue('mul', value, cx.fields[name], mode)
+        if plain is not None:
+            # the stress without the area factor, (0, 0), (1, 1) and (0, 1) of the symmetric row
+            cx.issue('copy', plain.cols(column), value)
         cx.issue('mul', value, value, area)
         cx.issue('scale', energy, value, 0.5)
         cx.issue('mul', energy, energy, mode)
     cx.release(strain)
+    if plain is not None:
+        _tension_field(cx, stress, plain, area, valid)
     cx.release(area)
 
     corners = [cx.temp(count, 3) for _ in range(3)]
@@ -122,7 +148,7 @@ def emit(cx, faces, reference):
     scatter_add_static(cx, nodes, faces.ravel(), force)
 
 
-def build(reference, faces, nvertex, G=1):
+def build(reference, faces, nvertex, G=1, *, tension_field=False):
     if faces.ndim != 2 or faces.shape[1] != 3 or faces.dtype.kind not in 'iu':
         raise ValueError('expected integer faces (face, 3)')
     if (faces < 0).any() or (faces >= nvertex).any():
@@ -144,7 +170,7 @@ def build(reference, faces, nvertex, G=1):
     reference_slot = material.slot
     output_slots = tuple(cx.fields[name].slot for name in BINDING.writes)
     constants = np.broadcast_to(reference.reshape(count, 6), cx.shapes[reference_slot]).copy()
-    emit(cx, faces, material)
+    emit(cx, faces, material, tension_field=tension_field)
     shapes, ops = tuple(cx.shapes), tuple(cx.ops)
     cx.instructions['DMA'] = len(cx.fields) + 1
 
@@ -165,13 +191,13 @@ def build(reference, faces, nvertex, G=1):
     return Kernel(BINDING.segment, BINDING.reads, BINDING.writes, G, cx.instructions, cx.slot_bytes, kernel, shapes[:4])
 
 
-def cloth_orthotropic(reference, current, faces, warp, weft, shear, *, G=1):
+def cloth_orthotropic(reference, current, faces, warp, weft, shear, *, tension_field=False, G=1):
     if current.ndim != 3 or current.shape[-1] != 3:
         raise ValueError('expected positions (env, vertex, 3)')
     if current.dtype != np.float32:
         raise TypeError('expected float32 coordinates')
     nenv, nvertex = current.shape[:2]
-    program = build(reference, faces, nvertex, G)
+    program = build(reference, faces, nvertex, G, tension_field=tension_field)
     shape = (nenv, len(faces))
     data = SimpleNamespace(nenv=nenv, current=current)
     for name, value in zip(BINDING.reads[1:], (warp, weft, shear), strict=True):

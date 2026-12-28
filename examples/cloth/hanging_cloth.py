@@ -14,8 +14,10 @@ What main() does:
 Outputs go to ``--out``: ``summary.json`` with the free edge drop and the centroid height at every printed
 step, the movement of the pinned vertices and the spread between environments.
 
-The weight term of the cloth runs on the host devices only: ``--device cpu`` (the default) and ``--device
-simulator`` (which needs the AWS Neuron toolchain). The cloth has no contact with anything.
+The weight of the cloth is the ``cloth_mass_load`` term, which runs on the Sim's device: its NumPy reference on
+``--device cpu`` (the default), its kernel on ``--device simulator`` (which needs the AWS Neuron toolchain).
+``add_deformable`` accepts a cloth with weight on those two devices only (``Cloth.weight_devices``), so the
+script has no trainium run. The cloth has no contact with anything.
 
     python examples/cloth/hanging_cloth.py
     python examples/cloth/hanging_cloth.py --device simulator --nenv 2 --steps 2000

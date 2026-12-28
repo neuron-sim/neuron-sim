@@ -241,9 +241,7 @@ they first run.
   on trainium they are refused.
   So the operators reached only through `variant` or `slider` (`cloth_rigid_coupling`, `cloth_wet_anchor`,
   `fem_rigid_attachment`, `mpm_rigid_coupling`, `pbd_cable_anchor`, `pbd_cloth_anchor`, `sph_fem_wall` and
-  `cable_rigid_slider`) are listed as verified in the NKI simulator, not on Trainium. On the simulator
-  `variant='cloth_wet_anchor'` and `slider` stop at the first step ("kernel binding mismatch": their step plan is
-  not a single kernel, which the simulator launcher refuses); they run on cpu.
+  `cable_rigid_slider`) are listed as verified in the NKI simulator, not on Trainium.
 - The fluid-only density of the sph-pbd, sph-cloth, sph-cloth-rigid and sph-cable-rigid steps (and of a joined SPH
   term on a row with no SPH step yet) is `sph_density` on the Sim's device, and the joined MPM terms gather their
   grid velocity changes with the `mpm_grid_to_particle` kernel on the simulator and trainium; the grid the

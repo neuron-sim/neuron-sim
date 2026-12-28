@@ -110,9 +110,10 @@ The full list, with the status of each operator: [operator catalogue](../operato
 - The terms, queries and tools run their operators on the Sim's device: on the simulator and trainium their
   kernels, on cpu the NumPy references. That includes the frame the frame-based glue evaluates
   (`sph_fluid_step` at a zero time step). Each kernel holds an environment in one SBUF partition and refuses a
-  scene past it, as the step does. Still on the host on every device: the velocity kick of `sph_compression_loss`
-  and `sph_wetting` (`sph_particle_step`, which has no kernel of its own) and the periodic forms of
-  `sph_adaptive_support` and `sph_volume_sources` (minimum images; their kernels have no box).
+  scene past it, as the step does. The periodic forms of `sph_adaptive_support` and `sph_volume_sources`
+  (`advance='periodic'`, minimum images) pass the Config's box to the kernel too. Still on the host on every
+  device: the velocity kick of `sph_compression_loss` and `sph_wetting` (`sph_particle_step`, which has no kernel
+  of its own).
 - `scene.build` picks one of two steps for a scene; see [Large scenes](#large-scenes). A scene that fits the
   all-pairs step keeps it, with the same kernels and the same numbers as before. The bounds below are those of
   the all-pairs step.

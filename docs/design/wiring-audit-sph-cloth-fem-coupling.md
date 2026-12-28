@@ -31,8 +31,9 @@ Classes:
 Distinct operators now running their kernels on a device where they ran the reference: 46 in sph (with the frame,
 `sph_fluid_step`), 40 in cloth (39 through `ops.run`, `cloth_seam_vent` through `ops.launch`), 3 in fem
 (`fem_green_strain`, `fem_stvk_stress`, `fem_linear_implicit`) and 2 in coupling (`sph_density`,
-`mpm_grid_to_particle`). One A site is only partly routed: the `membrane='tension_field'` branch of
-`cloth_orthotropic.py:17` (below). No kernel was changed: instruction counts are those of 1a31b3ed.
+`mpm_grid_to_particle`). One A site was only partly routed: the `membrane='tension_field'` branch of
+`cloth_orthotropic.py:17`, closed the same day (see [Closed after the audit](#closed-after-the-audit)). The audit
+itself changed no kernel: instruction counts are those of 1a31b3ed.
 
 ## What changed
 
@@ -84,24 +85,42 @@ at 32 particles, the all-pairs step's limit there: every kernel fits.
 
 - `sph_particle_step` (the velocity kick of `sph_compression_loss` and `sph_wetting`), `fem_tet_deformation`,
   `fem_first_piola` and `mpm_particle_grid` have no kernel role: there is nothing to build or launch alone.
-- The periodic forms of `sph_adaptive_support` and `sph_volume_sources` (`Options(advance='periodic')`) call private
-  reference helpers with a box (`_adaptive_support(box=...)`, `_volume_sources(box=...)`): their kernels take no box.
-  These are not `ops.reference` call sites and are outside the 110.
 - The wired cloth step itself (`cloth_step_entry/reference.py run`) runs on the host when a step variant or a
   force-adding term is selected, as before.
 - Setup at attach (`fem_boundary_mesh`, `fem_phase_enthalpy` initial enthalpy) and input records
   (`CyclicHistory`, `BoundHeatSide`, `InterfaceSide`).
 
-## Open
+## Closed after the audit
 
-- `membrane='tension_field'` (`cloth_orthotropic.py:17` with the tension-field switches) runs the reference on every
-  device: the `cloth_orthotropic` kernel has no tension-field mode, and the `cloth_tension_field` kernel takes the
-  orthotropic stress as an input that no kernel returns.
-- `cloth_wet_anchor` and `cable_rigid_slider` (rigid link variants): on the simulator the first `sim.step()` raises
-  "kernel binding mismatch", also at 1a31b3ed. Their step declares a `plan.Implementation` whose build returns a
-  `conv.LocalPlan`, and `runtime.launcher._kernel` accepts only a `conv.Kernel`. Their kernels never run in a Sim.
-  The fix is in the runtime launcher; `tests/coupling/wiring/test_wiring_on_device.py` marks both cases strict
-  xfail, so the fix shows there.
+The three items the audit left open, closed on 2026-12-28 (branch `work/t-launcher-cloth`). Checked on the
+simulator; the chip rerun files are in place and have not run (no chip).
+
+- **A step implementation that builds a `conv.LocalPlan`** (`cloth_wet_anchor`, `cable_rigid_slider`): the first
+  `sim.step()` on the simulator raised "kernel binding mismatch", because `runtime.launcher._kernel` accepted only a
+  `conv.Kernel`. The launcher now runs such a plan on the host arrays of the segment's ports and launches each of
+  its leaves on the simulator (`conv.run_local_plan`, which `conv.run_segment` uses for a kernel role's plan too).
+  The same fault stopped every PBD `advance=` variant on the simulator (`step_pbd.build` returns a plan for a
+  variant): the eight variants (`pbd_color_balance`, `pbd_colored_step`, `pbd_compliance_switch`,
+  `pbd_dynamic_coloring`, `pbd_dynamic_topology`, `pbd_mixed_step`, `pbd_multirate`, `pbd_region_iterations`) now
+  step on the simulator and agree with cpu to a few float32 ulps of the positions. The other declared
+  implementations build a `conv.Kernel`, run on the host (`host=True`), or are refused at build (the stateful
+  maximal joints). The strict xfails are gone; `test_rigid_variant_plan_matches_cpu` compares three steps of each
+  link with cpu (16 float32 eps of 1 + |value|), `tests/runtime/test_launcher_local_plan.py` the colored PBD
+  advance.
+- **`membrane='tension_field'`**: the `cloth_orthotropic` kernel has a tension-field mode (`tension_field=True`):
+  it keeps the material stress without the area factor, relaxes it with the emitter of the `cloth_tension_field`
+  kernel (`_relax`) and assembles the forces from the area-weighted effective stress, as the reference does
+  through `cloth_tension_field`; the energies stay unrelaxed. The wiring calls `ops.run('cloth_orthotropic', ...,
+  tension_field=True)` on the Sim's device. The default mode emits the same program as before. Kernel cases:
+  `test_level1_tension_field` (13 cases, within 1.4 float32 eps of 1 + |value|) and
+  `test_tension_field_relaxes_compression`; wiring: `test_tension_field_on_simulator`.
+- **The periodic forms of `sph_adaptive_support` and `sph_volume_sources`** (`Options(advance='periodic')`) called
+  private reference helpers with a box (`_adaptive_support(box=...)`, `_volume_sources(box=...)`) on every device.
+  Both operators take `box=(box_size, periodic)` now, reference and kernel. The kernels reduce each periodic
+  coordinate into the box by binary long division (as `sph_periodic_multires` wraps positions; exact float32
+  subtractions) and move each offset to its nearest image, which is the reference's
+  `delta - length * round(delta / length)`, a tie at half the box included. The wiring passes the Config's box
+  through `ops.run`. Without a box both kernels emit the same program as before.
 
 ## Call sites
 
@@ -110,7 +129,7 @@ Line numbers are those of 1a31b3ed; paths are under `neuron_sim/`.
 | file:line | operator | class | action |
 |---|---|---|---|
 | sph/wiring/_frame.py:52 | sph_fluid_step | A | `partial(ops.run, ..., device=sim._device)`: the frame of every frame-based term, query and tool runs the fluid step kernel at dt 0 |
-| sph/wiring/sph_adaptive_support.py:39 | sph_adaptive_support | A | ops.run on the Sim's device (the periodic form, `_adaptive_support(box=...)`, stays on the host: see below) |
+| sph/wiring/sph_adaptive_support.py:39 | sph_adaptive_support | A | ops.run on the Sim's device; the periodic form passes the Config's box (`box=`), closed after the audit |
 | sph/wiring/sph_cloud_remap.py:59 | sph_cloud_remap | A | ops.run on the Sim's device |
 | sph/wiring/sph_component_tracking.py:29 | sph_component_tracking | A | ops.run on the Sim's device |
 | sph/wiring/sph_compression_loss.py:35 | sph_compression_loss | A | ops.run on the Sim's device |
@@ -153,7 +172,7 @@ Line numbers are those of 1a31b3ed; paths are under `neuron_sim/`.
 | sph/wiring/sph_visco_remap.py:55 | sph_visco_remap | A | ops.run on the Sim's device |
 | sph/wiring/sph_viscoelastic_history.py:34 | sph_viscoelastic_history | A | ops.run on the Sim's device |
 | sph/wiring/sph_viscous_heat.py:27 | sph_viscous_heat | A | ops.run on the Sim's device |
-| sph/wiring/sph_volume_sources.py:108 | sph_volume_sources | A | ops.run on the Sim's device (the periodic form, `_volume_sources(box=...)`, stays on the host: see below) |
+| sph/wiring/sph_volume_sources.py:108 | sph_volume_sources | A | ops.run on the Sim's device; the periodic form passes the Config's box (`box=`), closed after the audit |
 | sph/wiring/sph_vorticity.py:24 | sph_vorticity | A | ops.run on the Sim's device |
 | sph/wiring/sph_wall_adsorption.py:27 | sph_wall_adsorption | A | ops.run on the Sim's device |
 | sph/wiring/sph_wall_heat.py:56 | sph_wall_heat | A | ops.run on the Sim's device |
@@ -182,7 +201,7 @@ Line numbers are those of 1a31b3ed; paths are under `neuron_sim/`.
 | cloth/wiring/cloth_moisture_enthalpy.py:21 | cloth_moisture_enthalpy | A | ops.run on the Sim's device |
 | cloth/wiring/cloth_moisture_mass.py:28 | cloth_moisture_mass | A | ops.run on the Sim's device |
 | cloth/wiring/cloth_moisture_transport.py:23 | cloth_moisture_transport | A | ops.run on the Sim's device |
-| cloth/wiring/cloth_orthotropic.py:17 | cloth_orthotropic | A, one branch open | `membrane='orthotropic'`: ops.run on `Config.device`. `membrane='tension_field'` (the same call with the tension-field switches) stays on the reference on every device: the cloth_orthotropic kernel has no tension-field mode, and the cloth_tension_field kernel takes the orthotropic stress as an input that no kernel returns. Open |
+| cloth/wiring/cloth_orthotropic.py:17 | cloth_orthotropic | A | ops.run on `Config.device`, `membrane='tension_field'` included (`tension_field=True`, the kernel's tension-field mode; closed after the audit) |
 | cloth/wiring/cloth_permeability.py:27 | cloth_permeability | A | ops.run on the Sim's device; the row reads `'device': 'device'` |
 | cloth/wiring/cloth_plastic_heat.py:20 | cloth_plastic_heat | A | ops.run on the Sim's device |
 | cloth/wiring/cloth_plastic_metric.py:19 | cloth_plastic_metric | A | ops.run on `Config.device` (step variant) |
@@ -214,8 +233,8 @@ Line numbers are those of 1a31b3ed; paths are under `neuron_sim/`.
 | coupling/wiring/sph_pbd_exchange.py:54 | sph_density | A | ops.run on the link's device, every step |
 | coupling/wiring/_joined.py:303 | mpm_particle_grid | C | left: no kernel role (devices: reference) |
 | coupling/wiring/_joined.py:312 | mpm_grid_to_particle | B | port-only, chip: `mpm_gather` takes the device; on a device the kernel is built per (nnode, nparticle, nneighbor) and launched with `ops.launch`; mpm_fem_coupling, mpm_pbd_exchange and sph_mpm_drag pass their device |
-| coupling/wiring/cable_rigid_slider.py:41 | cable_rigid_slider | C | left: the cpu branch; the device branch launches the kernel, but it never runs in a Sim (open, below) |
+| coupling/wiring/cable_rigid_slider.py:41 | cable_rigid_slider | C | left: the cpu branch; the device branch launches the kernel, which runs in a simulator Sim since the launcher fix (closed after the audit) |
 | coupling/wiring/mpm_rigid_coupling.py:77 | mpm_rigid_coupling | C | left: the cpu branch; on the simulator the kernel builds and the reference is never called (tested) |
 | coupling/wiring/_carried.py:145 | sph_density | A | `fluid_density(..., device=)`: ops.run on the Sim's device, every step of the sph-cloth, sph-cloth-rigid and sph-cable-rigid steps, at attach for their initial `sph_density`, and through `_joined.fluid_density` for a row with no SPH step yet (sph_cable_exchange, sph_cable_load, sph_cloth_cable_step, sph_cloth_pressure) |
-| coupling/wiring/cloth_wet_anchor.py:35 | cloth_wet_anchor | C | left: the cpu branch; the device branch launches the kernel, but it never runs in a Sim (open, below) |
+| coupling/wiring/cloth_wet_anchor.py:35 | cloth_wet_anchor | C | left: the cpu branch; the device branch launches the kernel, which runs in a simulator Sim since the launcher fix (closed after the audit) |
 | coupling/wiring/fem_rigid_attachment.py:45 | fem_rigid_attachment | C | left: the cpu branch; on the simulator the kernel builds and the reference is never called (tested) |

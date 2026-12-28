@@ -10,6 +10,9 @@ writes, queries and tools are repeated. In the repeat every operator the glue ru
 16 float32 eps of 1 + |reference| (``wiring_device.agree``), the bound of the operators' own kernel tests unless a
 case says otherwise.
 
+The periodic forms of ``sph_adaptive_support`` and ``sph_volume_sources`` (``advance='periodic'``) pass the Config's
+box to the operator (``PERIODIC``): on the simulator their kernels take it.
+
 ``sph_fluid_step`` is the frame (``wiring._frame``) of the frame-based glue. A case whose Sim runs a step variant on
 the host (``support='particle'``, ``advance='periodic'``) lists in ``HOST`` the operators whose NumPy reference
 that host advance itself runs; for them the witness checks the glue's calls only (every one on ``'sim'``, a kernel
@@ -135,6 +138,32 @@ def test_glue_runs_the_kernels_on_the_simulator(name):
         if item in host:
             continue
         wiring_device.agree(item, record.last(item), **AGREE.get(name, {}).get(item, {}))
+
+
+# operator: the cpu test of its periodic form (Options(advance='periodic'): the operator takes the Config's box)
+PERIODIC = {
+    'sph_adaptive_support': 'sph_adaptive_support.test_adaptive_support_takes_minimum_images_in_the_periodic_box',
+    'sph_volume_sources': 'sph_volume_sources.test_volume_sources_take_minimum_images_in_the_periodic_box',
+}
+
+
+@pytest.mark.simulator
+@pytest.mark.parametrize('name', sorted(PERIODIC))
+def test_periodic_forms_run_the_kernels_on_the_simulator(name):
+    """The periodic forms ran the NumPy reference with a box on every device before 2026-12-28; now the kernel takes
+    the box (``box=(box_size, periodic)``)."""
+    module, _, function = PERIODIC[name].partition('.')
+    test = getattr(importlib.import_module(f'tests.sph.wiring.test_{module}'), function)
+    found = [item for item in wiring_device.record(test, {'sph': sph_solver.Solver}) if name in item.names]
+    assert found, f'{PERIODIC[name]} made no Sim with {name}'
+    sim, calls = wiring_device.rebuild(found[0], 'sim', float32=False)
+    assert sim.solver('sph').options.advance == 'periodic'
+    with wiring_device.routed([name]) as record:
+        wiring_device.repeat(sim, calls)
+    args, kwargs, _ = record.last(name)
+    config = sim.solver('sph').options.config
+    assert kwargs['box'] == (config.box_size, config.periodic), kwargs.get('box')
+    wiring_device.agree(name, record.last(name))
 
 
 def test_every_site_has_a_case():
