@@ -25,8 +25,10 @@ import neuron_sim as ns
 
 scene = ns.Scene()
 scene.add_plane()
-# ns.asset("arm") is a fixed forearm with a five-finger hand; every hinge joint gets a position servo
-arm = scene.add_robot(ns.asset("arm"), name="arm", kp=50.0, kv=5.0, force_range=(-20.0, 20.0))
+# ns.asset("arm") is a fixed forearm with a five-finger hand, raised above the ground without its own floor;
+# every hinge joint gets a position servo
+arm = scene.add_robot(ns.asset("arm"), name="arm", pos=(0.0, 0.0, 0.15), world=False, kp=50.0, kv=5.0,
+                      force_range=(-20.0, 20.0))
 sim = scene.build(nenv=16, device="cpu")
 
 for _ in range(100):

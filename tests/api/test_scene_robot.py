@@ -659,11 +659,29 @@ LIGHT_FINGER = """<mujoco model="finger">
 
 
 def quick_start_hand(device="cpu", nenv=2):
-    """The quick start's scene (docs/quickstart.md): the shipped hand with kp=50, kv=5 on a ground plane."""
+    """The quick start's scene (docs/quickstart.md): the shipped hand with kp=50, kv=5, raised 0.15 m above the
+    scene's ground plane, without the file's own floor and lights."""
     scene = ns.Scene()
     scene.add_plane()
-    arm = scene.add_robot(ns.asset("arm"), name="arm", kp=50.0, kv=5.0)
+    arm = scene.add_robot(ns.asset("arm"), name="arm", pos=(0.0, 0.0, 0.15), world=False, kp=50.0, kv=5.0)
     return arm, scene.build(nenv=nenv, device=device)
+
+
+def contact_count(model, state):
+    """MuJoCo's contact count (``ncon``) in ``state``, a MjData of ``model``, after mj_forward."""
+    data = mujoco.MjData(model)
+    data.qpos[:], data.qvel[:] = state.qpos, state.qvel
+    mujoco.mj_forward(model, data)
+    return int(data.ncon)
+
+
+def ground_contacts(model, data):
+    """The contacts of ``data`` between the scene's ground and a geom of the hand (not the loose ball)."""
+    ground = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "ground")
+    ball = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "arm/object")
+    return sum(1 for contact in data.contact[:data.ncon]
+               if ground in (contact.geom1, contact.geom2)
+               and ball not in (model.geom_bodyid[contact.geom1], model.geom_bodyid[contact.geom2]))
 
 
 def step_against_mujoco(sim, arm, targets, steps):
@@ -695,14 +713,34 @@ def step_against_mujoco(sim, arm, targets, steps):
 
 
 def test_the_quick_start_hand_stays_finite_and_matches_mujoco():
+    from neuron_sim.runtime.layout_contact import make_contact_layout
+
     arm, sim = quick_start_hand()
     assert sim.mjmodel.opt.integrator == mujoco.mjtIntegrator.mjINT_IMPLICITFAST
+    # The file's max_contact_points=15, taken over by the scene, caps the slots on every device.
+    assert make_contact_layout(sim._model).ncon_max == 15
     targets = np.array([[0.3], [0.1]])
     largest = step_against_mujoco(sim, arm, targets, 100)
     state = sim.read("qpos", "qvel")
     assert np.isfinite(state["qpos"]).all() and np.isfinite(state["qvel"]).all()
     assert largest < 50.0          # under Euler the fingers reach 3e3 rad/s by step 2 and NaN by step 8
     assert not sim.flags()["flags"].any()
+
+
+def test_the_quick_start_hand_is_above_the_ground():
+    # The raised hand touches the ground nowhere; its contacts are the ball in the hand and finger on finger.
+    arm, sim = quick_start_hand(nenv=1)
+    model = sim.mjmodel
+    data = mujoco.MjData(model)
+    counts, touching = [], 0
+    for _ in range(300):
+        arm.control_dofs_position(0.3)
+        data.ctrl[:] = sim.read("ctrl")["ctrl"][0]
+        mujoco.mj_step(model, data)
+        counts.append(data.ncon)
+        touching += ground_contacts(model, data)
+    assert touching == 0
+    assert 0 < max(counts) <= 15
 
 
 @pytest.mark.parametrize(("make", "kwargs", "expected"), [
@@ -753,17 +791,121 @@ def test_light_links_with_kv_match_mujoco_in_the_simulator():
     assert np.isfinite(sim.read("qpos")["qpos"]).all() and largest < 50.0
 
 
+def settle(sim, arm, targets, steps):
+    """Write into ``sim`` the state MuJoCo reaches from the initial state in ``steps`` steps with ``targets``
+    (one row per environment); return the contact count of each environment there."""
+    model = sim.mjmodel
+    qpos, qvel, time, counts = [], [], [], []
+    for env in range(sim.nenv):
+        data = mujoco.MjData(model)
+        arm.control_dofs_position(targets)
+        controls = sim.read("ctrl")["ctrl"][env]
+        for _ in range(steps):
+            data.ctrl[:] = controls
+            mujoco.mj_step(model, data)
+        qpos.append(data.qpos.copy())
+        qvel.append(data.qvel.copy())
+        time.append(data.time)
+        counts.append(contact_count(model, data))
+    sim.write(qpos=np.array(qpos, sim.dtype), qvel=np.array(qvel, sim.dtype), time=np.array(time, sim.dtype))
+    return counts
+
+
 @pytest.mark.simulator
 def test_the_quick_start_hand_builds_and_matches_mujoco_in_the_simulator():
-    # The quick start's defaults, unchanged: its 498 candidate contacts need 2040 constraint rows, more than
-    # a partition holds, so the simulator Sim gets the automatic cap of 113 slots under the contact-overflow
-    # contract; the hand on the plane has 17 to 28 contacts, so every step still matches mj_step.
-    from neuron_sim.runtime.layout_contact import make_contact_layout
+    # The quick start as typed: the file's max_contact_points=15 caps the slots (497 candidates, 60 contact
+    # rows), so no automatic cap is needed. The checked steps start where the ball has landed in the hand and
+    # MuJoCo has contacts, so the contact rows are exercised.
+    from neuron_sim.runtime.layout_constraint import make_constraint_layout
+    from neuron_sim.runtime.layout_contact import AUTOMATIC_CAP, make_contact_layout
 
     arm, sim = quick_start_hand(device="simulator")
     assert sim.mjmodel.opt.integrator == mujoco.mjtIntegrator.mjINT_IMPLICITFAST
     contacts = make_contact_layout(sim._model)
-    assert (contacts.ncand, contacts.ncon_max) == (498, 113)
-    largest = step_against_mujoco(sim, arm, np.array([[0.3], [0.1]]), 3)
+    assert (contacts.ncand, contacts.ncon_max) == (497, 15)
+    assert make_constraint_layout(sim._model).nefc_max == 108 and not sim._model.stat.get(AUTOMATIC_CAP)
+    targets = np.array([[0.3], [0.1]])
+    assert min(settle(sim, arm, targets, 45)) > 0
+    largest = step_against_mujoco(sim, arm, targets, 3)
     assert np.isfinite(sim.read("qpos")["qpos"]).all() and largest < 50.0
     assert not sim.flags()["flags"].any()
+
+
+# ------------------------------------------------------------------------------------------------ contact cap
+
+def crates(cap=None):
+    """Robot text: three free boxes that fall on the ground, with a max_contact_points numeric when ``cap``."""
+    numeric = "" if cap is None else f'<custom><numeric name="max_contact_points" data="{cap}"/></custom>'
+    bodies = "".join(f'<body pos="{0.3 * index} 0 0.2"><freejoint/><geom type="box" size=".1 .1 .1"/></body>'
+                     for index in range(3))
+    return f"<mujoco>{numeric}<worldbody>{bodies}</worldbody></mujoco>"
+
+
+def scene_cap(sim):
+    """The unprefixed max_contact_points numeric of the built model, None without one."""
+    model = sim.mjmodel
+    for index in range(model.nnumeric):
+        if model.numeric(index).name == "max_contact_points":
+            return float(model.numeric(index).data[0])
+    return None
+
+
+def contact_slots(scene):
+    from neuron_sim.runtime.layout_contact import make_contact_layout
+
+    layout = make_contact_layout(scene.build()._model)
+    return layout.ncand, layout.ncon_max
+
+
+def test_a_robots_contact_cap_is_taken_over_by_the_scene():
+    scene = ns.Scene()
+    scene.add_plane()
+    scene.add_robot(crates(2), name="crates")
+    ncand, slots = contact_slots(scene)
+    assert scene_cap(scene.sim) == 2 and ncand > 2 and slots == 2
+
+
+def test_the_caps_of_several_robots_add_up():
+    scene = ns.Scene()
+    scene.add_plane()
+    scene.add_robot(crates(2), name="left", pos=(0, -1, 0))
+    scene.add_robot(crates(3), name="right", pos=(0, 1, 0))
+    assert contact_slots(scene)[1] == 5 and scene_cap(scene.sim) == 5
+
+
+def test_a_robot_without_a_cap_leaves_the_scene_uncapped():
+    scene = ns.Scene()
+    scene.add_plane()
+    scene.add_robot(crates(2), name="capped", pos=(0, -1, 0))
+    scene.add_robot(crates(), name="free", pos=(0, 1, 0))
+    ncand, slots = contact_slots(scene)
+    assert scene_cap(scene.sim) is None and slots == ncand
+
+
+def test_the_scenes_own_cap_wins():
+    scene = ns.Scene()
+    scene.add_plane()
+    scene.add_robot(crates(2), name="crates")
+    scene.spec.add_numeric(name="max_contact_points", data=[7], size=1)     # after add_robot: still the scene's
+    assert contact_slots(scene)[1] == 7 and scene_cap(scene.sim) == 7
+    source = ns.Scene('<mujoco><custom><numeric name="max_contact_points" data="4"/></custom>'
+                      '<worldbody><geom type="plane" size="0 0 1"/></worldbody></mujoco>')
+    source.add_robot(crates(2), name="crates")
+    assert contact_slots(source)[1] == 4
+
+
+def test_the_quick_start_hand_keeps_the_files_cap_of_15():
+    arm, sim = quick_start_hand(nenv=1)
+    assert scene_cap(sim) == 15
+
+
+def test_a_failed_build_counts_the_robots_added_after_it():
+    scene = ns.Scene()
+    scene.add_plane()
+    scene.add_robot(crates(2), name="left", pos=(0, -1, 0))
+    broken = scene.spec.worldbody.add_geom(type=mujoco.mjtGeom.mjGEOM_MESH, meshname="missing")
+    with pytest.raises(SceneError, match="could not compile"):
+        scene.build()
+    scene.spec.delete(broken)
+    scene.add_robot(crates(3), name="right", pos=(0, 1, 0))
+    assert contact_slots(scene)[1] == 5 and scene_cap(scene.sim) == 5

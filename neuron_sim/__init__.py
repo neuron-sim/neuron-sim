@@ -10,8 +10,8 @@ Quick start with a scene::
 
     scene = ns.Scene()
     scene.add_plane()
-    arm = scene.add_robot(ns.asset("arm"), name="arm", kp=50.0, kv=5.0)
-    camera = scene.add_camera("front", pos=(2.0, 0.0, 1.0), lookat=(0.0, 0.0, 0.3), resolution=(320, 240))
+    arm = scene.add_robot(ns.asset("arm"), name="arm", pos=(0.0, 0.0, 0.15), world=False, kp=50.0, kv=5.0)
+    camera = scene.add_camera("front", pos=(2.0, 0.0, 1.0), lookat=(0.3, 0.0, 0.2), resolution=(320, 240))
     sim = scene.build(nenv=16, device="cpu")       # the model is compiled here
 
     for _ in range(100):

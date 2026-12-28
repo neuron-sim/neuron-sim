@@ -171,7 +171,7 @@ class GymBatch:
 
         scene = ns.Scene()
         scene.add_plane()
-        arm = scene.add_robot(ns.asset("arm"), fixed_base=True, kp=50.0, kv=5.0)
+        arm = scene.add_robot(ns.asset("arm"), pos=(0, 0, 0.15), world=False, fixed_base=True, kp=50.0, kv=5.0)
         sim = scene.build(nenv=64, device="cpu")
         env = GymBatch(sim, action=arm.control_dofs_position, action_width=arm.n_dofs,
                        reward=lambda state: -np.square(state["qvel"]).sum(axis=1),

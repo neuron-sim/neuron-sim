@@ -63,8 +63,9 @@ import neuron_sim as ns
 
 scene = ns.Scene()
 scene.add_plane()
-arm = scene.add_robot(ns.asset("arm"), name="arm", kp=50.0, kv=5.0)  # a fixed forearm, a 24-joint hand and a loose ball
-camera = scene.add_camera("front", pos=(2.0, 0.0, 1.0), lookat=(0.0, 0.0, 0.3), resolution=(320, 240))
+# a fixed forearm, a 24-joint hand and a loose ball, 0.15 m above the ground (without the file's own floor)
+arm = scene.add_robot(ns.asset("arm"), name="arm", pos=(0.0, 0.0, 0.15), world=False, kp=50.0, kv=5.0)
+camera = scene.add_camera("front", pos=(2.0, 0.0, 1.0), lookat=(0.3, 0.0, 0.2), resolution=(320, 240))
 sim = scene.build(nenv=16, device="cpu")       # the NumPy reference device; see below for the chip
 
 for _ in range(100):
@@ -76,8 +77,8 @@ rgb = camera.render()["rgb"]                    # uint8, (16, 240, 320, 3)
 print(qpos.shape, rgb.shape)
 ```
 
-The same scene builds and steps on `device="simulator"` and `"trainium"`. There the camera needs a resolution
-of at most 256 pixels a side, such as `(256, 192)` ([docs/quickstart.md](docs/quickstart.md)).
+The same code runs on `device="simulator"` and `"trainium"`, camera included
+([docs/quickstart.md](docs/quickstart.md)).
 
 A model file works without a scene:
 

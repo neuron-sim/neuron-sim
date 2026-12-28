@@ -391,6 +391,18 @@ def test_kernel_first_hits_match_reference():
     np.testing.assert_array_equal(kernel['srgb'], film.encode_srgb(kernel['linear']))
 
 
+@pytest.mark.simulator
+def test_kernel_first_hits_match_reference_above_256_pixels():
+    """A camera 300 pixels wide renders on the kernel as on the reference (no side limit)."""
+    model, poses = setup(MIXED_XML.replace('resolution="12 9"', 'resolution="300 8"'), dtype=np.float32)
+    settings = PathTrace(spp=1, bounces=0, jitter=False, background=(.2, .3, .4), materials=MIXED_MATERIALS)
+    reference = render(model, poses, settings)
+    kernel = render(model, poses, settings, device='simulator')
+    assert kernel['linear'].shape == (1, 1, 8, 300, 3)
+    assert np.isclose(reference['linear'], (.2, .3, .4)).all(-1).any() and reference['linear'].max() > .5
+    np.testing.assert_allclose(kernel['linear'], reference['linear'], rtol=1e-4, atol=1e-4)
+
+
 # --------------------------------------------------------------------------------------------------------------
 # The sample counter and the lane layout: frames that continue the counter draw new numbers, and keeping every
 # lane in place with masks (resident) gives the image of the compacted batch.

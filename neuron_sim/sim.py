@@ -700,7 +700,7 @@ class Sim:
 
         scene = ns.Scene()
         scene.add_plane()
-        arm = scene.add_robot(ns.asset("arm"), kp=50.0, kv=5.0)
+        arm = scene.add_robot(ns.asset("arm"), pos=(0.0, 0.0, 0.15), world=False, kp=50.0, kv=5.0)
         sim = scene.build(nenv=16, device="cpu")
         arm.control_dofs_position(0.3)           # one target for every position-driven dof
         sim.step(100)

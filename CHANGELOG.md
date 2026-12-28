@@ -11,12 +11,21 @@ release is made.
 
 ### Changed
 
+- The quick start (README, `docs/quickstart.md`) raises the hand 0.15 m above the ground with `world=False`;
+  before, the ground plane cut through the fixed hand and every contact was the hand pressed into the ground.
+- A `max_contact_points` numeric in a file added with `Scene.add_robot` is now used: the scene takes it over
+  (the sum over the robots when every robot has one; a numeric of the scene's own wins). It was attached as
+  `<name>/max_contact_points` and ignored. The shipped hand (`ns.asset("arm")`) now has 15 contact slots.
 - On `"trainium"` 19 of the 38 joined-link terms now attach (was: all refused, with a wrong reason: the topic handles do
   copy the joined state to and from the device); the other 19 are refused with what trainium lacks (cloth load or
   thermal fields, cable node temperatures, `pbd_fem_interface`'s host stage, `rigid_fem_cable_joint`'s state copy).
   Checked against cpu on the simulator; `tests/chip/coupling/test_joined_resident.py` has not run on a chip yet.
+
 ### Fixed
 
+- On `"simulator"` and `"trainium"`, `camera.render()` (the batch camera) raised `ValueError` for a side above
+  256 pixels, the default `(320, 240)` included. The limit had no cause in the kernel, which draws 8 x 16 pixel
+  tiles in a device loop; it is gone, and images of any size match the cpu device within the raster tolerances.
 - The `mpm_heat_transfer` after term of `ns.mpm.Options(terms=...)` ran the operator's NumPy reference on the host
   on every device. It now runs on the Sim's device, as the `sph_mpm_heat_exchange` coupling already does: on
   `"simulator"` one build of the operator's kernel per step and no reference call
@@ -59,8 +68,7 @@ release is made.
 
 - On the simulator and trainium, a model whose contact slots' constraint rows do not fit one NeuronCore
   partition, and that has no `max_contact_points` numeric, gets an automatic cap (the most slots that fit; the
-  deepest contacts are kept and `CONTACT_OVERFLOW` is set past it) instead of a `CapacityError` at build. The
-  quick start's hand (`ns.asset("arm")` on a plane) now builds and steps there unchanged.
+  deepest contacts are kept and `CONTACT_OVERFLOW` is set past it) instead of a `CapacityError` at build.
 
 ## [0.1.0] - 2026-12-28
 

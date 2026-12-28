@@ -150,6 +150,23 @@ def test_quadruped_disjoint_views():
                                   expected, 'raster')
 
 
+@pytest.mark.simulator
+@pytest.mark.parametrize('resolution,terrain', [('300 8', False), ('8 300', True)])
+def test_sides_above_256_in_the_simulator(resolution, terrain):
+    # The kernel has no side limit: it draws 8 x 16 pixel tiles in windows of a device loop, so a side above
+    # 256 only adds tiles. Thin images keep the simulator run short; the chip run draws (320, 240).
+    from neuron_sim.render.core.raster import kernel
+
+    model, data = scene(np.float32, 1, terrain, resolution=resolution)
+    leaf = kernel.build(model)
+    assert len(leaf.tiles.indices) > leaf.window_tiles
+    result, _ = batch_camera.run(model, data, device='sim')
+    check(result, exhaustive(model, data))
+    reference = raster.run(model, data)
+    check(result, {name: getattr(reference, name) for name in OUTPUTS})
+    assert max(np.ptp(result.raster_depth[0, camera]) for camera in range(model.ncam)) > .5
+
+
 @pytest.mark.parametrize('level', [pytest.param('nki', marks=pytest.mark.simulator),
                                    pytest.param('trn2', marks=pytest.mark.compiled)])
 @pytest.mark.parametrize('nenv,terrain', [(1, False), (3, True), (129, False)])

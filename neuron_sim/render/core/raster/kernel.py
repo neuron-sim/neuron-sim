@@ -357,8 +357,7 @@ def _windows(image, inputs, count, total):
 def _build(model, group, pack, segment, *, buckets_only=False):
     check_supported(model)
     height, width = _hw(model)
-    if max(height, width) > 256:
-        raise ValueError('raster image dimensions exceed 256')
+    # Any resolution: the pixels are drawn in 8 x 16 screen tiles, one window of tiles per device-loop pass.
     tiles, dirs = pixels(model)
     total = max(len(tiles.indices), 1)
     count = total

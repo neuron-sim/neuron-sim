@@ -177,6 +177,24 @@ def test_render_shows_the_crate_below_the_camera(device):
     np.testing.assert_allclose(images["normal"][CENTRE], np.broadcast_to([0, 0, 1], (2, 2, 2, 3)), atol=1e-5)
 
 
+@pytest.mark.simulator
+def test_render_above_256_pixels_matches_the_cpu_device_in_the_simulator():
+    # No side limit on the simulator and trainium: 300 pixels wide (8 high keeps the simulator run short).
+    from tests.support import fixtures as testing
+
+    wide = XML.replace('resolution="32 24"', 'resolution="300 8"')
+    frames = {}
+    for device in ("cpu", "simulator"):
+        sim = Sim(wide, nenv=2, device=device)
+        sim.forward()
+        frames[device] = sim.query("batch_camera")
+        images = sim.camera("eye").render(depth=True, segmentation=True, normal=True)
+        assert images["rgb"].shape == (2, 8, 300, 3) and images["segmentation"].shape == (2, 8, 300)
+    testing.assert_fields(frames["simulator"], {name: frames["cpu"][name] for name in IMAGES}, "raster",
+                          dtype=np.float32)
+    assert {-1, _geom_id(XML, "floor"), _geom_id(XML, "crate")} <= set(np.unique(frames["cpu"]["raster_geomid"]))
+
+
 def test_render_matches_the_batch_camera_query():
     sim = Sim(XML, nenv=3)
     sim.forward()
