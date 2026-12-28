@@ -1,14 +1,22 @@
-"""sph_mpm_heat_exchange on a NeuronCore: the simulator cases of test_sph_mpm_heat_exchange.py launched there.
+"""sph_mpm_heat_exchange on a NeuronCore: the simulator cases of test_sph_mpm_heat_exchange.py launched there, and the
+coupled step of the joined mpm-sph link with the term.
 
-Inputs, NumPy reference and comparison (tolerances included) are those of the simulator test; see
-tests/support/chip_rerun.py for how the launches reach the device. The operator stays status "reference": its
-kernel has no device entry, so the coupling topic refuses the term on the simulator and runs it on cpu only.
+Inputs, NumPy reference and comparison (tolerances included) are those of the simulator tests; see
+tests/support/chip_rerun.py for how the launches reach the device.
 """
 
 import pytest
 
-from tests.support.chip_rerun import rerun
+from tests.coupling.wiring import test_sph_mpm_heat_exchange as coupled
+from tests.support.chip_rerun import launched, rerun
 
 pytestmark = pytest.mark.chip
 
 globals().update(rerun('tests.coupling.deformable.test_sph_mpm_heat_exchange'))
+
+
+def test_coupled_step():
+    """The simulator test of the joined mpm-sph link (one call of the row, then the coupled steps, against the same
+    scene on cpu) with every launch, the term's and the topics', on the NeuronCore."""
+    with launched():
+        coupled.test_sph_mpm_heat_exchange_on_simulator()

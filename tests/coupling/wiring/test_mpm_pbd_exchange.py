@@ -10,11 +10,21 @@ from tests.coupling.wiring.test_cloth_cable_coupling import call
 from tests.coupling.wiring.test_cloth_pbd_heat import pbd_options
 from tests.coupling.wiring.test_fem_pbd_binding import DT, NENV
 from tests.coupling.wiring.test_mpm_cable_exchange import GRID_SHAPE, grid
+from tests.coupling.wiring.test_mpm_fem_heat_exchange import against_reference
 from tests.coupling.wiring.test_mpm_pbd_heat import BINDINGS, WEIGHTS
-from tests.coupling.wiring.test_mpm_sph_heat import joined
+from tests.coupling.wiring.test_mpm_sph_heat import joined, mpm_options
 
 COMPLIANCE = np.zeros((NENV, 1), np.float32)
 USE = ops.Use('mpm_pbd_exchange', bindings=BINDINGS, weights=WEIGHTS, compliance=COMPLIANCE)
+
+
+@pytest.mark.simulator
+def test_mpm_pbd_exchange_on_simulator():
+    """One coupled step: from the second step on, the PBD unit scene departs from cpu on the simulator by itself
+    (the same two topics joined without the term: PBD velocity 93 bounds off after step 2, 312 after step 3), so a
+    later step would measure the PBD advance, not the term."""
+    against_reference(lambda: (mpm_options(), pbd_options(NENV)), USE,
+                      {'mpm': ('particle_velocity',), 'pbd': ('velocity', 'position')}, steps=1)
 
 
 def test_mpm_pbd_exchange():

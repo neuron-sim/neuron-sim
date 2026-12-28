@@ -528,9 +528,6 @@ _TERMS = {
     'sph_porous_cloth': (('sph', 'cloth'), ()),
     'wet_cloth_cable': (('cloth', 'cable'), ()),
 }
-# joined-link terms whose operators have a kernel only as ports (no entry that ops.run calls on the simulator)
-_REFERENCE_ONLY = ('mpm_fem_coupling', 'mpm_fem_heat_exchange', 'mpm_pbd_exchange', 'sph_fem_heat_exchange',
-                   'sph_mpm_drag', 'sph_mpm_heat_exchange')
 # joined-link terms that write fields of the MPM frame through sim.solver('mpm').write; the fiber advance takes
 # only complete frames there, so these terms need the elastic advance
 _MPM_FRAME_WRITERS = ('mpm_cable_exchange', 'mpm_cloth_exchange', 'mpm_fem_coupling', 'mpm_pbd_attachment',
@@ -1397,8 +1394,7 @@ class Options:
         sph_fem_heat_exchange
                             after each step, joined sph-fem; constants heat_capacity, node_capacity, faces,
                             weights, smoothing_length, conductance, optional fixed, node_fixed, max_heat_rate;
-                            exchanges heat between the SPH ``temperature`` and the FEM ``temperature``; runs on
-                            device cpu only (its kernel has no simulator entry)
+                            exchanges heat between the SPH ``temperature`` and the FEM ``temperature``
         fem_cloth_coupling  before each step, fem-cloth; constants fem_nodes, fem_weights, cloth_nodes,
                             cloth_weights, normal_stiffness, tangent_stiffness, normal_damping,
                             tangent_damping; the ties change both velocities. Each tie's normal is the
@@ -1459,8 +1455,7 @@ class Options:
       Terms of joined links with MPM pass the environments whose grids share an origin and a spacing to the
       operator together; the grid is the MPM frame's ``grid_position``. Stencils are trilinear at the current
       positions; a grid of the particles is the one they deposit at the start of the MPM step. The MPM material
-      is the frame's added ``material_id``, or 0 when it keeps none. mpm_fem_coupling, mpm_fem_heat_exchange and
-      mpm_pbd_exchange run on device cpu only (their kernels have no simulator entry). The terms that write
+      is the frame's added ``material_id``, or 0 when it keeps none. The terms that write
       ``particle_velocity`` or ``particle_position`` need the elastic MPM advance; with
       ``ns.mpm.Options(fibers=True)`` attach refuses them.
 
@@ -1556,15 +1551,13 @@ class Options:
                             ``mass``, the node forces change the FEM ``velocity`` over the model timestep
         sph_mpm_drag        before each step, joined mpm-sph; constants drag, optional region; drag between the
                             particles and the grid the MPM particles deposit: the particle impulses change the
-                            SPH ``vel``, the grid velocity changes are gathered to ``particle_velocity``; runs on
-                            device cpu only (its kernel has no simulator entry)
+                            SPH ``vel``, the grid velocity changes are gathered to ``particle_velocity``
         sph_mpm_heat_exchange
                             after each step, joined mpm-sph; constants specific_heat (MPM), heat_capacity (J/K per
                             SPH particle), conductance (W/K per SPH particle, split over its trilinear stencil by
                             the weights); between the SPH ``temperature`` and the nodes of the MPM grid, whose
                             capacities and temperatures the MPM particles form; the heat of the nodes is gathered
-                            to the MPM ``temperature``; runs on device cpu only (its kernel has no
-                            simulator entry)
+                            to the MPM ``temperature``
         sph_porous_cloth    after each step, joined sph-cloth; constants triangles ((F, 3) cloth slots, from side
                             0 to side 1), smoothing_length, porosity, impedance, optional active; mass and momentum
                             through the porous triangles, with the SPH density and pressure of the step: the
@@ -1726,8 +1719,7 @@ class Options:
             table ``_JOINED_CHECKS`` names the terms. Also a ValueError.
         NotImplementedError
             On device ``"trainium"``, terms of joining links or extra state, terms or variants of the
-            stepped link; on device ``"simulator"``, a joining term that runs on device ``"cpu"`` only; a
-            joining term that writes MPM particle fields with the MPM fiber advance.
+            stepped link; a joining term that writes MPM particle fields with the MPM fiber advance.
         UnsupportedSettingError
             Once every topic is declared: the sph-rigid link on device ``"trainium"`` next to
             per-environment body records (any ``ns.randomize.Options``, which declares them even with material
@@ -1762,11 +1754,6 @@ class Options:
                                       'topics '
                                       'on the host before or after every step; on device "trainium" their resident '
                                       'programs do not take host writes of that state')
-        bare = [name for name in shared if name in _REFERENCE_ONLY]
-        if bare and sim._device == 'sim':
-            raise NotImplementedError(f'coupling Options.terms: {", ".join(bare)} have no simulator entry (their '
-                                      'kernels are '
-                                      'ports only); they run on device "cpu"')
         writers = [name for name in shared if name in _MPM_FRAME_WRITERS]
         if writers:
             from neuron_sim.mpm.core import mpm_step_state

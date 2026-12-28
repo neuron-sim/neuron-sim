@@ -2,16 +2,24 @@
 the step, with the node heat gathered back to the MPM particles."""
 
 import numpy as np
+import pytest
 from numpy.testing import assert_allclose
 
 import neuron_sim as ns
 from neuron_sim import ops
 from tests.coupling.wiring.test_fem_pbd_binding import DT, NENV
 from tests.coupling.wiring.test_mpm_cable_exchange import GRID_SHAPE, grid
-from tests.coupling.wiring.test_mpm_sph_heat import joined
+from tests.coupling.wiring.test_mpm_fem_heat_exchange import against_reference
+from tests.coupling.wiring.test_mpm_sph_heat import joined, mpm_options
 from tests.sph.wiring.test_sph_compression_loss import CONFIG, state
 
 CONSTANTS = dict(specific_heat=2., heat_capacity=4., conductance=3.)
+
+
+@pytest.mark.simulator
+def test_sph_mpm_heat_exchange_on_simulator():
+    against_reference(lambda: (mpm_options(), ns.sph.Options(CONFIG, state(nenv=NENV))),
+                      ops.Use('sph_mpm_heat_exchange', **CONSTANTS), {'mpm': ('temperature',), 'sph': ('temperature',)})
 
 
 def test_sph_mpm_heat_exchange():

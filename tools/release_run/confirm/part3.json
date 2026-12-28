@@ -449,7 +449,7 @@
  "watch": null},
 {"id": "coupling-wiring-tests",
  "area": "coupling",
- "check": "The SPH-cloth, SPH-cloth-rigid and SPH-cable-rigid links recompute fluid density every step, sph_fem_heat_exchange is refused on the simulator at attach, and the other links attach as stated.",
+ "check": "The SPH-cloth, SPH-cloth-rigid and SPH-cable-rigid links recompute fluid density every step, sph_fem_heat_exchange matches its operator on the state both topics advanced to, and the other links attach as stated.",
  "tier": "cpu",
  "nodes": ["tests/coupling/wiring/test_cable_fem_attachment.py",
            "tests/coupling/wiring/test_fem_pbd_binding.py",

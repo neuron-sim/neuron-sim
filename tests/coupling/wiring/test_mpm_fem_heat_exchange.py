@@ -1,6 +1,8 @@
 """mpm_fem_heat_exchange on the joined mpm-fem link, against the operator on the state both topics just advanced to.
 
-``fem_options`` gives the FEM unit case; the other tests of the mpm-fem link import it.
+``fem_options`` gives the FEM unit case; the other tests of the mpm-fem link import it. ``against_reference`` runs
+a joined scene on the simulator next to the same scene on cpu; the simulator tests of the other joined terms import
+it.
 """
 
 import numpy as np
@@ -9,9 +11,10 @@ from numpy.testing import assert_array_equal
 
 import neuron_sim as ns
 from neuron_sim import ops
+from tests.coupling.wiring.test_cloth_cable_coupling import call
 from tests.coupling.wiring.test_fem_pbd_binding import DT, NENV
 from tests.coupling.wiring.test_mpm_cable_exchange import GRID_SHAPE, grid
-from tests.coupling.wiring.test_mpm_sph_heat import joined
+from tests.coupling.wiring.test_mpm_sph_heat import XML, joined, mpm_options
 from tests.fem.core.test_fem_step_state import _case as fem_case
 
 FACES = np.array([[0, 1, 2]])
@@ -23,6 +26,53 @@ CONSTANTS = dict(specific_heat=2., faces=FACES, face_index=np.array([0]), baryce
 def fem_options(nenv=NENV):
     mesh, data = fem_case(nenv)
     return ns.fem.Options(mesh, data)
+
+
+def against_reference(options, use, fields, xml=XML, steps=2):
+    """Attach ``options()`` (the topics' Options) with the joined link of ``use`` on the simulator and on cpu, call
+    the row once, then take ``steps`` coupled steps (the row runs inside each). After the call and after every step
+    each of ``fields`` ({topic: names}) on the simulator is the cpu value within the operators' kernel bound, 16
+    float32 eps times (1 + |value|); the call changes at least one of them, so the row did act, and on the simulator
+    it builds the operator's kernel (the device entry ran, not the reference)."""
+    from unittest import mock
+
+    from neuron_sim.coupling.solver import _TERMS
+    from neuron_sim.sim import Sim
+
+    kernel = ops.locate(use.name, 'kernel')
+    sims = []
+    for device in ('sim', 'reference'):
+        sim = Sim(xml, NENV, device)
+        sim.attach(*options(), ns.coupling.Options(ns.coupling.Link(*_TERMS[use.name][0]), terms=(use,)))
+        sims.append(sim)
+
+    def state(sim):
+        return {(topic, name): sim.solver(topic).read(name)[name].copy() for topic, names in fields.items()
+                for name in names}
+
+    before = state(sims[1])
+    for stage in range(steps + 1):
+        for sim in sims:
+            with mock.patch.object(kernel, 'build', wraps=kernel.build) as build:
+                if stage:
+                    sim.step()
+                else:
+                    call(sim, use)
+            assert build.called == (sim is sims[0]), (stage, sim._device)
+        actual, expected = map(state, sims)
+        if stage == 0:
+            assert any(not np.array_equal(expected[key], before[key]) for key in before), 'the row changed nothing'
+        for key, value in expected.items():
+            value = value.astype(np.float64)
+            error = np.abs(actual[key] - value) / (16 * np.finfo(np.float32).eps * (1 + np.abs(value)))
+            assert actual[key].shape == value.shape and np.isfinite(actual[key]).all(), (stage, key)
+            assert error.max() <= 1, (stage, key, float(error.max()))
+
+
+@pytest.mark.simulator
+def test_mpm_fem_heat_exchange_on_simulator():
+    against_reference(lambda: (mpm_options(), fem_options()), ops.Use('mpm_fem_heat_exchange', **CONSTANTS),
+                      {'mpm': ('temperature',), 'fem': ('temperature',)})
 
 
 def test_mpm_fem_heat_exchange():

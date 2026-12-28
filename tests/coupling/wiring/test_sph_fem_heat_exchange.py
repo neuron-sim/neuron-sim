@@ -8,6 +8,7 @@ import neuron_sim as ns
 from neuron_sim import ops
 from neuron_sim.sim import Sim
 from tests.coupling.wiring.test_fem_pbd_binding import DT, NENV
+from tests.coupling.wiring.test_mpm_fem_heat_exchange import against_reference
 from tests.fem.core.test_fem_step_state import _case as fem_case
 from tests.fem.core.test_step_fem_behaviour import XML
 from tests.sph.wiring.test_sph_compression_loss import CONFIG, state
@@ -43,10 +44,10 @@ def test_sph_fem_heat_exchange():
 
 
 @pytest.mark.simulator
-def test_sph_fem_heat_exchange_refused_on_simulator():
-    """The operator's kernel has no simulator entry, so the term is refused when it is attached, not at the step."""
-    with pytest.raises(NotImplementedError, match='sph_fem_heat_exchange'):
-        joined(ops.Use('sph_fem_heat_exchange', **CONSTANTS), device='sim')
+def test_sph_fem_heat_exchange_on_simulator():
+    against_reference(lambda: (ns.sph.Options(CONFIG, state(nenv=NENV)), ns.fem.Options(*fem_case(NENV))),
+                      ops.Use('sph_fem_heat_exchange', **CONSTANTS), {'sph': ('temperature',), 'fem': ('temperature',)},
+                      xml=XML)
 
 
 def _poison(sim, field, node, env=1):

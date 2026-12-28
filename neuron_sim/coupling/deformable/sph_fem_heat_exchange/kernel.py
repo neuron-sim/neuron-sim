@@ -303,3 +303,32 @@ def prepare(kernel, *, fixed=False, node_fixed=False, max_heat_rate=np.inf, **fi
             raise ValueError('expected barycentric weights')
         setattr(data, name, value)
     return data
+
+
+def sph_fem_heat_exchange(pos, temperature, heat_capacity, valid, reference, tets, position, node_temperature,
+                          node_capacity, faces, weights, smoothing_length, conductance, dt, *, fixed=False,
+                          node_fixed=False, max_heat_rate=np.inf):
+    """The reference's call on the kernel: the same arguments, broadcast by :func:`prepare`.
+
+    Returns ``{output: array}`` with the entries of the reference's result: float32 in the reference's shapes,
+    ``boundary_valid`` boolean.
+    """
+    from neuron_sim.ops.adapters import launch_ports
+
+    pos, faces = np.asarray(pos), np.asarray(faces)
+    nenv, count = pos.shape[:2]
+    kernel = build(reference=reference, tets=tets, count=count, samples=len(faces))
+    data = prepare(kernel, pos=pos, temperature=temperature, heat_capacity=heat_capacity, valid=valid,
+                   position=position, node_temperature=node_temperature, node_capacity=node_capacity, faces=faces,
+                   weights=weights, smoothing_length=smoothing_length, conductance=conductance, dt=dt, fixed=fixed,
+                   node_fixed=node_fixed, max_heat_rate=max_heat_rate)
+    tiles = launch_ports(kernel, {name: getattr(data, name) for name in kernel.reads})
+    result = {}
+    for name in BINDING.writes:
+        value = tiles[name]
+        if name == 'boundary_valid':
+            value = value.astype(bool)
+        if name not in ('boundary_pos', 'fluid_weights'):
+            value = value.reshape(nenv, -1)
+        result[name] = value.reshape(nenv) if name == 'boundary_heat' else value
+    return result

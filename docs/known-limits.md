@@ -233,8 +233,7 @@ is a way. The topic and guide pages give more detail.
 
 - The terms, temperature, variant and slider of a coupling link are refused on trainium.
 - The links fem-cloth, cloth-pbd, cable-pbd, sph-cloth, sph-fem and sph-pbd, and the triples, run on the reference
-  device and the simulator only. The terms `mpm_fem_coupling`, `mpm_fem_heat_exchange`, `mpm_pbd_exchange`,
-  `sph_fem_heat_exchange`, `sph_mpm_drag` and `sph_mpm_heat_exchange` run on the reference device only.
+  device and the simulator only.
 
 ## Rendering
 

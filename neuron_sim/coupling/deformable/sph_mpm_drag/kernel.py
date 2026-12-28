@@ -7,13 +7,14 @@ import numpy as np
 
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.primitives import prim_recip
-from neuron_sim.types import Binding
+from neuron_sim.types import Binding, make_data_class
 
 BINDING = Binding('sph_mpm_drag',
                   ('particle_mass', 'particle_momentum', 'grid_mass', 'grid_momentum', 'node_index', 'weight',
                    'particle_valid', 'neighbor_valid', 'region', 'phase_mask', 'drag', 'dt'),
                   ('interface_velocity', 'relative_velocity', 'particle_impulse', 'grid_impulse',
                    'particle_momentum', 'grid_momentum', 'supported'))
+_Data = make_data_class(dict.fromkeys(BINDING.reads + BINDING.writes))
 
 
 def _vector(cx, op, dst, src, arg=None):
@@ -223,3 +224,36 @@ def build(m=None, G=1, *, nparticle, nnode, nphase, nneighbor):
         raise _conv.CapacityError(f'{cx.slot_bytes} bytes/partition exceeds {_conv.CAPACITY}')
     return _conv.Kernel(BINDING.segment, BINDING.reads, BINDING.writes, G, cx.instructions, cx.slot_bytes,
                         kernel if nneighbor else empty, shapes[:len(reads)], types, input_names=tuple(reads))
+
+
+def sph_mpm_drag(particle_mass, particle_momentum, grid_mass, grid_momentum, node_index, weight, particle_valid,
+                 neighbor_valid, region, phase_mask, drag, dt):
+    """The reference's call on the kernel: the same arguments, broadcast as the reference broadcasts them.
+
+    Returns ``{output: array}`` with the fields of the reference's result (not the kernel's ``supported``), in
+    float32 and the reference's shapes.
+    """
+    particle_mass = np.asarray(particle_mass, np.float32)
+    grid_mass = np.asarray(grid_mass, np.float32)
+    weight = np.asarray(weight, np.float32)
+    nenv, nparticle = particle_mass.shape
+    nnode, nphase = grid_mass.shape[1:]
+    nneighbor = weight.shape[2]
+
+    def field(value, tail, dtype=np.float32):
+        return np.broadcast_to(np.asarray(value, dtype), (nenv, *tail))
+
+    particle, grid, stencil = (nparticle,), (nnode, nphase), (nparticle, nneighbor)
+    fields = dict(
+        particle_mass=particle_mass, particle_momentum=field(particle_momentum, (nparticle, 3)), grid_mass=grid_mass,
+        grid_momentum=field(grid_momentum, (*grid, 3)), node_index=field(node_index, stencil, np.int32),
+        weight=weight, particle_valid=field(particle_valid, particle, bool),
+        neighbor_valid=field(neighbor_valid, stencil, bool), region=field(region, particle, bool),
+        phase_mask=field(phase_mask, grid, bool), drag=field(drag, ()), dt=field(dt, ()),
+        interface_velocity=np.empty((nenv, nparticle, 3), np.float32),
+        relative_velocity=np.empty((nenv, nparticle, 3), np.float32),
+        particle_impulse=np.empty((nenv, nparticle, 3), np.float32),
+        grid_impulse=np.empty((nenv, *grid, 3), np.float32), supported=np.empty((nenv, nparticle), bool))
+    kernel = build(nparticle=nparticle, nnode=nnode, nphase=nphase, nneighbor=nneighbor)
+    result = kernel.simulate(_Data(nenv, np.float32, **fields))
+    return {name: getattr(result, name) for name in BINDING.writes[:-1]}

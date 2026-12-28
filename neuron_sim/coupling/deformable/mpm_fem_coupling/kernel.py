@@ -11,7 +11,7 @@ from neuron_sim.mpm.core.mpm_particle_advection import kernel as mpm_particle_ad
 from neuron_sim.primitives.vector_math.kernel import _release, _scale, emit_cross, emit_dot3, emit_scale_add
 from neuron_sim.primitives.prim_recip import emit_recip_or
 from neuron_sim.primitives.prim_rsqrt import emit_rsqrt
-from neuron_sim.types import Binding
+from neuron_sim.types import Binding, make_data_class
 
 BINDING = Binding(
     "mpm_fem_coupling",
@@ -22,6 +22,7 @@ BINDING = Binding(
      "grid_impulse", "grid_velocity", "fem_impulse", "fem_position", "fem_velocity", "particle_velocity",
      "particle_position"),
 )
+_Data = make_data_class(dict.fromkeys(BINDING.reads + BINDING.writes))
 
 
 def _inverse_norm(cx, vector, zero):
@@ -225,3 +226,40 @@ def build(faces, *, ngrid, nnode, nparticle, nneighbor, G=1):
     dtypes = tuple(np.int32 if name in integers else np.float32 for name in BINDING.reads)
     return _conv.Kernel(BINDING.segment, BINDING.reads, BINDING.writes, G, cx.instructions, cx.slot_bytes,
                         kernel, shapes[:len(tails)], dtypes)
+
+
+def mpm_fem_coupling(grid_position, grid_mass, grid_velocity, faces, face_index, barycentric, fem_position,
+                     fem_velocity, inv_mass, fixed, friction, distance, particle_position, node_index, weight,
+                     particle_valid, neighbor_valid, dt):
+    """The reference's call on the kernel: the same arguments, broadcast as the reference broadcasts them.
+
+    Returns ``{output: array}`` with the fields of the reference's result, in float32 and the reference's shapes.
+    """
+    grid_mass = np.asarray(grid_mass, np.float32)
+    fem_position = np.asarray(fem_position, np.float32)
+    weight = np.asarray(weight, np.float32)
+    nenv, ngrid = grid_mass.shape
+    nnode = fem_position.shape[1]
+    nparticle, nneighbor = weight.shape[1:]
+
+    def field(value, tail, dtype=np.float32):
+        return np.broadcast_to(np.asarray(value, dtype), (nenv, *tail))
+
+    fields = dict(
+        grid_position=field(grid_position, (ngrid, 3)), grid_mass=grid_mass,
+        grid_velocity=field(grid_velocity, (ngrid, 3)), face_index=field(face_index, (ngrid,), np.int32),
+        barycentric=field(barycentric, (ngrid, 3)), fem_position=fem_position,
+        fem_velocity=field(fem_velocity, (nnode, 3)), inv_mass=field(inv_mass, (nnode,)),
+        fixed=field(fixed, (nnode,), bool), friction=field(friction, (ngrid,)), distance=field(distance, (ngrid,)),
+        particle_position=field(particle_position, (nparticle, 3)),
+        node_index=field(node_index, (nparticle, nneighbor), np.int32), weight=weight,
+        particle_valid=field(particle_valid, (nparticle,), bool),
+        neighbor_valid=field(neighbor_valid, (nparticle, nneighbor), bool), dt=field(dt, ()))
+    tails = {"boundary_inv_mass": (ngrid,), "effective_mass": (ngrid,), "fem_impulse": (nnode, 3),
+             "particle_velocity": (nparticle, 3)}
+    for name in BINDING.writes:
+        if name not in fields:
+            fields[name] = np.empty((nenv, *tails.get(name, (ngrid, 3))), np.float32)
+    kernel = build(np.asarray(faces), ngrid=ngrid, nnode=nnode, nparticle=nparticle, nneighbor=nneighbor)
+    result = kernel.simulate(_Data(nenv, np.float32, **fields))
+    return {name: getattr(result, name) for name in BINDING.writes}

@@ -137,8 +137,6 @@ A few operators have a single path:
 
 - the rigid term `resident_mocap_sequence` runs on `"simulator"` only;
 - the `load_steps` setting of `ns.solver.Options` (TGS) runs on `"trainium"` only;
-- the coupling terms `mpm_fem_coupling`, `mpm_fem_heat_exchange`, `mpm_pbd_exchange`,
-  `sph_fem_heat_exchange`, `sph_mpm_drag` and `sph_mpm_heat_exchange` run on `"cpu"` only;
 - the terms of links joined with a cable need the cable topic (simulator and trainium) and are refused on
   trainium, so they run on `"simulator"` only;
 - the sensor `writeback` kernels of `ns.sensors.Options` and the per-environment `materials` of

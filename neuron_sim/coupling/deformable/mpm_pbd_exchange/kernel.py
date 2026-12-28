@@ -261,3 +261,37 @@ def build(bindings, nnode, nparticle, nneighbor, G=1):
     dtypes = tuple(np.int32 if dtype == nl.int32 else np.float32 for dtype in types[:len(inputs)])
     return _conv.Kernel(BINDING.segment, BINDING.reads, BINDING.writes, G, cx.instructions, cx.slot_bytes,
                         kernel if nneighbor else empty, shapes[:len(inputs)], dtypes, input_names=inputs)
+
+
+def mpm_pbd_exchange(timestep, grid_mass, grid_momentum, grid_valid, position, velocity, inv_mass, valid,
+                     node_index, weight, neighbor_valid, bindings, weights, compliance, point_valid):
+    """The reference's call on the kernel: the same arguments, broadcast as the reference broadcasts them.
+
+    Returns ``{output: array}`` with the fields of the reference's result, in float32 and the reference's shapes.
+    """
+    grid_mass = np.asarray(grid_mass, np.float32)
+    position = np.asarray(position, np.float32)
+    weight = np.asarray(weight, np.float32)
+    bindings = np.asarray(bindings)
+    nenv, nnode = grid_mass.shape
+    nparticle, (count, width), nneighbor = position.shape[1], bindings.shape, weight.shape[2]
+
+    def field(value, tail, dtype=np.float32):
+        return np.broadcast_to(np.asarray(value, dtype), (nenv, *tail))
+
+    stencil, point = (count, nneighbor), (count,)
+    fields = dict(
+        timestep=field(timestep, ()), grid_mass=grid_mass, grid_momentum=field(grid_momentum, (nnode, 3)),
+        grid_valid=field(grid_valid, (nnode,), bool), position=position, velocity=field(velocity, (nparticle, 3)),
+        inv_mass=field(inv_mass, (nparticle,)), valid=field(valid, (nparticle,), bool),
+        node_index=field(node_index, stencil, np.int32), weight=weight,
+        neighbor_valid=field(neighbor_valid, stencil, bool), weights=field(weights, (count, width)),
+        compliance=field(compliance, point), point_valid=field(point_valid, point, bool))
+    rows = dict(grid_velocity=nnode, local_velocity=count, point_velocity=count, impulse=count, grid_impulse=nnode,
+                particle_impulse=nparticle, reaction=nparticle)
+    for name, size in rows.items():
+        fields[name] = np.empty((nenv, size, 3), np.float32)
+    fields['no_response'] = np.empty((nenv, count), bool)
+    kernel = build(bindings, nnode, nparticle, nneighbor)
+    result = kernel.simulate(ExchangeData(nenv, np.float32, **fields))
+    return {name: getattr(result, name) for name in BINDING.writes}
