@@ -52,7 +52,7 @@ kinematics and quadrotor drones.
 Importing this package imports nothing else; each public name is loaded on first use.
 """
 
-__version__ = "0.2.0"
+__version__ = "0.1.0"
 
 # Importing this package imports nothing else: each public name below is resolved on first use.
 # Public name -> (module, attribute); an attribute of None means the module itself.

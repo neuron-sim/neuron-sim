@@ -7,11 +7,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 change the public interface; a patch release contains fixes only. `docs/release-process.md` describes how a
 release is made.
 
-## [Unreleased]
+## [0.1.0] - 2026-12-28
 
-The device-side work in this section (new kernels, the wide, bricked and streamed paths, and their size limits on
-the simulator and trainium) is written and checked by reading and static checks. None of it has run yet on the
-simulator or a chip.
+First public release. Every test tier ran on this commit's code: the reference tests on the CPU, the simulator
+and compiled tests in the NKI simulator and the Neuron compiler, and the chip tests on Trainium2 (one
+`trn2.48xlarge`). Measured speed and the chip results are on the
+[measured performance](https://neuron-sim.github.io/docs/performance/) page.
 
 ### Added
 
