@@ -6,7 +6,9 @@ kernel_vs_reference  every output array of a kernel run (float32, in the NKI sim
 SimWatch         a context manager around a device="sim" (or device="trn") run.  It counts executions of the NKI
                  simulator (simulate_kernel in nki/_simulator.py), records the kernels the simulator was given, and
                  notices any function of a reference module of the engine that executes meanwhile: a kernel that
-                 gets its result by calling the NumPy reference does not pass.
+                 gets its result by calling the NumPy reference does not pass.  Inside a chip module
+                 (tests/support/chip_rerun.py) it counts and records the launches on the NeuronCore instead, and
+                 the simulator must not execute at all.
 instruction_count  the total instruction count of a kernel compiled for trn2, read from the compiler's report.
 
 Importing this module sets the device target the simulator and the compiler read (trn2, one logical core) before
@@ -77,6 +79,12 @@ class SimWatch:
     """Counts executions of the NKI simulator, records the kernels it was given, and notices any function
     of a reference module of the engine that executes while a `sim` run is in progress.
 
+    Inside a chip module (``tests.support.chip_rerun.active()``: a unit's simulator tests run again with every
+    launch on a NeuronCore) the device of the run is the core: ``sim_calls`` counts the launches that reached
+    the core during the watch, ``kernels`` gets the function of each, and ``verdict`` is the chip verdict (a
+    launch reached the core, the simulator never executed, no reference code ran, every kernel is defined in a
+    kernel module). Outside one nothing changes.
+
     root: the directory that holds the `neuron_sim` package."""
 
     _patched = False
@@ -85,7 +93,9 @@ class SimWatch:
 
     def __init__(self, root):
         self.package_dir = os.path.join(root, "neuron_sim") + os.sep
-        self.sim_calls = 0
+        self.simulated = 0      # executions of the NKI simulator itself
+        self.chip = None        # the launch record of the chip module the watch runs in, or None
+        self._launches = None   # (launches of that record when the watch began, when it ended or None)
         self.reference_hits = []
         self.kernels = []
         self.outside = []
@@ -95,6 +105,25 @@ class SimWatch:
         if filename not in self._roles:
             self._roles[filename] = _unit_role(self.package_dir, filename)
         return self._roles[filename]
+
+    @property
+    def sim_calls(self):
+        """Kernel executions on the device of the run: the NKI simulator's, or inside a chip module the launches
+        that reached the NeuronCore while watching."""
+        if self.chip is None:
+            return self.simulated
+        start, end = self._launches
+        return (self.chip.launches if end is None else end) - start
+
+    @classmethod
+    def _simulator_file(cls):
+        try:
+            import nki._simulator as sim
+        except Exception as e:  # noqa: BLE001
+            raise MissingPiece(
+                f"NKI is not installed (import nki failed: {type(e).__name__}: {e}). The simulator checks need it."
+            ) from e
+        cls.sim_file = os.path.abspath(sim.__file__)
 
     @classmethod
     def patch(cls):
@@ -121,7 +150,26 @@ class SimWatch:
         cls._patched = True
 
     def __enter__(self):
-        self.patch()
+        from tests.support import chip_rerun
+
+        self.chip = chip_rerun.active()
+        if self.chip is None:
+            self.patch()
+        else:
+            # The chip module replaces the simulator's kernel call for its duration; wrapping it here would be
+            # lost at its teardown. Each launch enters nki.simulate (the chip module's router), so record there.
+            import nki
+
+            self._simulator_file()
+            self._launches = (self.chip.launches, None)
+            self._simulate = route = nki.simulate
+
+            def observe(function):
+                if SimWatch.active is self:
+                    self.kernels.append((function, (), {}))
+                return route(function)
+
+            nki.simulate = observe
         mon = sys.monitoring
         if mon.get_tool(TOOL_ID) is None:
             mon.use_tool_id(TOOL_ID, "simulator-watch")
@@ -136,12 +184,17 @@ class SimWatch:
         mon.set_events(TOOL_ID, 0)
         mon.register_callback(TOOL_ID, mon.events.PY_START, None)
         SimWatch.active = None
+        if self.chip is not None:
+            import nki
+
+            nki.simulate = self._simulate
+            self._launches = (self._launches[0], self.chip.launches)
         return False
 
     def _on_start(self, code, offset):
         fn = code.co_filename
         if fn == self.sim_file and code.co_name == "simulate_kernel":
-            self.sim_calls += 1
+            self.simulated += 1
             return None
         if self._role(fn) == "reference" and code.co_name != "<module>":
             self.reference_hits.append(f"{os.path.relpath(fn, os.path.dirname(self.package_dir))}:{code.co_name}")
@@ -152,7 +205,11 @@ class SimWatch:
 
         no_work: why this case legitimately has nothing for the simulator to run (the model switches contact
         off, so a collision operator has zero candidates and an empty plan). The outputs are still compared
-        with the reference and with MuJoCo as for every case."""
+        with the reference and with MuJoCo as for every case.
+
+        Inside a chip module this is the chip verdict (see the class docstring)."""
+        if self.chip is not None:
+            return self._core_verdict(no_work)
         res = []
         if self.sim_calls == 0 and no_work:
             res.append(FieldResult("simulator", True, kind="structure", n=0,
@@ -173,26 +230,59 @@ class SimWatch:
         else:
             res.append(FieldResult("reference_not_called", True, kind="structure",
                                    msg="no reference code executed during the sim run"))
+        res.extend(self._kernel_source("simulator", "the simulator ran"))
+        return res
+
+    def _kernel_source(self, where, ran):
+        """The kernel_source result: every kernel given to ``where`` is defined in a kernel module of neuron_sim."""
         for k, _, _ in self.kernels:
             f = os.path.abspath(getattr(getattr(k, "func", k), "__code__", None).co_filename)
             if self._role(f) != "kernel":
                 self.outside.append(f)
         if self.sim_calls and not self.kernels:
-            res.append(FieldResult("kernel_source", False, kind="structure",
-                                   msg="the simulator ran, but not through nki.simulate(kernel)(...), so the kernel could "
-                                       "not be captured for compilation."))
-        elif self.outside:
-            res.append(FieldResult("kernel_source", False, kind="structure",
-                                   msg="a kernel given to the simulator is not defined in a kernel module of neuron_sim: "
-                                       + ", ".join(sorted(set(self.outside))[:3])))
+            return [FieldResult("kernel_source", False, kind="structure",
+                                msg=ran + ", but not through nki.simulate(kernel)(...), so the kernel could "
+                                    "not be captured for compilation.")]
+        if self.outside:
+            return [FieldResult("kernel_source", False, kind="structure",
+                                msg=f"a kernel given to the {where} is not defined in a kernel module of neuron_sim: "
+                                    + ", ".join(sorted(set(self.outside))[:3]))]
+        return []
+
+    def _core_verdict(self, no_work=None):
+        """``verdict`` inside a chip module: a launch reached the NeuronCore (or ``no_work`` says why there is
+        nothing to launch), the NKI simulator never executed, no reference code ran, and every launched kernel is
+        defined in a kernel module of neuron_sim."""
+        res = []
+        if self.sim_calls == 0 and no_work:
+            res.append(FieldResult("core", True, kind="structure", n=0,
+                                   msg="no kernel launched on the NeuronCore: " + no_work + "; there is nothing to "
+                                       "compute here; the outputs are still compared with the reference and with MuJoCo"))
+        elif self.sim_calls == 0:
+            res.append(FieldResult("core", False, kind="structure",
+                                   msg="no kernel launch of this run reached the NeuronCore (chip module, "
+                                       "tests/support/chip_rerun.py)."))
+        else:
+            res.append(FieldResult("core", True, kind="structure", n=self.sim_calls,
+                                   msg=f"{self.sim_calls} kernel launches reached the NeuronCore"))
+        res.append(FieldResult("not_simulated", self.simulated == 0, kind="structure",
+                               msg="the NKI simulator did not execute during the chip run" if not self.simulated else
+                               f"the NKI simulator executed {self.simulated} times during this chip run: that is "
+                               "simulation on the host, not a run on the chip."))
+        res.append(FieldResult("reference_not_called", not self.reference_hits, kind="structure",
+                               msg="no reference code executed during the chip run" if not self.reference_hits else
+                               "reference code executed during the chip run: "
+                               + ", ".join(sorted(set(self.reference_hits))[:4])
+                               + ". A kernel that passes by calling the reference does not pass."))
+        res.extend(self._kernel_source("NeuronCore", "kernels launched on the NeuronCore"))
         return res
 
     def chip_verdict(self):
         """For a device="trn" run: nothing may have fallen back to the simulator or to the reference."""
         res = []
-        res.append(FieldResult("not_simulated", self.sim_calls == 0, kind="structure",
-                               msg="the NKI simulator did not execute during the trn run" if self.sim_calls == 0 else
-                               f"the NKI simulator executed {self.sim_calls} times during this device=\"trn\" run: that is "
+        res.append(FieldResult("not_simulated", self.simulated == 0, kind="structure",
+                               msg="the NKI simulator did not execute during the trn run" if self.simulated == 0 else
+                               f"the NKI simulator executed {self.simulated} times during this device=\"trn\" run: that is "
                                "simulation on the host, not a run on the chip."))
         res.append(FieldResult("reference_not_called", not self.reference_hits, kind="structure",
                                msg="no reference code executed during the trn run" if not self.reference_hits else
