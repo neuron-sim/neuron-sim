@@ -43,9 +43,12 @@ release is made.
   on `"cpu"`, the kernel elsewhere.
   - SPH: every term, query and tool (46 operators, the `sph_fluid_step` frame included). `sph_thermal_buoyancy`
     gets its material table built from the per-particle values. `sph_topology_transfer` shifts the particle ids
-    (numbered from 2**34) into the kernel's int32 range and back.
+    (numbered from 2**34) into the kernel's int32 range and back. The periodic forms of `sph_adaptive_support` and
+    `sph_volume_sources` (`advance='periodic'`) pass the Config's box to their kernels: both operators take
+    `box=(box_size, periodic)` (reference and kernel) and give the offsets minimum images.
   - Cloth: the terms and the step variants (40 operators). `cloth_seam_vent` is built per slot topology and
-    launched with `ops.launch`. `membrane='tension_field'` still runs the reference.
+    launched with `ops.launch`. `membrane='tension_field'` runs the `cloth_orthotropic` kernel in its new
+    tension-field mode (`tension_field=True`, the stress relaxed by the `cloth_tension_field` emitter).
   - FEM: the Green strain and StVK stress of `sim.query("fem_stress_recovery")`, and the `fem_linear_implicit`
     advance option (built for the rest mesh, launched with `ops.launch`).
   - Coupling: the fluid-only `sph_density` of the sph-pbd, sph-cloth and sph-cable links and joined SPH terms, and
@@ -56,6 +59,11 @@ release is made.
   `tests/chip/<topic>/test_wiring_on_device.py` have not run yet.
 ### Fixed
 
+- On `"simulator"` a step whose declared implementation builds a plan of kernels (`conv.LocalPlan`) stopped at the
+  first `sim.step()` with "kernel binding mismatch": the cloth-rigid link with `variant='cloth_wet_anchor'`, the
+  cable-rigid link with `slider` and every PBD `advance=` variant. The launcher now runs the plan and its kernels on
+  the simulator; each agrees with cpu within 16 float32 eps of 1 + |value| (simulator only; the chip rerun files
+  have not run).
 - On `"simulator"` the actuation drive chain (`Options(drive=...)`, `Options(inserts=...)`) and the PD laws
   (`Options(pd_law=...)`) ran their operators' NumPy references on the host. Each of the 116 operators now runs its
   kernel there: `ops.run` on the Sim's device, or for the 21 port-only operators a kernel the wiring builds and

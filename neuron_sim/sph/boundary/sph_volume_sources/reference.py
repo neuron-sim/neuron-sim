@@ -5,7 +5,7 @@ import numpy as np
 
 def sph_volume_sources(pos, vel, mass, temperature, heat_capacity, valid, source_pos, mass_rate,
                        source_vel, source_temperature, source_specific_heat, source_valid,
-                       smoothing_length, dt, min_mass=0.):
+                       smoothing_length, dt, min_mass=0., *, box=None):
     """Apply one step at the supplied centers; refresh source_pos each step for motion.
 
     Particle fields (E,N), source fields (E,S), xyz vectors with a trailing 3.
@@ -19,9 +19,14 @@ def sph_volume_sources(pos, vel, mass, temperature, heat_capacity, valid, source
     weight and transfer (kg) are (E,S,N). requested_mass, applied_mass,
     unmet_mass, momentum and heat are signed per-source step totals, positive
     into the fluid. Invalid particles and disabled sources do not participate.
+
+    With box = (box_size, periodic), xyz lengths and flags, source-particle
+    offsets take minimum images on the periodic axes (keep the radius below
+    half the box there).
     """
     return _volume_sources(pos, vel, mass, temperature, heat_capacity, valid, source_pos, mass_rate, source_vel,
-                           source_temperature, source_specific_heat, source_valid, smoothing_length, dt, min_mass)
+                           source_temperature, source_specific_heat, source_valid, smoothing_length, dt, min_mass,
+                           box=box)
 
 
 def _volume_sources(pos, vel, mass, temperature, heat_capacity, valid, source_pos, mass_rate, source_vel,

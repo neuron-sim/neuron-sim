@@ -13,7 +13,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from neuron_sim.sph.core.sph_adaptive_support.reference import _adaptive_support, sph_adaptive_support
+from neuron_sim.sph.core.sph_adaptive_support.reference import (_adaptive_support, _minimum_image,
+                                                                sph_adaptive_support)
 from tests.support import compiled
 from tests.support.chip_probe import resources
 
@@ -270,7 +271,10 @@ def check(case, actual):
     limit = 16 * np.finfo(np.float32).eps
     active = expected['density'] > 0
     pos = np.where(active[..., None], case['pos'], 0.)
-    distance = np.sum((pos[:, :, None] - pos[:, None, :]) ** 2, axis=-1)
+    delta = pos[:, :, None] - pos[:, None, :]
+    if case.get('box') is not None:
+        delta = _minimum_image(delta, case['box'])
+    distance = np.sum(delta ** 2, axis=-1)
     for key, radius in [('candidate_valid', case['h_max']), ('neighbor_valid', expected['smoothing_length'])]:
         square = np.broadcast_to(radius, active.shape)[..., None] ** 2
         near = (abs(distance - square) < limit * (square + 1)) & active[:, :, None] & active[:, None, :]
@@ -298,6 +302,53 @@ def test_support(name):
 
     case = inputs(name)
     check(case, kernel.run(**case))
+
+
+PERIODIC = ('across', 'unwrapped', 'tie', 'mixed7', 'mixed129')
+
+
+def periodic(name):
+    """Periodic cases (``box``): pairs across the faces, positions boxes away from the box, an offset of half a
+    box, and random particles spread over four boxes on the periodic x and z axes."""
+    box = ((1., 2., 1.), (True, False, True))
+    if name in ('across', 'unwrapped'):
+        coords = [[.01, .5, .5], [.98, .5, .5], [.5, 1., .03], [.5, 1., .99]]
+        if name == 'unwrapped':
+            coords = [[.01 + 3, .5, .5], [.98 - 2, .5, .5], [.5, 1., .03 - 5], [.5, 1., .99 + 1]]
+        return scene(np.float32, coords, initial=.25, lower=.0625, upper=.25) | dict(box=box)
+    if name == 'tie':
+        # x offset of exactly half the box: no image moves, as round(0.5) is 0 in the reference
+        return scene(np.float32, [[.25, 0, 0], [.75, 0, 0]], initial=.25, lower=.0625, upper=.75) | dict(
+            box=((1., 1., 1.), (True, False, False)))
+    rng = np.random.default_rng(1229)
+    shape = (int(name.removeprefix('mixed')), 6)
+    return dict(pos=rng.uniform(-1.5, 2.5, (*shape, 3)).astype(np.float32),
+                mass=rng.uniform(.5, 2, shape).astype(np.float32), valid=rng.random(shape) > .2,
+                smoothing_length=rng.uniform(.25, .5, shape).astype(np.float32), h_min=np.float32(.125),
+                h_max=rng.uniform(.375, .4375, (shape[0], 1)).astype(np.float32), eta=np.float32(1.4),
+                iterations=3, box=box)
+
+
+@pytest.mark.simulator
+@pytest.mark.parametrize('name', PERIODIC)
+def test_periodic_support(name):
+    """``box``: the kernel's minimum images give the reference's pairs and lengths."""
+    from neuron_sim.sph.core.sph_adaptive_support import kernel
+
+    case = periodic(name)
+    actual = kernel.run(**case)
+    check(case, actual)
+    plain = sph_adaptive_support(**{key: value for key, value in case.items() if key != 'box'})
+    if name != 'tie':
+        assert not np.array_equal(actual['candidate_valid'], plain['candidate_valid'])
+
+
+@pytest.mark.simulator
+def test_periodic_box_refused_by_the_kernel():
+    from neuron_sim.sph.core.sph_adaptive_support import kernel
+
+    with pytest.raises(ValueError, match='box_size'):
+        kernel.run(**periodic('across') | dict(box=((1., 0., 1.), (True, False, False))))
 
 
 @pytest.mark.simulator

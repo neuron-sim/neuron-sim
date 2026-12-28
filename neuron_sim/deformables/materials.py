@@ -690,7 +690,8 @@ class Cloth(_Areal):
     Notes
     -----
     The base cloth step has no weight: gravity comes from the ``cloth_mass_load`` term, which runs on the
-    host devices only (``weight_devices``). A weightless cloth runs on every device.
+    Sim's device (its kernel on the simulator); a cloth with weight is accepted on ``"cpu"`` and
+    ``"simulator"`` only (``weight_devices``). A weightless cloth runs on every device.
     """
 
     kind: ClassVar[str] = "cloth"

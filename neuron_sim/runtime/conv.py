@@ -623,6 +623,25 @@ class LocalPlan:
     run: Callable
 
 
+def run_local_plan(kernel, d, name):
+    """Simulate ``kernel``, a :class:`LocalPlan`, on ``d``: every leaf it launches runs on the NKI simulator.
+
+    Returns the plan's Data and the record of its launches (instructions and SBUF peak per leaf) under ``name``.
+    """
+    if d.dtype != np.float32:
+        raise TypeError("kernel simulation requires float32 Data")
+    steps = []
+
+    def launch(leaf, *args):
+        outputs = leaf.simulate_batch(*args)
+        steps.append({"executed": "simulator", "kernel_module": name, "kernel": leaf.segment,
+                      "instructions": dict(leaf.instructions), "sbuf_peak": leaf.sbuf_peak})
+        return outputs
+
+    result = kernel.run(d, launch)
+    return result, _schedule_info(name, steps)
+
+
 def _schedule_info(name, steps):
     counts = Counter()
     for step in steps:
@@ -654,18 +673,7 @@ def _dispatch(m, d, segment, parents):
             steps.append(info)
         return d, _schedule_info(name, steps)
     if isinstance(kernel, LocalPlan):
-        if d.dtype != np.float32:
-            raise TypeError("kernel simulation requires float32 Data")
-        steps = []
-
-        def launch(leaf, *args):
-            outputs = leaf.simulate_batch(*args)
-            steps.append({"executed": "simulator", "kernel_module": name, "kernel": leaf.segment,
-                          "instructions": dict(leaf.instructions), "sbuf_peak": leaf.sbuf_peak})
-            return outputs
-
-        result = kernel.run(d, launch)
-        return result, _schedule_info(name, steps)
+        return run_local_plan(kernel, d, name)
     batches = 0 if kernel.idle(d) else layout.batch_count(d.nenv, kernel.G, getattr(kernel, 'partitions', 1))
     return kernel.simulate(d), {"executed": "simulator", "kernel_module": name, "kernel": name,
                                 "instructions": {key: count * batches for key, count in kernel.instructions.items()},

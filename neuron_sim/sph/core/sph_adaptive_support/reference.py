@@ -3,7 +3,7 @@
 import numpy as np
 
 
-def sph_adaptive_support(pos, mass, valid, smoothing_length, h_min, h_max, eta, iterations):
+def sph_adaptive_support(pos, mass, valid, smoothing_length, h_min, h_max, eta, iterations, *, box=None):
     """Iterate h <- clip(eta * cbrt(mass / density)) in position precision.
 
     pos is (E,N,3); mass and valid are (E,N). Initial h and positive bounds
@@ -16,8 +16,11 @@ def sph_adaptive_support(pos, mass, valid, smoothing_length, h_min, h_max, eta, 
     For Poly6, q = r²/h², this reduces to 2 sum(m q (1-q)²) / sum(m (1-q)³).
     Use neutral omega=1 at either bound (fixed h), on inactive rows and for
     singular self-only or coincident support. All particle outputs are (E,N).
+
+    With box = (box_size, periodic), xyz lengths and flags, pair offsets take
+    minimum images on the periodic axes (keep h_max below half the box there).
     """
-    return _adaptive_support(pos, mass, valid, smoothing_length, h_min, h_max, eta, iterations)
+    return _adaptive_support(pos, mass, valid, smoothing_length, h_min, h_max, eta, iterations, box=box)
 
 
 def _minimum_image(delta, box):

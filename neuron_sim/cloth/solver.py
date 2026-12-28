@@ -524,10 +524,10 @@ class Options:
     water, gas and the like) are carried in the resident batch on trainium, allocated only when a selected term
     needs them. The terms and the variants run their operators on the Sim's device: on cpu the NumPy references,
     on the simulator and trainium the kernels (``cloth_seam_vent`` built per slot topology and launched port by
-    port; ``membrane='tension_field'`` runs its reference on every device, as no kernel returns the stress that
-    the tension-field kernel takes). ``cloth_restart``, ``cloth_shard_layout`` and ``scene_cloth_chambers`` are
-    tools (``sim.tool``), not options. The operators of ``OPERATORS`` marked standalone are not part of the
-    step; call them by name through ``ns.ops``.
+    port; ``membrane='tension_field'`` runs the ``cloth_orthotropic`` kernel in its tension-field mode).
+    ``cloth_restart``, ``cloth_shard_layout`` and ``scene_cloth_chambers`` are tools (``sim.tool``), not
+    options. The operators of ``OPERATORS`` marked standalone are not part of the step; call them by name
+    through ``ns.ops``.
     """
 
     panel: object

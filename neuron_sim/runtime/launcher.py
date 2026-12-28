@@ -329,7 +329,12 @@ def _host_pass(model, name):
     return any(isinstance(item, RenderChain) and name in item.host for item in plan.declarations(model))
 
 
-def _kernel(model, binding):
+def _kernel(model, binding, *, plans=False):
+    """The G=1 kernel that the declared implementation of ``binding`` builds, checked against the binding.
+
+    With ``plans=True`` a ``conv.LocalPlan`` is returned as well: a plan launches its own leaves and runs on
+    the host arrays of the segment's ports, so only a ``conv.Kernel`` is checked port by port.
+    """
     from neuron_sim.runtime import conv as _conv
 
     name = binding.segment
@@ -337,6 +342,8 @@ def _kernel(model, binding):
     if getattr(module, 'BINDING', None) != binding:
         raise ValueError(f'{binding.segment}: implementation binding mismatch')
     kernel = model.cache((__name__, 'leaf', binding), lambda: module.build(model, G=1))
+    if plans and isinstance(kernel, _conv.LocalPlan):
+        return kernel
     if not isinstance(kernel, _conv.Kernel) or (kernel.segment, kernel.reads, kernel.writes, kernel.G) != (
             binding.segment, binding.reads, binding.writes, 1):
         raise ValueError(f'{binding.segment}: kernel binding mismatch')
@@ -448,13 +455,20 @@ def _dispatch(m, d, segment, device):
             raise RuntimeError(f"Simulator for {segment!r} cannot load the kernel runtime: {error}") from error
         module_name = module.__name__
         if impl:
-            kernel = _kernel(m, impl.binding)
-            options = {} if impl.simulate_config is None else dict(m.stat[impl.simulate_config])
-            result = kernel.simulate(d, **options)
-            batches = layout.batch_count(d.nenv, kernel.G, getattr(kernel, 'partitions', 1))
-            info = dict(executed='simulator', kernel=segment, kernel_module=module_name,
-                        instructions={key: value * batches for key, value in kernel.instructions.items()},
-                        sbuf_peak=kernel.sbuf_peak)
+            kernel = _kernel(m, impl.binding, plans=True)
+            if isinstance(kernel, module.LocalPlan):
+                # a declared step whose build is a plan of leaves (for example a link step): the plan runs here
+                # and launches each leaf on the simulator, as the kernel role's plans do in conv.run_segment
+                if impl.simulate_config is not None:
+                    raise ValueError(f'{segment}: simulate_config applies to a conv.Kernel, not a LocalPlan')
+                result, info = module.run_local_plan(kernel, d, segment)
+            else:
+                options = {} if impl.simulate_config is None else dict(m.stat[impl.simulate_config])
+                result = kernel.simulate(d, **options)
+                batches = layout.batch_count(d.nenv, kernel.G, getattr(kernel, 'partitions', 1))
+                info = dict(executed='simulator', kernel=segment, kernel_module=module_name,
+                            instructions={key: value * batches for key, value in kernel.instructions.items()},
+                            sbuf_peak=kernel.sbuf_peak)
         else:
             if segment == 'integrate_rk4' and any(isinstance(item, plan.StepExtension) and item.phase in (
                     'replace_com_pos', 'material', 'post_assembly') for item in extensions):
@@ -761,7 +775,7 @@ def _resident_kernel(model, data, binding, builder=None, required=None):
         return _program(model, data, binding, builder)
     if not callable(getattr(module, 'build', None)) or name == 'ray':
         raise MissingSegment(f'{name}: missing resident extension build')
-    kernel = (_kernel(model, binding) if isinstance(module, plan.Implementation) else
+    kernel = (_kernel(model, binding, plans=True) if isinstance(module, plan.Implementation) else
               model.cache((_device.__name__, name, 'build'), lambda: module.build(model, G=1)))
     if not isinstance(kernel, _conv.Kernel):
         raise MissingSegment(f'{name}: {type(kernel).__name__} is not a resident extension kernel')

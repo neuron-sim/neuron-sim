@@ -41,8 +41,8 @@ writes. The scripts find their own model files next to them, so the current fold
   for a scene, at the first `sim.step` for a plain `ns.Sim`.
 
 Each script lists the devices it supports in a `DEVICES` tuple near the top, and `--device` accepts only
-those. Most run on all three. Three do not: the cloth weight term runs on the host devices only, so
-`cloth/hanging_cloth.py` runs on `cpu` and `simulator`; there is no cpu cable step, so `cable/cable_hang.py`
+those. Most run on all three. Three do not: `add_deformable` accepts a cloth with weight (the `cloth_mass_load`
+term) on `cpu` and `simulator` only, so `cloth/hanging_cloth.py` runs on those two; there is no cpu cable step, so `cable/cable_hang.py`
 runs on `simulator` (its default) and `trainium`; `coupling/liquid_and_ball.py` runs on `cpu` only, because
 the pair tables of its SPH pool coupled to a ball do not fit one SBUF partition on the kernel devices.
 
