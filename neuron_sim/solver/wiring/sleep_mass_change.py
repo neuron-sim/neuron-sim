@@ -1,9 +1,14 @@
-"""Binds the bodies of the sleep advance to sleep_mass_change and writes the edited bodies back."""
+"""Binds the bodies of the sleep advance to sleep_mass_change and writes the edited bodies back.
+
+The operator runs on the Sim's device: on ``"cpu"`` its NumPy reference, on ``"simulator"`` its kernel
+(``ops.run``: its ``bind``, then ``build``, then the launch).
+"""
 
 import numpy as np
 
 from neuron_sim import ops
 from neuron_sim.primitives.vector_math import reference as _math
+from neuron_sim.solver.sleep.sleep_mass_change.reference import MassChangeResult
 
 
 def _quaternion(matrix):
@@ -65,10 +70,12 @@ def run(sim, body_island, fixed, quiet_time, sleeping, xpos, xquat, qvel, inv_ma
         np.asarray(new_inertia, xpos.dtype), xpos.shape).copy()
     selected = np.broadcast_to(np.asarray(selected, bool), shape).copy()
     preserve = np.broadcast_to(np.asarray(preserve_momentum, bool), shape).copy()
-    result = ops.reference('sleep_mass_change')(
-        body_island, ~fixed, quiet_time, sleeping, xpos, xquat, qvel[..., :3].copy(), qvel[..., 3:].copy(),
-        mass, ipos, moments, selected=selected, new_mass=new_mass, new_ipos=new_ipos, new_inertia=new_inertia,
-        preserve_momentum=preserve, body_iquat=axes)
+    result = ops.run(
+        'sleep_mass_change', body_island, ~fixed, quiet_time, sleeping, xpos, xquat, qvel[..., :3].copy(),
+        qvel[..., 3:].copy(), mass, ipos, moments, selected=selected, new_mass=new_mass, new_ipos=new_ipos,
+        new_inertia=new_inertia, preserve_momentum=preserve, body_iquat=axes, device=sim._device)
+    if isinstance(result, dict):          # the kernel's outputs by port
+        result = MassChangeResult(**{name: result[name] for name in MassChangeResult._fields})
     changed = result.changed
     edited_inertia = inv_inertia.copy()
     if changed.any():

@@ -16,10 +16,10 @@ building blocks are reached with ``ns.ops.locate(name, "host")``; ``ns.ops.run``
 What can be switched on:
 
 Inside the step, on the raw readings before the schedule (each an ``Options`` field; each attaches the
-schedule; host, devices cpu and simulator): ``sensor_calibration_batch``, ``sensor_crosstalk_randomization``,
-``imu_noise_process``, ``sensor_drift_process``, ``observation_noise``, ``sensor_digitizer`` and
-``sensor_availability``, and at most one of ``observation_decimator`` and ``sensor_clock_randomization``,
-which replace the schedule's sample clock. The topic has no ``before`` / ``after`` / ``reset`` rows, so
+schedule; devices cpu and simulator, where each launches its operator's kernel, never the NumPy reference):
+``sensor_calibration_batch``, ``sensor_crosstalk_randomization``, ``imu_noise_process``,
+``sensor_drift_process``, ``observation_noise``, ``sensor_digitizer`` and ``sensor_availability``, and at most
+one of ``observation_decimator`` and ``sensor_clock_randomization``, which replace the schedule's sample clock. The topic has no ``before`` / ``after`` / ``reset`` rows, so
 ``Options(terms=...)`` selects nothing yet.
 
 Inside the step, in place of the acceleration-stage sensor segments, on devices ``"simulator"`` and
@@ -62,8 +62,9 @@ torque, framelinacc or frameangacc sensor and sensors enabled; on any other mode
 such a sensor to the model.
 
 ``actuator_work_view``, ``drive_tracking_view``, ``group_observation_stats``, ``joint_load_envelope`` and
-``support_phase_view`` have no array-level device entry: their queries run the NumPy reference on the host on
-every device, in the precision of the simulation.
+``support_phase_view`` have no array-level device entry: on ``"cpu"`` their queries run the NumPy reference, in
+the precision of the simulation; on ``"simulator"`` and ``"trainium"`` their glue builds the operator's kernel and
+launches it on its ports.
 
 State a query or tool carries between calls (rings, ledgers, estimates, previous frames) is the caller's: it is
 passed in as a keyword argument and returned. ``neuron_sim.sensors.wiring.<operator>`` lists each one's
@@ -306,9 +307,9 @@ _WRITEBACK = {"sensor_acc_mixed_writeback": sensor_acc_mixed_writeback,
               "postconstraint_contact_net_direction": postconstraint_contact_net_direction}
 
 
-def _schedule(interval, delay, terms=()):
+def _schedule(interval, delay, terms, device):
     def prepare(model):
-        before = (sensor_terms.extension(model, terms),) if terms else ()
+        before = (sensor_terms.extension(model, terms, device),) if terms else ()
         model = sensor_schedule.configure(model, interval=interval, delay=delay, before=before)
         plan.build_plan(model)
         return model
@@ -511,7 +512,8 @@ class Options:
                                           'cpu and simulator); the trainium step has no program for them')
             terms = sensor_terms.configure(sim._model.cast(sim._data.dtype), self) if selected else ()
             interval = 0 if sensor_terms.clock(self) else self.interval
-            return Attachment(solver, prepare=_schedule(interval, self.delay, terms), initial=sensor_terms.initial)
+            return Attachment(solver, prepare=_schedule(interval, self.delay, terms, sim._device),
+                              initial=sensor_terms.initial)
         if self.views:
             return _device_views(sim, solver) if sim._device == "trn" else _host_views(sim, solver)
         return Attachment(solver)

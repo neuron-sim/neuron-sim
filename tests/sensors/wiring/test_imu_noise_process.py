@@ -56,7 +56,7 @@ def test_imu_noise_process_keeps_a_nonfinite_reading_in_its_own_environment():
     white, walk = (rng.standard_normal((NENV, 6)).astype(np.float32) for _ in range(2))
     data = SimpleNamespace(nenv=NENV, sensor_imu_bias=np.zeros((NENV, 6), np.float32),
                            sensor_imu_white_sample=white, sensor_imu_walk_sample=walk)
-    reading, changed = term.advance(model, data, raw_readings, parameters)
+    reading, changed = term.advance(model, data, raw_readings, parameters, 'reference')
     valid = np.array([True, False, True])
     result = ops.reference('imu_noise_process')(
         raw_readings[:, channels], data.sensor_imu_bias, white, walk,

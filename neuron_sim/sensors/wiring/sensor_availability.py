@@ -82,7 +82,12 @@ def initial(model, nenv, dtype, parameters):
     return {'sensor_availability_source': np.repeat(primary[None], nenv, axis=0)}
 
 
-def advance(model, data, raw, parameters):
+def advance(model, data, raw, parameters, device):
+    """On ``"reference"`` the operator's NumPy reference; on ``"sim"`` its kernel (no array-level entry: built
+    once per parameter set with ``ops.build`` and launched on its ports with ``ops.launch``), fed the words of
+    ``env_random_stream`` on the same device."""
+    if device != 'reference':
+        return _launch(data, raw, parameters, device)
     state = AvailabilityState(data.sensor_availability_phase.astype(np.int8),
                               data.sensor_availability_remaining.astype(np.int64),
                               data.sensor_availability_counts.astype(np.uint64),
@@ -93,3 +98,41 @@ def advance(model, data, raw, parameters):
                                 'sensor_availability_counts': result.state.counts,
                                 'sensor_availability_source': result.source,
                                 'sensor_availability_valid': result.valid}
+
+
+def _spec(parameters):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(**{name: parameters[name] for name in ('groups', 'priority', 'probability', 'bounds',
+                                                                   'recovery')})
+
+
+def _launch(data, raw, parameters, device):
+    """One frame on the kernel: the reference's reading and changed state, from the kernel's ports.
+
+    The kernel keeps the stream count as four 16-bit limbs and each remaining frame count as two (low, high).
+    """
+    nenv, size = len(raw), len(parameters['probability'])
+    counts = data.sensor_availability_counts.astype(np.uint64)
+    words, _, _ = ops.run('env_random_stream', parameters['seed'], np.arange(nenv, dtype=np.uint32),
+                          data.sensor_availability_episodes, parameters['channel'], counts, size=2 * size,
+                          dtype=raw.dtype.type, device=device)
+    remaining = data.sensor_availability_remaining.astype(np.int64)
+    ports = {'observation': raw, 'words': np.ascontiguousarray(words, '<u4').view('u1').reshape(nenv, 2 * size, 4),
+             'reset': np.zeros(nenv, np.bool_), 'phase': data.sensor_availability_phase.astype(np.int8),
+             'remaining': np.stack((remaining % 65536, remaining // 65536), axis=-1).astype(np.int32),
+             'counts': np.ascontiguousarray(counts, '<u8').view('<u2').reshape(nenv, 4),
+             'source': data.sensor_availability_source.astype(np.int64)}
+    key = (NAME, *((name, value.tobytes(), value.shape) for name, value in sorted(parameters.items())))
+    built = _frames.kernel(key, lambda: ops.build(NAME, _spec(parameters)))
+    output = (nenv, len(parameters['priority']))
+    result = _frames.launch(built, device, ports, {
+        'reading': (output, raw.dtype), 'source': (output, np.int64), 'valid': (output, np.int32),
+        'phase': ((nenv, size), np.int8), 'remaining': ((nenv, size, 2), np.int64),
+        'counts': ((nenv, 4), np.uint16)})
+    limbs = result['remaining']
+    return result['reading'], {
+        'sensor_availability_phase': result['phase'],
+        'sensor_availability_remaining': limbs[..., 0] + 65536 * limbs[..., 1],
+        'sensor_availability_counts': np.ascontiguousarray(result['counts'], '<u2').view('<u8').reshape(nenv),
+        'sensor_availability_source': result['source'], 'sensor_availability_valid': result['valid'] != 0}

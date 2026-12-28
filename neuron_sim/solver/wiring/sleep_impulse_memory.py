@@ -32,16 +32,20 @@ def events(data):
 
 
 def step(data, graph, dynamic, velocity, dt, *, decay_rate, single_limit, accumulated_limit, quiet_limit,
-         sleep_duration):
-    """Decision hook of the sleep step: (quiet_time, asleep, flags) and the memory to keep."""
+         sleep_duration, device):
+    """Decision hook of the sleep step: (quiet_time, asleep, flags) and the memory to keep.
+
+    The operator runs on the Sim's ``device`` (its NumPy reference on ``"cpu"``, its kernel on
+    ``"simulator"``); ``History`` and ``SleepResult`` are field containers (the same fields in the kernel roles).
+    """
     nenv, nbody = data.sleeping.shape
     body_id = np.broadcast_to(np.arange(nbody, dtype=np.int32), (nenv, nbody))
     history = ops.reference('sleep_impulse_memory', 'History')(
         body_id, data.memory_activity, data.quiet_time, data.sleeping)
-    result = ops.reference('sleep_impulse_memory')(
-        body_id, graph.body_island, dynamic, *events(data), dt, decay_rate=decay_rate, single_limit=single_limit,
+    result = ops.run(
+        'sleep_impulse_memory', body_id, graph.body_island, dynamic, *events(data), dt, decay_rate=decay_rate, single_limit=single_limit,
         accumulated_limit=accumulated_limit, quiet_limit=quiet_limit, sleep_duration=sleep_duration,
-        history=history, reset=data.reset)
+        history=history, reset=data.reset, device=device)
     woken = graph.wake & dynamic
     quiet = np.where(dynamic & ~woken, result.history.quiet_time, 0).astype(data.dtype)
     outcome = ops.reference('island_sleep_update', 'SleepResult')(

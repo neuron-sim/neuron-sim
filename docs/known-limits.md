@@ -111,8 +111,10 @@ is a way. The topic and guide pages give more detail.
 - With the RK4 integrator, a setting that replaces the solve (`ns.solver.Options(method="pgs")`, NoSlip,
   cone groups) raises when the step is planned.
 - Every PGS, TGS and NoSlip variant of `ns.solver.Options`, and every `Sleep` choice beyond the default, runs
-  on the host and is refused on trainium. The TGS `load_steps` setting is the opposite: it runs on trainium
-  only.
+  in the host solve and is refused on trainium; on `"simulator"` the variant's operators run their kernels
+  inside it. The TGS inserts `joint_loss=True` (tgs_joint_loss) and `distance_pairs` (tgs_distance_range) run
+  their NumPy reference on every device: their kernels take no starting impulse, which the insert needs. The
+  TGS `load_steps` setting is the opposite: it runs on trainium only.
 - PGS and TGS fill `efc_force` with impulse / dt. TGS fills only the contact rows (normal and sliding) and
   the slide-limit rows; its spin and rolling rows stay zero. A `pgs_solve=...` hook leaves every row at zero
   and is refused next to touch, contact, force and torque sensors.

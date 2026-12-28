@@ -177,3 +177,4 @@ nav:
       - "Wiring audit: actuation (no run-time reference on a device path)": design/wiring-audit-actuation.md
       - Wiring audit sph, cloth, fem, coupling (no run-time reference on a device path): design/wiring-audit-sph-cloth-fem-coupling.md
       - "Wiring audit: render and MPM on device paths": design/wiring-audit-render-mpm.md
+      - Wiring audit, device paths (solver, sensors, rigid, contact, constraint, runtime, ops): design/wiring-audit-solver-sensors.md

@@ -154,7 +154,9 @@ runs the NKI kernels in the NKI simulator and `"trainium"` on a NeuronCore. See 
   the same.
 - The subtree momentum kernel reads the record mass and inertia on `"simulator"` and `"trainium"`, so the
   subtree velocity sensors follow the records on every device.
-- The load terms run on the host on every device. On `"trainium"` they read their history and `xfrc_applied` from
+- The load terms run between steps on the host; `disturbance_event`, `disturbance_envelope`, `impulse_envelope` and
+  `correlated_external_load` launch their operator on the Sim's device (the kernel on `"simulator"` and
+  `"trainium"`, the NumPy reference on `"cpu"`). On `"trainium"` they read their history and `xfrc_applied` from
   the device, and the passes that give the bodies' poses run there (three kernel launches per term and step). That
   path is checked on trainium code whose launches run in the NKI simulator, not yet on a chip. Next to body
   records, a model with gravity compensation or fluid forces is refused on `"trainium"` as above.

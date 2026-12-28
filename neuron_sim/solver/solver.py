@@ -31,9 +31,13 @@ sleep_state_write (poses and twists written, the islands they touch stepped); wi
 ``tgs_exit=True``: tgs_restart (save the last TGS step's frame, or restore it). Nothing of this topic is a
 ``query`` row.
 
-The terms and tools of this topic run on the host, whatever the Sim's device: their glue runs the
-NumPy reference of the operator and never its kernel, also on ``"simulator"``. To run the kernel of one
-of these operators, call it by name: ``ns.ops.run(name, ..., device="simulator")``.
+The terms and tools of this topic, and the hooks of the PGS, TGS, NoSlip and sleep variants below, run
+their operator on the Sim's device: on ``"cpu"`` its NumPy reference, on ``"simulator"`` its kernel
+(``ops.run`` for an operator with an array-level entry, ``ops.build`` and ``ops.launch`` on its ports
+otherwise, ``neuron_sim.solver.wiring._kernel_ports``). The glue around them (the host solve the hooks
+run in, the row and body layouts) stays on the host. Two TGS inserts, tgs_joint_loss and
+tgs_distance_range, run their reference on every device: their kernels take no starting impulse, which the
+insert needs (the impulses of the substep's earlier sweeps).
 
 Twelve step rows run only in part of the steps, and their rows say when by a reason, not by an option.
 The default constraint solve is chosen by the model, not by an option: its solver (its own
@@ -61,8 +65,8 @@ row gives that call with the choice it makes.
 
 ``Options(pgs_contact=..., pgs_warmstart=..., pgs_solve=...)`` with ``method="pgs"`` selects another
 way for the PGS solve to compute one of its parts (at most one of the three); the selected operator
-runs in the reference solve in place of the one it replaces, on the host (``device="cpu"`` or ``"simulator"``;
-``"trainium"`` refuses it): ``pgs_contact='anisotropic'`` (pgs_anisotropic instead of pgs_rigid_step),
+runs in the reference solve in place of the one it replaces (the solve on the host, the operator on the
+Sim's device as above; ``device="cpu"`` or ``"simulator"``, ``"trainium"`` refuses it): ``pgs_contact='anisotropic'`` (pgs_anisotropic instead of pgs_rigid_step),
 ``'color_sweep'`` (pgs_color_sweep), ``'normal_patch'`` (pgs_normal_patch), ``'patch'``
 (pgs_normal_patch, then pgs_patch for the friction); ``pgs_warmstart='patch_transfer'``
 (pgs_patch_transfer instead of pgs_warmstart); ``pgs_solve='island_step'``, ``'joint_contact'`` or
@@ -318,7 +322,7 @@ OPERATORS = {
                                'frame': 'state.sleep_contact_frame', 'contact_id': 'state.sleep_contact_id',
                                'valid': 'state.sleep_contact_valid', 'impulse': 'state.sleep_contact_impulse',
                                'edges': 'state.sleep_edges', 'edge_valid': 'state.sleep_valid',
-                               'wake_request': 'state.sleep_wake_request'},
+                               'wake_request': 'state.sleep_wake_request', 'device': 'device'},
               constants=('linear_threshold', 'angular_threshold'), entry=island_impulse_wake.entry,
               writes={'wake_request': 'state.sleep_wake_request', 'quiet_time': 'state.sleep_quiet_time'}),
     'linesearch_resident':
@@ -379,7 +383,7 @@ OPERATORS = {
                                'history_body': 'state.sleep_target_history_body',
                                'history_position': 'state.sleep_target_history_position',
                                'history_velocity': 'state.sleep_target_history_velocity',
-                               'history_enabled': 'state.sleep_target_history_enabled'},
+                               'history_enabled': 'state.sleep_target_history_enabled', 'device': 'device'},
               entry=sleep_constraint_target.entry,
               writes={'wake_request': 'state.sleep_wake_request', 'quiet_time': 'state.sleep_quiet_time',
                       'history_id': 'state.sleep_target_history_id',
@@ -394,7 +398,8 @@ OPERATORS = {
                                'edges': 'state.sleep_edges', 'valid': 'state.sleep_valid',
                                'inv_mass': 'state.sleep_inv_mass', 'fixed': 'state.sleep_fixed',
                                'reset': 'state.sleep_reset', 'wake_request': 'state.sleep_wake_request',
-                               'gravity': 'state.sleep_gravity', 'previous_gravity': 'state.sleep_previous_gravity'},
+                               'gravity': 'state.sleep_gravity', 'previous_gravity': 'state.sleep_previous_gravity',
+                               'device': 'device'},
               entry=sleep_gravity_change.entry,
               writes={'qvel': 'state.sleep_qvel', 'qacc_warmstart': 'state.sleep_qacc_warmstart',
                       'quiet_time': 'state.sleep_quiet_time', 'wake_request': 'state.sleep_wake_request',
@@ -420,7 +425,8 @@ OPERATORS = {
                                'support': 'state.sleep_frame_support', 'previous': 'state.sleep_frame_previous',
                                'pose': 'state.sleep_frame_pose', 'twist': 'state.sleep_frame_twist',
                                'captured': 'state.sleep_frame_captured',
-                               'support_twist': 'state.sleep_frame_support_twist', 'opt': 'model.opt'},
+                               'support_twist': 'state.sleep_frame_support_twist', 'opt': 'model.opt',
+                               'device': 'device'},
               constants=('linear_limit', 'angular_limit', 'acceleration_limit', 'angular_acceleration_limit'),
               entry=sleep_moving_frame.entry,
               writes={'xpos': 'state.sleep_xpos', 'xquat': 'state.sleep_xquat', 'qvel': 'state.sleep_qvel',
@@ -458,7 +464,7 @@ OPERATORS = {
                                'force': 'state.sleep_contact_force',
                                'support_contact_id': 'state.sleep_support_contact_id',
                                'support_edges': 'state.sleep_support_edges',
-                               'support_valid': 'state.sleep_support_valid'},
+                               'support_valid': 'state.sleep_support_valid', 'device': 'device'},
               constants=('up', 'min_alignment', 'min_force'), entry=sleep_support_loss.entry,
               writes={'wake_request': 'state.sleep_wake_request', 'quiet_time': 'state.sleep_quiet_time',
                       'support_contact_id': 'state.sleep_support_contact_id',
@@ -1370,7 +1376,7 @@ class Options:
             _host(sim, f'{option}={value!r}', names)
             if hasattr(glue, 'check'):
                 glue.check(sim._model)
-            hooks.append((keyword, names, glue.step))
+            hooks.append((keyword, names, partial(glue.step, device=sim._device)))
             state.extend(getattr(glue, 'STATE', ()))
             reads.extend(getattr(glue, 'READS', ()))
         for value in self.pgs_rows:
@@ -1378,7 +1384,8 @@ class Options:
             _host(sim, f'pgs_rows {value!r}', name)
             if hasattr(glue, 'check'):
                 glue.check(sim._model)
-            hook = partial(glue.step, beta=self.pgs_rows_beta) if value in _BETA else glue.step
+            hook = (partial(glue.step, beta=self.pgs_rows_beta, device=sim._device) if value in _BETA
+                    else partial(glue.step, device=sim._device))
             hooks.append(('rows', name, hook))
             reads.extend(getattr(glue, 'READS', ()))
         initial = {}
@@ -1387,7 +1394,7 @@ class Options:
             _host(sim, 'clutches', 'pgs_clutch')
             clutches = self.clutches
             pgs_clutch.check(sim._model, clutches.shafts)
-            hooks.append(('inserts', 'pgs_clutch', partial(pgs_clutch.step, shafts=clutches.shafts,
+            hooks.append(('inserts', 'pgs_clutch', partial(pgs_clutch.step, device=sim._device, shafts=clutches.shafts,
                                                            ratio=clutches.ratio, torque_limit=clutches.torque_limit)))
             state.extend(pgs_clutch.fields(len(clutches.shafts)))
             initial['pgs_clutch_engagement'] = np.broadcast_to(clutches.engagement.astype(dtype),
@@ -1396,7 +1403,8 @@ class Options:
             _host(sim, 'motors', 'pgs_motor_limit')
             motors = self.motors
             pgs_motor_limit.axes(sim._model, motors.axes)
-            hooks.append(('inserts', 'pgs_motor_limit', partial(pgs_motor_limit.step, dofs=motors.axes,
+            hooks.append(('inserts', 'pgs_motor_limit', partial(pgs_motor_limit.step, device=sim._device,
+                                                                dofs=motors.axes,
                                                                 torque_limit=motors.torque_limit)))
             state.extend(pgs_motor_limit.fields(len(motors.axes)))
             reads.extend(pgs_motor_limit.READS)
@@ -1420,21 +1428,23 @@ class Options:
             _host(sim, 'noslip=\'sleep\'', 'noslip_sleep')
             column, slot = noslip_sleep.check(sim._model, self.sleep.bodies)
             hooks.append(('correction', 'noslip_sleep', partial(
-                noslip_sleep.step, column=column, slot=slot, slip_threshold=float(self.sleep.linear_threshold))))
+                noslip_sleep.step, device=sim._device, column=column, slot=slot,
+                slip_threshold=float(self.sleep.linear_threshold))))
             state.extend(noslip_sleep.fields(self.sleep.nbody))
             reads.extend(noslip_sleep.READS)
             writes.extend(noslip_sleep.WRITES)
         elif self.noslip is not None:
             name, glue = _NOSLIP[self.noslip]
             _host(sim, f'noslip={self.noslip!r}', name)
-            hooks.append(('correction', name, glue.step))
+            hooks.append(('correction', name, partial(glue.step, device=sim._device)))
             state.extend(getattr(glue, 'STATE', ()))
             reads.extend(glue.READS)
         if self.sleep is not None and self.sleep.source == 'noslip':
             _host(sim, 'Sleep(source=\'noslip\')', 'sleep_after_noslip')
             sleep_after_noslip.check(sim._model, self.sleep.bodies)
             hooks.append(('correction', 'sleep_after_noslip', partial(
-                sleep_after_noslip.step, config=_sleep_config(sim, self.sleep), bodies=self.sleep.bodies)))
+                sleep_after_noslip.step, device=sim._device, config=_sleep_config(sim, self.sleep),
+                bodies=self.sleep.bodies)))
             reads.extend(sleep_after_noslip.READS)
             state[:0] = advance.state           # the sleep fields first, as in the advance
         if self.conveyor is not None:
@@ -1443,7 +1453,7 @@ class Options:
                 raise OptionsError(f'solver Options.conveyor: conveyor has {self.conveyor.shape[0]} rows; the model '
                                    'has '
                                    f'{sim._model.ngeom} geoms')
-            hooks.append(('insert', 'noslip_conveyor', noslip_conveyor.step))
+            hooks.append(('insert', 'noslip_conveyor', partial(noslip_conveyor.step, device=sim._device)))
             state.extend(noslip_conveyor.STATE)
             reads.extend(noslip_conveyor.READS)
             initial['noslip_conveyor_velocity'] = np.broadcast_to(
@@ -1464,27 +1474,28 @@ class Options:
             name, glue = _TGS_CONTACT[self.tgs_contact]
             _host(sim, f'tgs_contact={self.tgs_contact!r}', name)
             glue.check(sim._model)
-            hook = (partial(glue.step, anchor_tol=self.tgs_anchor_tol) if self.tgs_contact == 'history_timestep'
-                    else glue.step)
+            hook = (partial(glue.step, anchor_tol=self.tgs_anchor_tol, device=sim._device)
+                    if self.tgs_contact == 'history_timestep' else partial(glue.step, device=sim._device))
             hooks.append(('contact', name, hook))
             state.extend(getattr(glue, 'STATE', ()))
             reads.extend(getattr(glue, 'READS', ()))
         if self.tgs_friction is not None:
             name, glue = _TGS_FRICTION[self.tgs_friction]
             _host(sim, f'tgs_friction={self.tgs_friction!r}', name)
-            hooks.append(('tangential', name, glue.step))
+            hooks.append(('tangential', name, partial(glue.step, device=sim._device)))
             state.extend(glue.STATE)
         if self.tgs_warmstart:
             _host(sim, 'tgs_warmstart', 'tgs_frame_warmstart')
             normal = self.tgs_friction is not None or self.tgs_contact == 'active_rows'
-            hooks.append(('seed', 'tgs_frame_warmstart', partial(tgs_frame_warmstart.step,
+            hooks.append(('seed', 'tgs_frame_warmstart', partial(tgs_frame_warmstart.step, device=sim._device,
                                                                  anchor_tol=self.tgs_anchor_tol, normal_only=normal)))
             state.extend(tgs_frame_warmstart.STATE)
         if self.distance_pairs is not None:
             pairs = self.distance_pairs
             _host(sim, 'distance_pairs', 'tgs_distance_range')
             tgs_distance_range.check(sim._model, pairs.bodies)
-            hooks.append(('inserts', 'tgs_distance_range', partial(tgs_distance_range.step, beta=pairs.beta,
+            hooks.append(('inserts', 'tgs_distance_range', partial(tgs_distance_range.step, device=sim._device,
+                                                                   beta=pairs.beta,
                                                                    max_impulse=pairs.max_impulse)))
             state.extend(tgs_distance_range.fields(len(pairs.bodies)))
             nenv, dtype = sim._data.nenv, sim._data.dtype
@@ -1495,11 +1506,12 @@ class Options:
         if self.joint_loss:
             _host(sim, 'joint_loss', 'tgs_joint_loss')
             tgs_joint_loss.joints(sim._model)
-            hooks.append(('inserts', 'tgs_joint_loss', tgs_joint_loss.step))
+            hooks.append(('inserts', 'tgs_joint_loss', partial(tgs_joint_loss.step, device=sim._device)))
             hooks.append(('frictionloss', 'tgs_joint_loss', True))
         if self.rotational_friction:
             _host(sim, 'rotational_friction', 'tgs_rotational_friction')
-            hooks.append(('inserts', 'tgs_rotational_friction', tgs_rotational_friction.step))
+            hooks.append(('inserts', 'tgs_rotational_friction', partial(tgs_rotational_friction.step,
+                                                                        device=sim._device)))
         if self.tgs_exit:
             _host(sim, 'tgs_exit', 'tgs_restart')
             hooks.append(('record', 'tgs_restart', tgs_restart.record))
@@ -1747,31 +1759,32 @@ def _sleep_variant(sim, sleep, item, *, noslip=False):
     if sleep.decision == 'hysteresis':
         ring = sleep.hysteresis
         hooks.append(('decision', 'sleep_hysteresis', partial(
-            sleep_hysteresis.step, **thresholds, enter_threshold=ring.enter_threshold,
+            sleep_hysteresis.step, device=sim._device, **thresholds, enter_threshold=ring.enter_threshold,
             exit_threshold=ring.exit_threshold, enter_duration=float(sleep.sleep_duration),
             exit_duration=ring.exit_duration)))
         state.extend(sleep_hysteresis.fields(sleep.nbody, ring.capacity))
     if sleep.decision == 'island_energy':
         hooks.append(('decision', 'sleep_island_energy', partial(
-            sleep_island_energy.step, activity_threshold=sleep.energy.activity_threshold,
+            sleep_island_energy.step, device=sim._device, activity_threshold=sleep.energy.activity_threshold,
             max_activity_threshold=sleep.energy.max_activity_threshold, sleep_duration=float(sleep.sleep_duration))))
     if sleep.wake == 'excitation':
         limits = sleep.excitation
         hooks.append(('wake', 'sleep_excitation', partial(
-            sleep_excitation.step, decay=limits.decay, single_limit=limits.single_limit,
+            sleep_excitation.step, device=sim._device, decay=limits.decay, single_limit=limits.single_limit,
             accumulated_limit=limits.accumulated_limit)))
         state.extend(sleep_excitation.fields(sleep.nbody))
     if sleep.joints is not None:
         joints = sleep.joints
         hooks.append(('transition', 'loop_sleep_transition', partial(
-            loop_sleep_transition.step, joint_id=joints.joint_id, body_id=joints.body_id, resident=joints.resident)))
+            loop_sleep_transition.step, device=sim._device, joint_id=joints.joint_id, body_id=joints.body_id,
+            resident=joints.resident)))
         state.extend(loop_sleep_transition.fields(len(joints.joint_id), sleep.nedge))
         initial['sleep_joint_enabled'] = np.broadcast_to(joints.enabled, (nenv, len(joints.joint_id))).copy()
     if sleep.decision == 'impulse_memory':
         memory = sleep.memory
         hooks.append(('decision', 'sleep_impulse_memory', partial(
-            sleep_impulse_memory.step, decay_rate=memory.decay_rate, single_limit=memory.single_limit,
-            accumulated_limit=memory.accumulated_limit, quiet_limit=memory.quiet_limit,
+            sleep_impulse_memory.step, device=sim._device, decay_rate=memory.decay_rate,
+            single_limit=memory.single_limit, accumulated_limit=memory.accumulated_limit, quiet_limit=memory.quiet_limit,
             sleep_duration=float(sleep.sleep_duration))))
         state.extend(sleep_impulse_memory.fields(sleep.nbody))
     terms = []

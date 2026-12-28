@@ -1,6 +1,7 @@
 """tgs_compliance with Options(method="tgs", tgs_contact="compliance"): the step against the operator."""
 
 import numpy as np
+import pytest
 
 from neuron_sim import ops
 from neuron_sim.primitives.vector_math import reference as vector_math
@@ -32,3 +33,16 @@ def test_tgs_compliance_step():
         args['body'], args['anchor'], normal, args['gap0'], compliance, np.where(loaded, damping * mass, 0), valid,
         args['timestep'], args['substeps'], args['iterations'])
     check_commit(sim, *committed(state, trace))
+
+
+@pytest.mark.simulator
+def test_tgs_compliance_on_simulator():
+    """On the simulator tgs_compliance and tgs_normal_mass (tgs_contact="compliance") launch their kernels (built at
+    least once per run, never their NumPy references); on cpu the reverse. After two steps qpos and qvel are the cpu
+    Sim's within 16 float32 eps of 1 + |value|, the bound of their kernel tests, and the steps moved qvel by more
+    than that bound."""
+    from tests.solver.wiring._tgs_device import check_device
+    from tests.solver.wiring.test_tgs_active_rows import QPOS, QVEL, XML
+
+    check_device(XML, [Options(method='tgs', tgs_contact='compliance', **SETTINGS)],
+                 ['tgs_compliance', 'tgs_normal_mass'], qpos=QPOS, qvel=QVEL)

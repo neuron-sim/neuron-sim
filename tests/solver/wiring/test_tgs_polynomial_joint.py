@@ -1,6 +1,7 @@
 """tgs_polynomial_joint as a before term: two slides coupled by a joint equality, against the operator."""
 
 import numpy as np
+import pytest
 from numpy.testing import assert_array_equal
 
 from neuron_sim import ops
@@ -45,3 +46,14 @@ def test_tgs_polynomial_joint_term():
     for name in ('qpos', 'qvel'):
         assert_array_equal(final[name], wanted[name], strict=True)
     assert np.any(expected.qvel[..., -1] != qvel)
+
+
+@pytest.mark.simulator
+def test_tgs_polynomial_joint_on_simulator():
+    """On the simulator the before term tgs_polynomial_joint launches its kernel (built at least once per run, never
+    its NumPy reference); on cpu the reverse. After two steps qpos and qvel are the cpu Sim's within 16 float32 eps
+    of 1 + |value|, the bound of its kernel tests, and the steps moved qvel by more than that bound."""
+    from tests.solver.wiring._tgs_device import check_device
+
+    check_device(XML, [Options(terms=(ops.Use('tgs_polynomial_joint', **CONSTANTS),))], ['tgs_polynomial_joint'],
+                 qpos=[[1 / 4, 0], [0, 1 / 2]], qvel=[[0, 1], [1, -1]])

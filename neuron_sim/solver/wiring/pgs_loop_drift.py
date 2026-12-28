@@ -1,11 +1,15 @@
-"""Binds the connect equalities of a free-body model to pgs_loop_drift and corrects qpos."""
+"""Binds the connect equalities of a free-body model to pgs_loop_drift and corrects qpos.
+
+The operator runs on the Sim's device: on ``"cpu"`` its NumPy reference, on ``"simulator"`` and
+``"trainium"`` its kernel, built once per body count, links and controls and launched with ``ops.launch``.
+"""
 
 import numpy as np
 
 from neuron_sim import ops
 from neuron_sim.primitives.vector_math import reference as _math
 from neuron_sim.solver.core import iterative_step_state as _iss
-from neuron_sim.solver.wiring import _coordinates
+from neuron_sim.solver.wiring import _coordinates, _kernel_ports
 from neuron_sim.types import EqType, ObjType
 
 
@@ -89,12 +93,38 @@ def run(sim, qpos, eq_active, xipos, xquat, *, beta, max_speed, iterations):
     position[:, bodies] = free[..., :3] + _math.rotate(_body_rows(ipos, bodies), orientation)
     rotation[:, bodies] = orientation
     still = np.zeros_like(xipos)
-    result = ops.reference('pgs_loop_drift')(
-        position, rotation, still, still.copy(), inv_mass, inv_inertia, body_id, local_anchor.astype(dtype),
-        dtype.type(model.opt.timestep), beta, max_speed, int(iterations), valid=eq_active[:, ids])
+    arrays = (position, rotation, still, still.copy(), inv_mass, inv_inertia, body_id, local_anchor.astype(dtype))
+    controls = dtype.type(model.opt.timestep), beta, max_speed, int(iterations)
+    if sim._device == 'reference':
+        result = ops.reference('pgs_loop_drift')(*arrays, *controls, valid=eq_active[:, ids])
+    else:
+        result = _launch(sim._device, arrays, controls, eq_active[:, ids])
     corrected = qpos.copy()
     turned = result.xquat[:, bodies]
     corrected[:, coordinates[:, :3]] = result.xpos[:, bodies] - _math.rotate(_body_rows(ipos, bodies), turned)
     corrected[:, coordinates[:, 3:]] = turned
     return {'qpos': corrected, 'error': result.error, 'impulse': result.impulse,
             'pseudo_velocity': result.pseudo_velocity, 'residual': result.residual}
+
+
+def _launch(device, arrays, controls, valid):
+    """The operator's ``LoopDriftResult`` from its kernel, in the reference's shapes and dtype."""
+    from neuron_sim.solver.pgs.pgs_loop_drift.reference import LoopDriftResult
+
+    xpos, xquat, velocity, omega, inv_mass, inv_inertia, body_id, local_anchor = arrays
+    dt, beta, max_speed, iterations = controls
+    nenv, nbody, _ = xpos.shape
+    nlink, dtype = len(body_id), xpos.dtype
+    ports = dict(xpos=xpos, xquat=xquat, velocity=velocity, omega=omega,
+                 inv_mass=np.broadcast_to(inv_mass, (nenv, nbody)),
+                 inv_inertia=np.broadcast_to(inv_inertia, (nenv, nbody, 3, 3)),
+                 local_anchor=np.broadcast_to(local_anchor, (nenv, nlink, 2, 3)),
+                 valid=np.broadcast_to(valid, (nenv, nlink)))
+    link, body = (nenv, nlink, 3), (nenv, nbody)
+    shapes = dict(error=link, impulse=link, pseudo_velocity=(*body, 6), xpos=(*body, 3), xquat=(*body, 4),
+                  velocity=(*body, 3), omega=(*body, 3), residual=link)
+    result = _kernel_ports.launch(
+        'pgs_loop_drift', device, dict(nbody=nbody, body_id=np.asarray(body_id), dt=float(dt), beta=float(beta),
+                                       max_speed=float(max_speed), iterations=iterations),
+        ports, {name: (shape, dtype) for name, shape in shapes.items()})
+    return LoopDriftResult(**result)

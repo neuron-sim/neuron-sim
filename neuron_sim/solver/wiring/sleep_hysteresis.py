@@ -29,16 +29,21 @@ def fields(nbody, capacity):
 
 
 def step(data, graph, dynamic, velocity, dt, *, linear_threshold, angular_threshold, enter_threshold,
-         exit_threshold, enter_duration, exit_duration):
-    """Decision hook of the sleep step: (quiet_time, asleep, flags) and the ring to keep."""
+         exit_threshold, enter_duration, exit_duration, device):
+    """Decision hook of the sleep step: (quiet_time, asleep, flags) and the ring to keep.
+
+    The operator runs on the Sim's ``device`` (its NumPy reference on ``"cpu"``, its kernel on
+    ``"simulator"``); ``HysteresisState`` and ``SleepResult`` are field containers (the same fields in the
+    kernel roles).
+    """
     linear = np.hypot.reduce(velocity[..., :3], axis=-1) / data.dtype.type(linear_threshold)
     angular = np.hypot.reduce(velocity[..., 3:], axis=-1) / data.dtype.type(angular_threshold)
     activity = np.where(dynamic, np.maximum(linear, angular), 0).astype(data.dtype)
     state = ops.reference('sleep_hysteresis', 'HysteresisState')(
         *(getattr(data, f'ring_{name}') for name in _NAMES))
-    result = ops.reference('sleep_hysteresis')(
-        state, graph.body_island, activity, dt, enter_threshold, exit_threshold, enter_duration, exit_duration,
-        graph.wake, reset=data.reset, flags=data.flags)
+    result = ops.run(
+        'sleep_hysteresis', state, graph.body_island, activity, dt, enter_threshold, exit_threshold, enter_duration, exit_duration,
+        graph.wake, reset=data.reset, flags=data.flags, device=device)
     kept = result.state
     outcome = ops.reference('island_sleep_update', 'SleepResult')(
         np.where(dynamic, kept.elapsed, 0).astype(data.dtype), kept.asleep & dynamic, result.flags)

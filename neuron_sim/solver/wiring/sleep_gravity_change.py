@@ -15,13 +15,17 @@ from neuron_sim import ops
 
 
 def entry(xpos, xquat, qvel, qacc_warmstart, sleeping, quiet_time, body_island, edges, valid, inv_mass, fixed, reset,
-          wake_request, gravity, previous_gravity):
-    """Before-step glue: the woken bodies' velocities, seeds, wake requests and the kept field and loads."""
+          wake_request, gravity, previous_gravity, device):
+    """Before-step glue: the woken bodies' velocities, seeds, wake requests and the kept field and loads.
+
+    The operator runs on the Sim's ``device``: its NumPy reference on ``"cpu"``, its kernel on
+    ``"simulator"``; ``SleepState`` is the field container both take.
+    """
     state = ops.reference('sleep_commit', 'SleepState')(xpos, xquat, qvel, qacc_warmstart, sleeping)
     mass = np.divide(1, inv_mass, out=np.zeros_like(inv_mass), where=inv_mass > 0)
-    result = ops.reference('sleep_gravity_change')(
-        state, quiet_time, body_island, edges, valid, mass, previous_gravity, gravity, fixed=fixed,
-        selected=~reset)
+    result = ops.run(
+        'sleep_gravity_change', state, quiet_time, body_island, edges, valid, mass, previous_gravity, gravity, fixed=fixed,
+        selected=~reset, device=device)
     return dict(qvel=result.state.qvel, qacc_warmstart=result.state.qacc_warmstart, quiet_time=result.quiet_time,
                 wake_request=wake_request | result.wake,
                 previous_gravity=np.where(reset[:, None], previous_gravity, gravity), load=result.load)

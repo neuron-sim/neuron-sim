@@ -22,8 +22,10 @@ def fields(count, nedge):
             FieldSpec('sleep_loop_active', (nedge,), 'bool', 'sleep_step', 'sleep_loop_active'))
 
 
-def step(model, data, *, joint_id, body_id, resident):
-    """Transition hook of the sleep advance: the committed batch with the joint outputs."""
-    result = ops.reference('loop_sleep_transition')(model, data, joint_id, body_id, resident, data.joint_enabled)
+def step(model, data, *, joint_id, body_id, resident, device):
+    """Transition hook of the sleep advance: the committed batch with the joint outputs, from the operator on the
+    Sim's ``device`` (its NumPy reference on ``"cpu"``, its kernel on ``"simulator"``)."""
+    result = ops.run('loop_sleep_transition', model, data, joint_id, body_id, resident, data.joint_enabled,
+                     device=device)
     return result.data.replace(joint_island=result.joint_island.astype(data.joint_island.dtype),
                                joint_active=result.joint_active, loop_active=result.loop_active)

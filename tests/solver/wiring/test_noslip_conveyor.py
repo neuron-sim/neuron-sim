@@ -1,11 +1,12 @@
 """noslip_conveyor after the NoSlip pass with Options(conveyor=...): the stepped force and belt state against the operator."""
 
 import numpy as np
+import pytest
 from numpy.testing import assert_allclose, assert_array_equal
 
 from neuron_sim import ops
 from neuron_sim.solver.solver import Options
-from tests.solver.wiring.test_noslip_sweep import ITERATIONS, solved, stepped
+from tests.solver.wiring.test_noslip_sweep import ITERATIONS, on_device, solved, stepped
 from tests.solver.wiring.test_pgs_anisotropic import generalized
 
 BELT = np.array([[.5, -.25, 0], [0, 0, 0], [0, 0, 0]])
@@ -28,3 +29,8 @@ def test_noslip_conveyor_after_noslip_step():
     assert_array_equal(handle.read('noslip_conveyor_velocity')['noslip_conveyor_velocity'], BELT[None])
     handle.write(noslip_conveyor_velocity=np.zeros((1, *BELT.shape)))
     assert_array_equal(handle.read('noslip_conveyor_velocity')['noslip_conveyor_velocity'], 0)
+
+
+@pytest.mark.simulator
+def test_noslip_conveyor_on_simulator():
+    on_device('noslip_conveyor', Options(method='newton', noslip_iterations=ITERATIONS, conveyor=BELT))

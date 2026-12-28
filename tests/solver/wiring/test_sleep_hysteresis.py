@@ -12,6 +12,7 @@ from neuron_sim.solver.sleep.sleep_step.static import BINDING as PORTS
 from neuron_sim.solver.solver import Options, Sleep, SleepHysteresis
 from neuron_sim.types import make_data_class
 from tests.solver.sleep.test_step_sleep_behaviour import PARAMS, XML
+from tests.solver.wiring import _sleep_device
 
 RING = ('island', 'samples', 'durations', 'head', 'count', 'elapsed', 'asleep')
 LINKED = dict(edges=np.broadcast_to(np.array([[0, 1]], np.int32), (2, 1, 2)).copy(), valid=np.ones((2, 1), bool))
@@ -86,3 +87,22 @@ def test_sleep_hysteresis_options_are_checked():
         Sleep(nbody=1, decision='hysteresis', **PARAMS)
     with pytest.raises(ValueError, match='enter_threshold < exit_threshold'):
         SleepHysteresis(capacity=2, enter_threshold=2, exit_threshold=1)
+
+
+@pytest.mark.simulator
+def test_sleep_hysteresis_kernel_on_simulator():
+    """The decision runs the sleep_hysteresis kernel on the simulator, never its NumPy reference; the advance's
+    state, ring included, agrees with the cpu Sim's after every step (tests.solver.wiring._sleep_device)."""
+    def make(device):
+        sleep = Sleep(nbody=3, nedge=1, initial={**bodies(), **LINKED}, decision='hysteresis',
+                      hysteresis=SleepHysteresis(capacity=3), **PARAMS)
+        return Sim(XML, 2, device, options=(Options(sleep=sleep),))
+
+    def act(sim):
+        return [step_sleep.read(sim) for _ in range(6) if sim.step() is None]
+
+    def read(sim, frames):
+        return {f'{name}_{index}': value for index, frame in enumerate(frames) for name, value in frame.items()}
+
+    results = _sleep_device.check(('sleep_hysteresis',), make, act, read)
+    assert results['sim']['sleeping_5'].all() and results['sim']['ring_count_5'].max() == 3

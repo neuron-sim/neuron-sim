@@ -19,14 +19,14 @@ def check(model):
     _tgs.contact_only(model, "tgs_contact='history_timestep'")
 
 
-def step(state, args, seed, *, anchor_tol=0.0):
-    """Contact hook of the TGS solve: the operator's trace and the history to keep."""
+def step(state, args, seed, *, device, anchor_tol=0.0):
+    """Contact hook of the TGS solve: the operator's trace and the history to keep; it runs on ``device``."""
     data, valid = state.data, args['valid']
     dtype, steps = args['xpos'].dtype, args['substeps']
     duration = np.full((len(valid), steps), state.dt / dtype.type(steps), dtype=dtype)
-    trace = ops.reference('tgs_history_timestep')(
-        args['xpos'], args['xquat'], args['linear'], args['angular'], args['inv_mass'], args['inv_inertia'],
+    trace = ops.run(
+        'tgs_history_timestep', args['xpos'], args['xquat'], args['linear'], args['angular'], args['inv_mass'], args['inv_inertia'],
         np.zeros_like(args['xpos']), _tgs.contact_ids(state), args['body'], args['anchor'], args['frame'],
         args['gap0'], args['friction'], np.broadcast_to(valid[..., None], (*valid.shape, steps)).copy(), duration,
-        args['iterations'], _tgs.frame_history(data), anchor_tol=anchor_tol)
+        args['iterations'], _tgs.frame_history(data), anchor_tol=anchor_tol, device=device)
     return trace, _tgs.frame_fields(data, trace.history)

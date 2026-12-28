@@ -1,11 +1,15 @@
-"""Binds the contact rows of the last step to pgs_split_impulse on free bodies and corrects qpos."""
+"""Binds the contact rows of the last step to pgs_split_impulse on free bodies and corrects qpos.
+
+The operator runs on the Sim's device: on ``"cpu"`` its NumPy reference, on ``"simulator"`` and
+``"trainium"`` its kernel, built once per row and body count and controls and launched with ``ops.launch``.
+"""
 
 import numpy as np
 
 from neuron_sim import ops
 from neuron_sim.rigid.core.solve_m import reference as solve_m
 from neuron_sim.runtime.layout_constraint import make_constraint_layout
-from neuron_sim.solver.wiring import _coordinates
+from neuron_sim.solver.wiring import _coordinates, _kernel_ports
 from neuron_sim.types import ConstraintType
 
 
@@ -31,10 +35,36 @@ def run(sim, efc_J, efc_pos, efc_margin, efc_active, qLD, qLDiagInv, qpos, qvel,
     response = solve_m.solve(model, qLD, qLDiagInv, normal)
     dofs = dof_address[:, None] + np.arange(6)
     coordinates = qpos_address[:, None] + np.arange(7)
-    bias, impulse, pseudo, corrected, _ = ops.reference('pgs_split_impulse')(
-        normal[..., dofs], response[..., dofs], efc_margin[:, first] - efc_pos[:, first], np.asarray(slop, dtype),
-        efc_active[:, first], qpos[:, coordinates], qvel[:, dofs], dtype.type(model.opt.timestep),
-        dtype.type(beta), dtype.type(max_speed), int(iterations))
+    arrays = (normal[..., dofs], response[..., dofs], efc_margin[:, first] - efc_pos[:, first], np.asarray(slop, dtype),
+              efc_active[:, first], qpos[:, coordinates], qvel[:, dofs])
+    controls = dtype.type(model.opt.timestep), dtype.type(beta), dtype.type(max_speed), int(iterations)
+    if sim._device == 'reference':
+        bias, impulse, pseudo, corrected, _ = ops.reference('pgs_split_impulse')(*arrays, *controls)
+    else:
+        bias, impulse, pseudo, corrected = _launch(sim._device, arrays, controls)
     result = qpos.copy()
     result[:, coordinates] = corrected
     return {'qpos': result, 'bias': bias, 'impulse': impulse, 'pseudo_velocity': pseudo}
+
+
+def _launch(device, arrays, controls):
+    """bias, impulse, pseudo_velocity and corrected poses of the kernel, in the reference's shapes."""
+    normal, response, penetration, slop, active, pose, velocity = arrays
+    nenv, rows, bodies = normal.shape[:3]
+    dt, beta, max_speed, iterations = controls
+    ports = dict(qpos=pose, qvel=velocity)
+    if rows:
+        ports.update(efc_J=normal, response=response, penetration=penetration,
+                     slop=np.broadcast_to(slop, penetration.shape), efc_active=active)
+    dtype = pose.dtype
+    result = _kernel_ports.launch(
+        'pgs_split_impulse', device,
+        dict(rows=rows, bodies=bodies, dt=float(dt), beta=float(beta), max_speed=float(max_speed),
+             iterations=iterations), ports,
+        {'bias': ((nenv, rows), dtype), 'impulse': ((nenv, rows), dtype),
+         'pseudo_velocity': ((nenv, bodies, 6), dtype), 'qpos': ((nenv, bodies, 7), dtype)}
+        if rows else {'qpos': ((nenv, bodies, 7), dtype)})
+    if not rows:
+        empty = np.zeros((nenv, 0), dtype)
+        return empty, empty.copy(), np.zeros((nenv, bodies, 6), dtype), result['qpos']
+    return result['bias'], result['impulse'], result['pseudo_velocity'], result['qpos']

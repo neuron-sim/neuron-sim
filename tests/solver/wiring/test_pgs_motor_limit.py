@@ -8,6 +8,7 @@ from neuron_sim import ops
 from neuron_sim.sim import Sim
 from neuron_sim.solver.solver import Motors, Options
 from tests.solver.pgs.test_pgs_solve import FLOOR, MIXED, scene
+from tests.solver.wiring._kernel_route import routed, within
 from tests.solver.wiring.test_pgs_anisotropic import BOX, stepped
 from tests.solver.wiring.test_pgs_clutch import POSITION, SPEED, after_mixed
 
@@ -40,3 +41,21 @@ def test_pgs_motor_limit_options_are_checked():
     source, _ = scene(FLOOR + BOX)
     with pytest.raises(ValueError, match='hinge or slide'):
         Sim(source, 1, 'reference', options=(Options(method='pgs', motors=motors),))
+
+
+@pytest.mark.simulator
+def test_pgs_motor_limit_on_simulator():
+    """On the simulator the insert hook builds and launches the pgs_motor_limit kernel and never runs its NumPy
+    reference; on cpu it runs the reference and builds no kernel. Each launch's impulse (motors, then the stops
+    of the limited joint) is the reference's on the same ports within 16 float32 eps of 1 + |value| (the bound of
+    tests/solver/pgs/test_pgs_motor_limit.py::_check), and the stepped state agrees with the cpu Sim."""
+    def compare(build_keywords, ports, outputs):
+        expected = ops.reference('pgs_motor_limit')(
+            ports['qpos'], ports['qvel'], ports['inv_inertia'], np.array(build_keywords['motor_axis']),
+            ports['target'], ports['torque_limit'], ports['limits'], ports['enabled'].astype(bool), ports['dt'][0],
+            build_keywords['iterations'])
+        within('impulse', outputs['impulse'], expected.impulse)
+        return expected.impulse
+
+    motors = Motors(axes=[0, 1], target=[1.5, -.5], torque_limit=[2., 1.])
+    routed('pgs_motor_limit', None, scene(MIXED)[0], POSITION, SPEED, Options(method='pgs', motors=motors), compare)

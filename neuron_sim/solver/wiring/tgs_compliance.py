@@ -20,8 +20,12 @@ def check(model):
     _tgs.contact_only(model, "tgs_contact='compliance'")
 
 
-def step(state, args, seed):
-    """Contact hook of the TGS solve: the operator's trace, nothing to keep."""
+def step(state, args, seed, *, device):
+    """Contact hook of the TGS solve: the operator's trace, nothing to keep.
+
+    tgs_normal_mass and tgs_compliance run on ``device`` (the Sim's): their NumPy references on ``"cpu"``,
+    their kernels on ``"simulator"``. The gains come from ``constraint_assemble``'s host helper ``kbi``.
+    """
     model, data = state.model, state.data
     valid, normal = args['valid'], args['frame'][..., 0, :]
     row = np.maximum(make_constraint_layout(model).contact_efc_address, 0)
@@ -30,13 +34,13 @@ def step(state, args, seed):
                                           data.efc_pos_imp[:, row])
     pair, arm = _tgs.pairs(args)
     env = np.arange(len(valid))[:, None, None]
-    _, mass = ops.reference('tgs_normal_mass')(arm, np.zeros_like(arm), args['inv_mass'][env, pair],
-                                               args['inv_inertia'][env, pair], normal, valid)
+    _, mass = ops.run('tgs_normal_mass', arm, np.zeros_like(arm), args['inv_mass'][env, pair],
+                      args['inv_inertia'][env, pair], normal, valid, device=device)
     spring = stiffness * impedance * mass
     compliance = np.divide(1, spring, out=np.zeros_like(spring), where=valid & (spring > 0))
     viscous = np.where(valid & (spring > 0), damping * mass, 0)
-    trace = ops.reference('tgs_compliance')(
-        args['xpos'], args['xquat'], args['linear'], args['angular'], args['inv_mass'], args['inv_inertia'],
-        args['body'], args['anchor'], normal, args['gap0'], compliance.astype(normal.dtype),
-        viscous.astype(normal.dtype), valid, args['timestep'], args['substeps'], args['iterations'])
+    trace = ops.run(
+        'tgs_compliance', args['xpos'], args['xquat'], args['linear'], args['angular'], args['inv_mass'],
+        args['inv_inertia'], args['body'], args['anchor'], normal, args['gap0'], compliance.astype(normal.dtype),
+        viscous.astype(normal.dtype), valid, args['timestep'], args['substeps'], args['iterations'], device=device)
     return trace, {}

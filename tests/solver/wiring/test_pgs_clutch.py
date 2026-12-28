@@ -9,6 +9,7 @@ from neuron_sim.rigid.core.solve_m import reference as solve_m
 from neuron_sim.sim import Sim
 from neuron_sim.solver.solver import Clutches, Options
 from tests.solver.pgs.test_pgs_solve import BALL, FLOOR, MIXED, scene
+from tests.solver.wiring._kernel_route import routed, within
 from tests.solver.wiring.test_pgs_anisotropic import stepped
 from tests.solver.wiring.test_pgs_coupled_sweep import mixed_inputs
 
@@ -59,3 +60,24 @@ def test_pgs_clutch_options_are_checked():
     source, _ = scene(FLOOR + BALL)
     with pytest.raises(ValueError, match='beyond'):
         Sim(source, 1, 'reference', options=(Options(method='pgs', clutches=clutches),))
+
+
+@pytest.mark.simulator
+def test_pgs_clutch_on_simulator():
+    """On the simulator the insert hook builds and launches the pgs_clutch kernel and never runs its NumPy
+    reference; on cpu it runs the reference and builds no kernel. Over two steps (the second warm started from the
+    first's impulse and connection) each launch's impulse is the reference's on the same ports within 16 float32
+    eps of 1 + |value| and its connection flags are equal (the checks of tests/solver/pgs/test_pgs_clutch.py::
+    _check), and the stepped state agrees with the cpu Sim."""
+    def compare(build_keywords, ports, outputs):
+        expected = ops.reference('pgs_clutch')(
+            ports['qvel'], ports['inv_inertia'], build_keywords['shaft_id'], ports['ratio'], ports['torque_limit'],
+            ports['engagement'], ports['dt'][0], ports['initial_impulse'], ports['initial_valid'].astype(bool),
+            build_keywords['order'], build_keywords['iterations'])
+        within('impulse', outputs['impulse'], expected.impulse)
+        assert_array_equal(outputs['connected'], expected.connected)
+        return expected.impulse
+
+    clutches = Clutches([[0, 1]], ratio=2., torque_limit=3., engagement=.75)
+    routed('pgs_clutch', None, scene(MIXED)[0], POSITION, SPEED, Options(method='pgs', clutches=clutches), compare,
+           steps=2)

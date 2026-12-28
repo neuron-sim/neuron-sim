@@ -16,7 +16,8 @@ def run(sim, xpos, xquat, qvel, qacc_warmstart, sleeping, quiet_time, fixed, edg
     ``acceleration`` (default the advance's ``qacc`` input) is the fresh world acceleration of the
     touched islands. The step length is the model timestep. Writes the advanced pose, twist, warm
     start, sleep flag and quiet time of the whole batch and returns the operator's
-    ``StateWriteResult``.
+    ``StateWriteResult``. The operator runs on the Sim's device: its NumPy reference on ``"cpu"``, its kernel
+    on ``"simulator"``.
     """
     shape = sleeping.shape
     selected = np.broadcast_to(np.asarray(selected, bool), (*shape, 3)).copy()
@@ -28,10 +29,10 @@ def run(sim, xpos, xquat, qvel, qacc_warmstart, sleeping, quiet_time, fixed, edg
             return current.copy()
         return np.broadcast_to(np.asarray(value, current.dtype), current.shape).copy()
 
-    result = ops.reference('sleep_state_write')(
-        SleepState(xpos, xquat, qvel, qacc_warmstart, sleeping), quiet_time, ~fixed, edges, valid,
+    result = ops.run(
+        'sleep_state_write', SleepState(xpos, xquat, qvel, qacc_warmstart, sleeping), quiet_time, ~fixed, edges, valid,
         record_valid=record_valid, selected=selected, xpos=given(pose, xpos), xquat=given(orientation, xquat),
-        qvel=given(twist, qvel), qacc=given(acceleration, qacc), dt=sim._model.opt.timestep)
+        qvel=given(twist, qvel), qacc=given(acceleration, qacc), dt=sim._model.opt.timestep, device=sim._device)
     advanced = result.advanced
     sim.solver('solver').write(xpos=advanced.xpos, xquat=advanced.xquat, qvel=advanced.qvel,
                                qacc_warmstart=advanced.qacc_warmstart, sleeping=advanced.sleeping,

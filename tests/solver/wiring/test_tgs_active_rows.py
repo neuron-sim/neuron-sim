@@ -92,3 +92,14 @@ def test_tgs_contact_refusals():
         Sim('''<mujoco><worldbody><geom type="plane" size="4 4 1"/><body pos="0 0 .3">
               <joint type="slide" axis="0 0 1" range="-.1 .1"/><geom size=".25" mass="1"/></body>
               </worldbody></mujoco>''', 1, 'reference', options=(Options(method='tgs', tgs_contact='active_rows'),))
+
+
+@pytest.mark.simulator
+def test_tgs_active_rows_on_simulator():
+    """On the simulator tgs_active_rows (tgs_contact="active_rows") launches its kernel (built at least once per
+    run, never its NumPy reference); on cpu the reverse. After two steps qpos and qvel are the cpu Sim's within 16
+    float32 eps of 1 + |value|, the bound of its kernel tests, and the steps moved qvel by more than that bound."""
+    from tests.solver.wiring._tgs_device import check_device
+
+    check_device(XML, [Options(method='tgs', tgs_contact='active_rows', **SETTINGS)], ['tgs_active_rows'],
+                 qpos=QPOS, qvel=QVEL)

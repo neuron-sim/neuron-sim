@@ -1,6 +1,7 @@
 """tgs_stick with Options(method="tgs", tgs_friction="stick"): the step and the anchors against the operator."""
 
 import numpy as np
+import pytest
 from numpy.testing import assert_allclose, assert_array_equal
 
 from neuron_sim import ops
@@ -45,3 +46,17 @@ def test_tgs_stick_first_frame():
     assert_allclose(stored['tgs_stick_offset'], kept[0].offset, rtol=1e-6, atol=1e-12)
     assert np.any(trace.contact_impulse[..., 1:] != 0)
     sim.step()
+
+
+@pytest.mark.simulator
+def test_tgs_stick_on_simulator():
+    """On the simulator tgs_stick and tgs_apply_tangent (tgs_friction="stick") launch their kernels (built at least
+    once per run, never their NumPy references); on cpu the reverse. After two steps qpos and qvel are the cpu Sim's
+    within 16 float32 eps of 1 + |value|, the bound of their kernel tests, and the steps moved qvel by more than
+    that bound."""
+    from neuron_sim.solver.wiring import tgs_stick
+    from tests.solver.wiring._tgs_device import check_device
+    from tests.solver.wiring.test_tgs_active_rows import QPOS, QVEL, XML
+
+    check_device(XML, [Options(method='tgs', tgs_friction='stick', **SETTINGS)], ['tgs_stick', 'tgs_apply_tangent'],
+                 qpos=QPOS, qvel=QVEL, clear=(tgs_stick._kernel,))

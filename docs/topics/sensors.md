@@ -228,8 +228,9 @@ runs the NKI kernels in the NKI simulator and `"trainium"` on a NeuronCore. See 
 - The model sensors, range scans (rangefinders), the schedule (`schedule`, `interval`, `delay`) and the batch
   views run inside the step on every device.
 - The operators on the raw readings (`imu_noise_process` and the other fields of that group, the decimator
-  and the clock randomization) run on the host, on `"cpu"` and `"simulator"`. On `"trainium"` attaching one
-  raises `NotImplementedError` naming them.
+  and the clock randomization) run between the step's stages, on `"cpu"` and `"simulator"`: on `"cpu"` their
+  NumPy references, on `"simulator"` their kernels. On `"trainium"` attaching one raises `NotImplementedError`
+  naming them.
 - `writeback` is a kernel: it runs on `"simulator"` and `"trainium"`; on the reference device it raises
   `NotImplementedError`.
 - `tactile_taxels` runs its contact query on the Sim's own device; the binning into taxels is done on the
@@ -237,8 +238,8 @@ runs the NKI kernels in the NKI simulator and `"trainium"` on a NeuronCore. See 
 - `range_scan` lidar and height scans run on the Sim's own device. On `"trainium"` the poses are read back
   and the scan kernel runs on that copy. Depth images come from the batch camera.
 - `actuator_work_view`, `drive_tracking_view`, `group_observation_stats`, `joint_load_envelope` and
-  `support_phase_view` have no array-level device entry. On every device their queries run the NumPy
-  reference on the host, in the Sim's dtype.
+  `support_phase_view` have no array-level device entry: on `"simulator"` and `"trainium"` their queries build
+  the kernel and launch it on its ports, on `"cpu"` they run the NumPy reference, in the Sim's dtype.
 - A few operators are reached only through `ns.ops`, and `ns.ops.run` refuses them on every device.
   `contact_unreduced_force`, `contact_geometry_unreduced` and `first_contact_wrench` are kernels without a
   cpu reference: on `"simulator"` or `"trainium"`, build one with `ns.ops.build(name, ...)` and run it with

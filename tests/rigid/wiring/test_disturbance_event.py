@@ -95,12 +95,31 @@ def check_load_term(name, constants, load_of):
     return sim
 
 
-def check_term_on_simulator(name, constants, fields):
-    """One step with the term switched on, on device ``"simulator"``: the term's history ``fields`` and the
-    stepped state match the same step on ``"cpu"``."""
+def check_term_on_simulator(name, constants, fields, kernel=None, steps=1):
+    """``steps`` steps with the term switched on, on device ``"simulator"``: the term's history ``fields`` and the
+    stepped state match the same steps on ``"cpu"``.
+
+    ``kernel`` is ``(glue module, reference function name)`` for a term whose operator has only a port-level
+    kernel: then the simulator steps build its kernel once and never call that NumPy reference, and the cpu steps
+    call the reference every step and build nothing."""
+    from unittest import mock
+
+    def counting(device):
+        if kernel is None:
+            return mock.MagicMock(), mock.MagicMock()
+        kernel[0]._kernel.cache_clear()
+        built, reference = ops.locate(name, 'kernel'), ops.locate(name, 'reference')
+        return (mock.patch.object(built, 'build', wraps=built.build),
+                mock.patch.object(reference, kernel[1], wraps=getattr(reference, kernel[1])))
+
     on_device, on_host = term_sim(name, constants, 'sim'), term_sim(name, constants)
-    on_device.step()
-    on_host.step()
+    for sim, device in ((on_device, 'sim'), (on_host, 'reference')):
+        build, numpy = counting(device)
+        with build as built, numpy as called:
+            sim.step(steps)
+        if kernel is not None:
+            counts = built.call_count, called.call_count
+            assert counts == ((1, 0) if device == 'sim' else (0, steps)), (name, device, counts)
     names = [f'{name}_{field}' for field in fields]
     actual, expected = on_device.solver('rigid').read(*names), on_host.solver('rigid').read(*names)
     assert np.any(expected[f'{name}_load'] != 0)
@@ -132,7 +151,21 @@ def test_disturbance_event_term():
 
 @pytest.mark.simulator
 def test_disturbance_event_term_on_simulator():
-    check_term_on_simulator('disturbance_event', EVENT, ('user', 'load'))
+    """On a simulator Sim the term builds the operator's kernel once and launches it every step, never the NumPy
+    reference; three steps, the history carried, match cpu (check_term_on_simulator's bounds), and the added load
+    is the reference's on the same entry state within 16 float32 eps of 1 + |value|, the bound of the kernel test
+    (tests/rigid/loads/test_disturbance_event.py, _compare)."""
+    from neuron_sim.rigid.wiring import disturbance_event as glue
+
+    check_term_on_simulator('disturbance_event', EVENT, ('user', 'load'), kernel=(glue, 'disturbance_event'), steps=3)
+    sim = term_sim('disturbance_event', EVENT, 'sim')
+    state = entry_state(sim)
+    attach.call(sim, 'rigid', 'disturbance_event', OPERATORS['disturbance_event'], EVENT)
+    load = sim.solver('rigid').read('disturbance_event_load')['disturbance_event_load']
+    expected = event_load(state, sim._model.opt.timestep)
+    assert np.any(expected != 0) and load.dtype == np.float32
+    ratio = np.abs(load.astype(float) - expected) / (16 * np.finfo(np.float32).eps * (1 + np.abs(expected)))
+    assert ratio.max() <= 1, float(ratio.max())
 
 
 def test_load_terms_read_the_state_the_step_starts_from():

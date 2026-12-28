@@ -5,12 +5,16 @@ coupling L1 - c1 L2 = L1_0 + c0 - c1 L2_0 (L1 = L1_0 + c0 without a second tendo
 tendon has a lower and an upper stop at ``tendon_range`` with ``tendon_margin``; unlimited tendons
 have none. Each environment is solved on its own, with the couplings of its disabled equalities
 left out, from zero impulse; length errors become target speeds through the gain beta / timestep.
+
+The operator runs on the Sim's device: on ``"cpu"`` its NumPy reference, one environment at a time; on
+``"simulator"`` its kernel, built once per tendon, DOF, equality and sweep count and launched with
+``ops.launch`` on every environment at once (the coupling matrix is a port, one per environment).
 """
 
 import numpy as np
 
 from neuron_sim import ops
-from neuron_sim.solver.wiring import _pgs
+from neuron_sim.solver.wiring import _kernel_ports, _pgs
 from neuron_sim.types import EqType
 
 FAMILIES = ('tendon_equality', 'tendon_limit')
@@ -44,7 +48,7 @@ def _coupling(model, equalities):
     return coupling, target
 
 
-def step(state, args, *, beta):
+def step(state, args, *, beta, device):
     """Row-family hook of the PGS solve: rows taken, generalized impulse (E,V), nothing to keep."""
     model, data = state.model, state.data
     rows = _pgs.family_rows(state, FAMILIES)
@@ -57,6 +61,13 @@ def step(state, args, *, beta):
     bounds = np.where(limited, model.tendon_range, np.array([-np.inf, np.inf], dtype=model.dtype))
     margin = model.tendon_margin[:, None]
     enabled = args['efc_active'][:, equality_rows]
+    if device != 'reference':
+        couple = np.where(enabled[..., None], coupling, 0)
+        impulse = _launch(device, data, args, couple, target, bounds, margin, beta / state.dt)
+        stops = impulse[:, len(equalities):].reshape(data.nenv, model.ntendon, 2)
+        tension = (np.einsum('eqt,eq->et', couple, impulse[:, :len(equalities)]) + stops[..., 0]
+                   - stops[..., 1]).astype(data.dtype)
+        return rows, np.einsum('etv,et->ev', data.ten_J, tension), None
     solve = ops.reference('pgs_tendon_rows')
     tension = np.zeros(data.ten_length.shape, dtype=data.dtype)
     for env in range(data.nenv):
@@ -67,3 +78,18 @@ def step(state, args, *, beta):
         stops = impulse[0, len(equalities):].reshape(model.ntendon, 2)
         tension[env] = couple.T @ impulse[0, :len(equalities)] + stops[:, 0] - stops[:, 1]
     return rows, np.einsum('etv,et->ev', data.ten_J, tension), None
+
+
+def _launch(device, data, args, coupling, target, bounds, margin, gain):
+    """The row impulses (E, neq + 2 ntendon) of the operator's kernel, every environment in one launch."""
+    nenv, ntendon, nv = data.ten_J.shape
+    neq, dtype = coupling.shape[1], data.dtype
+    ports = dict(ten_length=data.ten_length, ten_J=data.ten_J, qvel=args['qvel'], inv_mass=args['inv_mass'],
+                 tendon_range=np.broadcast_to(bounds, (nenv, ntendon, 2)),
+                 margin=np.broadcast_to(margin, (nenv, ntendon, 2)), gain=np.full((nenv, 1), gain, dtype),
+                 impulse=np.zeros((nenv, neq + 2 * ntendon), dtype))
+    if neq:
+        ports.update(coupling=coupling, target=np.broadcast_to(target, (nenv, neq)))
+    return _kernel_ports.launch(
+        'pgs_tendon_rows', device, dict(ntendon=ntendon, nv=nv, neq=neq, iterations=int(args['iterations'])), ports,
+        {'impulse': ((nenv, neq + 2 * ntendon), dtype)})['impulse']

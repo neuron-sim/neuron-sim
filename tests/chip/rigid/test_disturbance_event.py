@@ -33,3 +33,14 @@ def test_feedback():
 
 def test_grouped_tail():
     simulated._run(_on_chip, 257, 'moving', group=2)
+
+
+def test_term_on_chip():
+    """The simulator test of the before term (one kernel build, no NumPy reference, three steps matching cpu, the
+    load within 16 float32 eps of 1 + |value| of the reference on the entry state) with every launch on the
+    NeuronCore."""
+    from tests.rigid.wiring import test_disturbance_event as term
+
+    with launched() as block:
+        term.test_disturbance_event_term_on_simulator()
+    assert block.launches >= 4, block.launches

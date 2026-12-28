@@ -12,9 +12,10 @@ from neuron_sim import ops
 
 
 def entry(body_island, fixed, quiet_time, sleeping, inv_mass, inv_inertia, body, arm, frame, contact_id, valid,
-          impulse, edges, edge_valid, wake_request, *, linear_threshold, angular_threshold):
-    """Before-step glue: the wake requests and quiet times after the impulses."""
-    result = ops.reference('island_impulse_wake')(
-        body_island, ~fixed, quiet_time, sleeping, inv_mass, inv_inertia, body, arm, frame, contact_id, valid,
-        impulse, linear_threshold, angular_threshold, edges=edges, edge_valid=edge_valid)
+          impulse, edges, edge_valid, wake_request, device, *, linear_threshold, angular_threshold):
+    """Before-step glue: the wake requests and quiet times after the impulses, from the operator on the Sim's
+    ``device`` (its NumPy reference on ``"cpu"``, its kernel on ``"simulator"``)."""
+    result = ops.run(
+        'island_impulse_wake', body_island, ~fixed, quiet_time, sleeping, inv_mass, inv_inertia, body, arm, frame, contact_id, valid,
+        impulse, linear_threshold, angular_threshold, edges=edges, edge_valid=edge_valid, device=device)
     return dict(wake_request=wake_request | result.wake, quiet_time=result.quiet_time)

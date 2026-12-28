@@ -159,3 +159,37 @@ def element_ids(kind, value, count, model=None):
     if items.ndim == 0:
         return np.asarray(one(items.item()), np.intp)
     return np.array([one(item) for item in items.reshape(-1).tolist()], np.intp).reshape(items.shape)
+
+
+_KERNELS = {}
+
+
+def kernel(key, factory):
+    """The kernel ``factory()`` builds for ``key`` (the operator and its build arguments), built once per process."""
+    if key not in _KERNELS:
+        _KERNELS[key] = factory()
+    return _KERNELS[key]
+
+
+def launch(built, device, ports, outputs):
+    """Launch a built kernel on ``device`` with ``ports`` (``{port: array}``, environment axis first).
+
+    ``outputs`` is ``{output port: (shape, dtype)}``: each output comes back from its physical tile in that
+    logical shape and dtype.
+    """
+    from neuron_sim import ops
+
+    tiles = ops.launch(built, device=device, **ports)
+    return {name: np.asarray(tiles[name]).reshape(shape).astype(dtype, copy=False)
+            for name, (shape, dtype) in outputs.items()}
+
+
+def outputs(built, data, device):
+    """Launch ``built`` on ``device`` with the input ports of ``data``, a bound frame (one field per port, the
+    environment axis first, as the kernel's ``bind`` packs it); return ``{written field: array}`` in the shape
+    and dtype of the frame's field of the same name, as ``Kernel.simulate`` gives them back."""
+    from neuron_sim.ops.adapters import port_names
+
+    reads, writes = port_names(built)
+    return launch(built, device, {name: getattr(data, name) for name in reads},
+                  {name: (np.shape(getattr(data, name)), np.asarray(getattr(data, name)).dtype) for name in writes})

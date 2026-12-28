@@ -31,9 +31,13 @@ def fields(nbody, nsupport):
 
 
 def entry(xpos, xquat, qvel, qacc_warmstart, sleeping, body_island, support_xpos, support_xquat, xfrc_applied,
-          wake_request, support, previous, pose, twist, captured, support_twist, opt, *, linear_limit,
+          wake_request, support, previous, pose, twist, captured, support_twist, opt, device, *, linear_limit,
           angular_limit, acceleration_limit, angular_acceleration_limit):
-    """Before-step glue: the rebuilt sleep bodies, wake requests and the kept frames."""
+    """Before-step glue: the rebuilt sleep bodies, wake requests and the kept frames.
+
+    The operator runs on the Sim's ``device``: its NumPy reference on ``"cpu"``, its kernel on
+    ``"simulator"``. ``SleepState`` is the field container both take (the same fields in the kernel role).
+    """
     nenv, nbody = sleeping.shape
     nsupport = support_xpos.shape[1]
     dtype = xpos.dtype
@@ -66,11 +70,11 @@ def entry(xpos, xquat, qvel, qacc_warmstart, sleeping, body_island, support_xpos
         extend(xpos), np.concatenate((xquat, np.broadcast_to(unit, (nenv, nsupport, 4))), axis=1), extend(qvel),
         extend(qacc_warmstart), extend(sleeping, True))
     local_quat = np.concatenate((pose[..., 3:], np.broadcast_to(unit, (nenv, nsupport, 4))), axis=1)
-    result = ops.reference('sleep_moving_frame')(
-        state, members, np.ones((nenv, total), bool), before, ids, support_xpos, support_xquat, support_twist,
+    result = ops.run(
+        'sleep_moving_frame', state, members, np.ones((nenv, total), bool), before, ids, support_xpos, support_xquat, support_twist,
         extend(pose[..., :3]), local_quat, extend(twist), extend(xfrc_applied), dtype.type(opt.timestep),
         linear_limit=linear_limit, angular_limit=angular_limit, acceleration_limit=acceleration_limit,
-        angular_acceleration_limit=angular_acceleration_limit)
+        angular_acceleration_limit=angular_acceleration_limit, device=device)
     body = np.s_[:, :nbody]
     kept = result.state
     return dict(xpos=kept.xpos[body], xquat=kept.xquat[body], qvel=kept.qvel[body],

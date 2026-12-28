@@ -9,6 +9,7 @@ from neuron_sim.primitives.support import reference as support
 from neuron_sim.sim import Sim
 from neuron_sim.solver.core.iterative_step_state import IterativeStepState
 from neuron_sim.solver.solver import Options
+from neuron_sim.solver.wiring import pgs_anisotropic
 from tests.solver.pgs.test_pgs_solve import BALL, FLOOR, assemble, scene
 
 BOX = '<body pos="0 0 .19"><freejoint/><geom type="box" size=".2 .2 .2" mass="2"/></body>'
@@ -78,3 +79,15 @@ def test_pgs_variant_options_are_checked():
     source, _ = scene(FLOOR + BALL)
     with pytest.raises(ValueError, match='one free'):
         Sim(source, 1, 'reference', options=(Options(method='pgs', pgs_solve='island_step'),))
+
+
+@pytest.mark.simulator
+def test_pgs_anisotropic_on_simulator():
+    """On a simulator Sim the variant builds and launches the kernels of pgs_anisotropic and never runs their NumPy
+    references; on cpu the reverse. Every launch of two steps matches the references on the same inputs: the contact
+    impulses and history (16 eps of 1 + |value| for floats, ids and validity exact:
+    tests/solver/pgs/test_pgs_anisotropic.py _check). The stepped qvel is the cpu Sim's within the bound of
+    tests/solver/wiring/test_simulator_variants.py."""
+    from tests.solver.wiring import _pgs_device
+
+    assert _pgs_device.check(dict(pgs_contact='anisotropic'), pgs_anisotropic, ('pgs_anisotropic',)) >= 2

@@ -1,10 +1,12 @@
 """pgs_joint_contact as the whole solve of method="pgs": a free box on the floor against the operator in body space."""
 
 import numpy as np
+import pytest
 from numpy.testing import assert_allclose
 
 from neuron_sim import ops
 from neuron_sim.solver.solver import Options
+from neuron_sim.solver.wiring import pgs_joint_contact
 from tests.solver.wiring.test_pgs_anisotropic import free_inputs, stepped
 
 
@@ -34,3 +36,17 @@ def test_pgs_joint_contact_solve():
     wrench = np.einsum('ecrbk,ecr->ebk', jac, result.contact.impulse)
     assert_allclose(sim.read('qfrc_constraint')['qfrc_constraint'],
                     body_impulse(linear, angular, wrench) / state.dt, rtol=1e-9, atol=1e-9)
+
+
+@pytest.mark.simulator
+def test_pgs_joint_contact_on_simulator():
+    """On a simulator Sim the variant builds and launches the kernels of pgs_joint_contact and pgs_body_response and
+    never runs their NumPy references; on cpu the reverse. Every launch of two steps matches the references on the
+    same inputs: the family impulses and exit velocity (16 eps of 1 + |value|:
+    tests/solver/pgs/test_pgs_joint_contact.py _ratio) and the contact rows of pgs_body_response (exact, as its
+    kernel test). The stepped qvel is the cpu Sim's within the bound of
+    tests/solver/wiring/test_simulator_variants.py."""
+    from tests.solver.wiring import _pgs_device
+
+    assert _pgs_device.check(dict(pgs_solve='joint_contact'), pgs_joint_contact,
+                            ('pgs_joint_contact',), settings=dict(cone='elliptic'), rows=True) >= 2

@@ -52,12 +52,12 @@ def fields(model, parameters):
             'sensor_crosstalk_resample': (groups, 'bool', 1)}
 
 
-def advance(model, data, raw, parameters):
+def advance(model, data, raw, parameters, device):
     dtype = raw.dtype
     reading, saturated, valid, _, gains = ops.run(
         NAME, raw, parameters['groups'], parameters['limits'].astype(dtype), data.sensor_crosstalk_samples,
         parameters['bounds'].astype(dtype), enabled=parameters['enabled'], state=data.sensor_crosstalk_gains,
-        resample=data.sensor_crosstalk_resample, device='reference')
+        resample=data.sensor_crosstalk_resample, device=device)
     return reading, {'sensor_crosstalk_gains': gains, 'sensor_crosstalk_saturated': saturated,
                      'sensor_crosstalk_valid': valid,
                      'sensor_crosstalk_resample': np.zeros_like(data.sensor_crosstalk_resample)}

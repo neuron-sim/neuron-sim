@@ -16,8 +16,9 @@ def run(sim, actuator_length, actuator_moment, qvel, qLD, qLDiagInv, *, lower, u
     and ``upper`` broadcast to ``(nenv, nout)``; ``None`` takes the model's ``actuator_lengthrange``, with
     no bound on outputs whose range is empty. The inverse mass is the
     diagonal of ``M^-1`` from the factored mass matrix of the last computed positions (``qLD``,
-    ``qLDiagInv``); the operator takes one weight per DOF. The step advances the positions. Returns the
-    new ``qvel`` with the operator's ``TransmissionLimitTrace``.
+    ``qLDiagInv``); the operator takes one weight per DOF. The step advances the positions. The operator runs
+    on the Sim's device (its kernel on ``"simulator"`` and ``"trainium"``). Returns the new ``qvel`` with the
+    operator's ``TransmissionLimitTrace``.
     """
     dtype = qvel.dtype
     model = sim._model.cast(dtype)
@@ -38,7 +39,7 @@ def run(sim, actuator_length, actuator_moment, qvel, qLD, qLDiagInv, *, lower, u
         length, moment = _coordinates.host_transmission(sim, stale, actuator_length.dtype, 'tgs_transmission_limit')
         actuator_length, actuator_moment = np.array(actuator_length), np.array(actuator_moment)
         actuator_length[stale], actuator_moment[stale] = length, moment
-    result = ops.reference('tgs_transmission_limit')(
-        actuator_length, actuator_moment, qvel, inv_mass, lower, upper, model.opt.timestep, int(substeps),
-        int(iterations))
+    result = ops.run(
+        'tgs_transmission_limit', actuator_length, actuator_moment, qvel, inv_mass, lower, upper,
+        model.opt.timestep, int(substeps), int(iterations), device=sim._device)
     return {'qvel': result.qvel[..., -1], 'trace': result}

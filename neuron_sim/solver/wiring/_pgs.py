@@ -37,18 +37,37 @@ def generalized(linear, angular, wrench):
 
 
 def empty_history(data):
-    """A contact history with no valid slot, in the declared shapes and types."""
+    """A contact history with no valid slot, in the declared shapes and types.
+
+    ``ContactHistory`` is the record type of the host PGS solve (``pgs_solve``'s reference form, which runs
+    the variants on every device); only the type is taken, no reference function runs.
+    """
     history = ops.reference('pgs_rigid_step', 'ContactHistory')
     return history(np.zeros_like(data.pgs_contact_id), np.zeros_like(data.pgs_contact_valid),
                    np.zeros_like(data.pgs_contact_frame), np.zeros_like(data.pgs_contact_impulse))
 
 
-def contact_rows(args):
-    """Body-space contact rows (E,C,3,B,6) (normal, two tangents) and their responses M^-1 J."""
-    body_response = ops.reference('pgs_body_response')
+def contact_rows(args, device='reference'):
+    """Body-space contact rows (E,C,3,B,6) (normal, two tangents) and their responses M^-1 J.
+
+    The rows come from pgs_body_response on ``device``: its NumPy reference on ``"reference"`` (cpu), its
+    kernel otherwise.
+    """
+    from neuron_sim.solver.wiring import _kernel_ports
+
     valid, cvel = args['valid'], args['cvel']
-    jac, _, _ = body_response(args['body_id'], args['frame'], args['arm'], valid, cvel,
-                              args['inv_mass'], args['inv_inertia'])
+    nenv, ncon = valid.shape
+    nbody = cvel.shape[1]
+    if device == 'reference':
+        jac, _, _ = ops.reference('pgs_body_response')(args['body_id'], args['frame'], args['arm'], valid, cvel,
+                                                       args['inv_mass'], args['inv_inertia'])
+    elif not ncon:
+        jac = np.zeros((nenv, 0, 6 * nbody), cvel.dtype)
+    else:
+        ports = dict(body_id=args['body_id'], frame=args['frame'], arm=args['arm'], active=valid, cvel=cvel,
+                     inv_mass=args['inv_mass'], inv_inertia=args['inv_inertia'])
+        jac = _kernel_ports.per_env('pgs_body_response', device, ports,
+                                    {'efc_J': ((3 * ncon, 6 * nbody), cvel.dtype)}, ncon=ncon, nbody=nbody)['efc_J']
     jac = jac.reshape(*valid.shape, 3, *cvel.shape[1:])
     response = np.empty_like(jac)
     response[..., :3] = np.einsum('ebij,ecrbj->ecrbi', args['inv_inertia'], jac[..., :3])

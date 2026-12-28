@@ -17,18 +17,19 @@ def check(model):
     _tgs.contact_only(model, "tgs_contact='active_rows'")
 
 
-def step(state, args, seed):
-    """Contact hook of the TGS solve: the operator's trace and the warm-start history to keep."""
+def step(state, args, seed, *, device):
+    """Contact hook of the TGS solve: the operator's trace and the warm-start history to keep; it runs on
+    ``device``."""
     linear, angular = args['linear'].copy(), args['angular'].copy()
     old, done = 0, None
     if seed is not None:
         start, done = seed(state, args)
         _, arm = _tgs.pairs(args)
         old = start(linear, angular, arm)[..., 0]
-    trace = ops.reference('tgs_active_rows')(
-        args['xpos'], args['xquat'], linear, angular, args['inv_mass'], args['inv_inertia'], args['body'],
+    trace = ops.run(
+        'tgs_active_rows', args['xpos'], args['xquat'], linear, angular, args['inv_mass'], args['inv_inertia'], args['body'],
         args['anchor'], args['frame'][..., 0, :], args['gap0'], args['valid'], args['timestep'], args['substeps'],
-        args['iterations'], old_impulse=old)
+        args['iterations'], old_impulse=old, device=device)
     if done is None:
         return trace, {}
     total = np.zeros((*args['valid'].shape, 3), dtype=args['xpos'].dtype)

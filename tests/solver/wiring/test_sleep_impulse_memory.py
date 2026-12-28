@@ -5,8 +5,10 @@ import pytest
 
 from neuron_sim import ops
 from neuron_sim.sim import Sim
+from neuron_sim.solver.sleep import step_sleep
 from neuron_sim.solver.solver import Options, Sleep, SleepImpulseMemory
 from tests.solver.sleep.test_step_sleep_behaviour import PARAMS, XML
+from tests.solver.wiring import _sleep_device
 from tests.solver.wiring.test_sleep_hysteresis import LINKED, bodies, compare_step
 
 MEMORY = SleepImpulseMemory(decay_rate=1., single_limit=1., accumulated_limit=2., quiet_limit=1 / 2)
@@ -63,3 +65,28 @@ def test_sleep_impulse_memory_options_are_checked():
         Sleep(nbody=1, decision='impulse_memory', memory=MEMORY, **PARAMS)
     with pytest.raises(ValueError, match='quiet_limit'):
         SleepImpulseMemory(decay_rate=1., single_limit=1., accumulated_limit=1., quiet_limit=1.)
+
+
+@pytest.mark.simulator
+def test_sleep_impulse_memory_on_simulator():
+    """The decision builds the sleep_impulse_memory kernel on the simulator and never calls its NumPy reference;
+    the advance's state, the remembered impulse included, agrees with the cpu Sim's after every step
+    (tests.solver.wiring._sleep_device)."""
+    def make(device):
+        sleep = Sleep(nbody=3, nedge=1, initial={**bodies(), **LINKED}, decision='impulse_memory', memory=MEMORY,
+                      contacts=2, **PARAMS)
+        return Sim(XML, 2, device, options=(Options(sleep=sleep),))
+
+    def act(sim):
+        frames = []
+        for impulse in (0., 0., 0., 0., 0., 2.):
+            sim.solver('solver').write(**contacts(impulse))
+            sim.step()
+            frames.append(step_sleep.read(sim))
+        return frames
+
+    def read(sim, frames):
+        return {f'{name}_{index}': value for index, frame in enumerate(frames) for name, value in frame.items()}
+
+    results = _sleep_device.check(('sleep_impulse_memory',), make, act, read)
+    assert results['sim']['sleeping_4'].all() and not results['sim']['sleeping_5'][:, :2].any()

@@ -1,11 +1,12 @@
 """noslip_patch_motion in place of noslip_step with Options(noslip="patch_motion"): the stepped force against the operator."""
 
 import numpy as np
+import pytest
 from numpy.testing import assert_allclose
 
 from neuron_sim import ops
 from neuron_sim.solver.solver import Options
-from tests.solver.wiring.test_noslip_sweep import ITERATIONS, solved, stepped
+from tests.solver.wiring.test_noslip_sweep import ITERATIONS, on_device, solved, stepped
 from tests.solver.wiring.test_pgs_anisotropic import generalized
 
 
@@ -24,3 +25,8 @@ def test_noslip_patch_motion_one_contact_per_patch():
         np.linalg.norm(main, axis=-1))
     expected = data.qfrc_constraint + generalized(args, linear, angular, impulse) / model.opt.timestep
     assert_allclose(sim.read('qfrc_constraint')['qfrc_constraint'], expected, rtol=1e-6, atol=1e-8)
+
+
+@pytest.mark.simulator
+def test_noslip_patch_motion_on_simulator():
+    on_device('noslip_patch_motion', Options(method='newton', noslip_iterations=ITERATIONS, noslip='patch_motion'))

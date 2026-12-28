@@ -44,3 +44,13 @@ def test_inactive(slots):
 
 def test_cancel_large_load():
     simulated.cancel(_on_chip)
+
+
+def test_load_term_on_chip():
+    """The simulator test of the rigid load term (kernel entry and the kernel's DisturbanceHistory, no NumPy
+    reference, the cpu term's load within 16 float32 eps of 1 + |value|) with every launch on the NeuronCore."""
+    from tests.rigid.wiring import test_disturbance_envelope as term
+
+    with launched() as block:
+        term.test_disturbance_envelope_term_on_simulator()
+    assert block.launches >= 1, block.launches

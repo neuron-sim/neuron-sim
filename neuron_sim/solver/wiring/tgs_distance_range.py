@@ -57,8 +57,14 @@ def check_written(model, bodies):
                              'to itself; each pair joins two distinct bodies')
 
 
-def step(state, args, *, beta=1.0, max_impulse=np.inf):
-    """Insert of the TGS solve: the tgs_contact_joint sweep insert and ``done()`` with the pair impulses."""
+def step(state, args, *, device, beta=1.0, max_impulse=np.inf):
+    """Insert of the TGS solve: the tgs_contact_joint sweep insert and ``done()`` with the pair impulses.
+
+    The insert runs the operator's NumPy reference on every ``device``: each sweep after the first starts
+    from the pair's impulse of the substep's earlier sweeps (``accumulated``), and the kernel entry has no
+    such input (its accumulators start at zero), so the kernel cannot run this insert.
+    """
+    del device
     model, data = state.model, state.data
     body = data.tgs_distance_body.astype(np.intp)
     found = state.records()                 # per-environment body records, when the step uses them

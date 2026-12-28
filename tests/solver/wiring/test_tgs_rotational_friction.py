@@ -1,6 +1,7 @@
 """tgs_rotational_friction with Options(method="tgs", rotational_friction=True): the step against the operator."""
 
 import numpy as np
+import pytest
 
 from neuron_sim import ops
 from neuron_sim.solver.solver import Options
@@ -32,3 +33,14 @@ def test_tgs_rotational_friction_spin():
     check_commit(sim, qpos, qvel)
     plain = committed(state, tgs_contact_joint(**args))[1]
     assert abs(qvel[0, 5]) < abs(plain[0, 5])
+
+
+@pytest.mark.simulator
+def test_tgs_rotational_friction_on_simulator():
+    """On the simulator tgs_rotational_friction (rotational_friction=True) launches its kernel (built at least once
+    per run, never its NumPy reference); on cpu the reverse. After two steps qpos and qvel are the cpu Sim's within
+    16 float32 eps of 1 + |value|, the bound of its kernel tests, and the steps moved qvel by more than that bound."""
+    from tests.solver.wiring._tgs_device import check_device
+
+    check_device(SPIN, [Options(method='tgs', rotational_friction=True, **SETTINGS)], ['tgs_rotational_friction'],
+                 qpos=QPOS, qvel=QVEL)

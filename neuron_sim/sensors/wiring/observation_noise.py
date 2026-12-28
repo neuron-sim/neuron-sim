@@ -35,9 +35,9 @@ def fields(model, parameters):
             'sensor_noise_drift_sample': (frame, 'real', 0)}
 
 
-def advance(model, data, raw, parameters):
+def advance(model, data, raw, parameters, device):
     reading, bias = ops.run(NAME, raw, data.sensor_noise_bias, data.sensor_noise_sample,
                             data.sensor_noise_drift_sample, parameters['noise_scale'], parameters['drift_scale'],
                             parameters['retention'], parameters['bounds'], parameters['mask'],
-                            np.zeros(data.nenv, np.bool_), device='reference')
+                            np.zeros(data.nenv, np.bool_), device=device)
     return reading, {'sensor_noise_bias': bias}
