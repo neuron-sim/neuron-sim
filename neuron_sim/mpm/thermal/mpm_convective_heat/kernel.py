@@ -8,8 +8,9 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.runtime import conv as _conv
-from neuron_sim.mpm.thermal.mpm_phase_enthalpy.kernel import _execute, _inverse, _phase
+from neuron_sim.mpm.thermal.mpm_phase_enthalpy.kernel import _execute, _inverse, _material, _phase
 from neuron_sim.mpm.thermal.mpm_thermal_boundary.kernel import Grid, _positive, _sum, _vector
 from neuron_sim.pbd.material.pbd_volume_relaxation.kernel import _fraction
 from neuron_sim.types import Binding, make_data_class
@@ -101,7 +102,9 @@ def _exchange(cx, share, keys, capacity, energy):
         cx.release(tile)
     _vector(cx, 'sum_slots', fields['external_heat'], boundary)
     cx.issue('add', fields['grid_enthalpy_new'], history, boundary)
-    occupied = _positive(cx, total)
+    # a node capacity at or below the smallest normal float32 is empty (mpm_grid_update.static.held): its reciprocal
+    # is inf
+    occupied = _positive(cx, total, NODE_TINY)
     inverse = _inverse(cx, total, occupied)
     cx.release(occupied)
     for grid in (inverse, boundary):
@@ -143,9 +146,7 @@ def emit(cx):
     lower = cx.binary('mul', capacity, solid)
     span = cx.binary('mul', capacity, width)
     cx.issue('add', span, span, latent)
-    positive = _positive(cx, span)
-    material = solid, width, latent, lower, span, _inverse(cx, span, positive), _inverse(cx, capacity, live)
-    cx.release(positive)
+    material = solid, width, latent, lower, span, *_material(cx, capacity, span)
     temperature, fraction = fields['particle_temperature'], fields['liquid_fraction']
     _phase(cx, energy, temperature, fraction, *material)
     share, keys = _stencil(cx, live)

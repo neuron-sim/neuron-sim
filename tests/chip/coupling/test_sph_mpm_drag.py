@@ -4,7 +4,8 @@ coupled step of the joined mpm-sph link with the term.
 Inputs, NumPy reference and comparison (tolerances included) are those of the simulator tests; see
 tests/support/chip_rerun.py for how the launches reach the device.
 
-Includes the subnormal case of 2026-12-28 (``mpm_grid_update.static.held``): test_drag case 'subnormal'.
+Includes the subnormal cases of 2026-12-28 (``mpm_grid_update.static.held``): test_drag cases 'subnormal' and
+'subnormal_particle' (a particle mass at or below the smallest normal float32).
 """
 
 import pytest

@@ -16,7 +16,7 @@ from neuron_sim.coupling.deformable.sph_mpm_drag.reference import sph_mpm_drag
 
 CASES = ('mixed', 'empty', 'disabled', 'shared', 'duplicate', 'partial', 'zero_drag', 'zero_dt',
          'region', 'particles', 'phases', 'mass', 'weights', 'invalid', 'comoving', 'uncapped', 'tail',
-         'single', 'three_phase', 'subnormal')
+         'single', 'three_phase', 'subnormal', 'subnormal_particle')
 
 
 def scene(case, count=None):
@@ -89,6 +89,12 @@ def scene(case, count=None):
         # node-phase (1, 0) holds 2**-130 kg with momentum consistent with a unit-scale velocity: empty
         data.grid_mass[:, 1, 0] = 2.**-130
         data.grid_momentum[:, 1, 0] = np.float32(2.**-130) * np.float32([.5, -.25, 1])
+    elif case == 'subnormal_particle':
+        # particle 0 of 2**-130 kg (momentum of a unit-scale velocity) is empty; particle 1 reaches the grid through
+        # one weight of 2**-128 only, a total sum(w M) below the smallest normal float32: no support
+        data.particle_mass[:, 0] = 2.**-130
+        data.particle_momentum[:, 0] = np.float32(2.**-130) * np.float32([.5, -.25, 1])
+        data.weight[:, 1] = [2.**-128, 0, 0]
     return data
 
 
@@ -103,15 +109,17 @@ def specialize(data, group=1):
 
 
 def support(data):
-    active = data.particle_valid & data.region & (data.particle_mass > 0) & np.isfinite(data.particle_mass)
+    tiny = np.finfo(data.grid_mass.dtype).tiny
+    active = data.particle_valid & data.region & (data.particle_mass > tiny) & np.isfinite(data.particle_mass)
     active &= np.isfinite(data.particle_momentum).all(-1)
-    occupied = data.phase_mask & (data.grid_mass > np.finfo(data.grid_mass.dtype).tiny) & np.isfinite(data.grid_mass)
+    occupied = data.phase_mask & (data.grid_mass > tiny) & np.isfinite(data.grid_mass)
     occupied &= np.isfinite(data.grid_momentum).all(-1)
     slots = data.neighbor_valid & (data.weight > 0) & np.isfinite(data.weight) & active[..., None]
     env, particle, slot = np.nonzero(slots)
-    result = np.zeros_like(active, dtype=np.int32)
-    np.logical_or.at(result, (env, particle), occupied[env, data.node_index[env, particle, slot]].any(-1))
-    return result
+    total = np.zeros(active.shape, float)
+    reached = np.where(occupied, data.grid_mass, 0)[env, data.node_index[env, particle, slot]].sum(-1)
+    np.add.at(total, (env, particle), data.weight[env, particle, slot] * reached)
+    return (total > tiny).astype(np.int32)
 
 
 def check(kernel, data, launch):
@@ -155,6 +163,9 @@ def exercise(case, kernel, data, launch):
     if case in ('zero_drag', 'zero_dt', 'comoving', 'empty', 'disabled'):
         np.testing.assert_array_equal(result.particle_impulse, 0)
         np.testing.assert_array_equal(result.grid_impulse, 0)
+    if case == 'subnormal_particle':
+        assert not result.supported[:, :2].any() and result.supported[:, 2].all()
+        np.testing.assert_array_equal(result.particle_impulse[:, :2], 0)
     if case == 'subnormal':
         np.testing.assert_array_equal(result.grid_impulse[:, 1, 0], 0)
         assert np.all(np.isin(data.node_index, 1).any(axis=(1, 2)))
@@ -452,5 +463,21 @@ def test_reference_subnormal_node_mass():
     np.testing.assert_array_equal(result.grid_impulse[:, 1, 0], 0)
     np.testing.assert_array_equal(result.grid_momentum[:, 1, 0], data.grid_momentum[:, 1, 0])
     assert np.any(result.particle_impulse)
+    for field in result:
+        assert np.isfinite(field).all()
+
+
+def test_reference_subnormal_particle():
+    """A particle of mass at or below the smallest normal float32 is empty, and one whose total sum(w M) is has no
+    support (``mpm_grid_update.static.held``): both keep their momentum with zero diagnostics. The kernel's
+    reciprocals of that mass and that total overflowed (an infinite particle velocity and relative velocity, NaN
+    shares); the reference had divided and stayed finite. The simulator case 'subnormal_particle' checks the device
+    (2026-12-28)."""
+    data = scene('subnormal_particle')
+    result = sph_mpm_drag(**{name: value for name, value in vars(data).items() if name != 'nenv'})
+    for name in ('interface_velocity', 'relative_velocity', 'particle_impulse'):
+        np.testing.assert_array_equal(getattr(result, name)[:, :2], 0)
+    np.testing.assert_array_equal(result.particle_momentum[:, :2], data.particle_momentum[:, :2])
+    assert np.any(result.particle_impulse[:, 2])
     for field in result:
         assert np.isfinite(field).all()

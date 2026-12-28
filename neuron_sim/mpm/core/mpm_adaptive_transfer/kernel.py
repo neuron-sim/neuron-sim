@@ -5,6 +5,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.mpm.core.mpm_particle_advection import kernel as mpm_particle_advection
 from neuron_sim.mpm.core.mpm_flip_transfer.kernel import _gather
@@ -68,7 +69,9 @@ def _sample(cx):
     weights = cx.select(samples, fields["weight"], 0.)
     total = cx.temp(*fields["mass"].shape)
     _sum(cx, total, weights)
-    supported = _positive(cx, total)
+    # a weight total at or below the smallest normal float32 is no support (mpm_grid_update.static.held): its
+    # reciprocal is inf
+    supported = cx.binary("gt", total, NODE_TINY)
     updated = fields["updated"] = cx.temp(*total.shape, nl.int32)
     cx.issue("copy", updated, supported)
     cx.release(supported)
@@ -118,7 +121,8 @@ def _ratio(cx):
     fields = cx.fields
     coherent = _norm2(cx, fields["flip_delta"])
     power = cx.binary("add", coherent, fields["variance"])
-    positive = _positive(cx, power)
+    # a power at or below the smallest normal float32 counts as zero (its reciprocal is inf)
+    positive = cx.binary("gt", power, NODE_TINY)
     inverse = emit_recip_or(cx, power, positive, 0.)
     cx.issue("mul", coherent, coherent, inverse)
     ratio = cx.select(positive, coherent, 1.)

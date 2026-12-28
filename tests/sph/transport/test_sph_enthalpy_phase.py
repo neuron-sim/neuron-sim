@@ -265,6 +265,13 @@ def _kernel_case(name, nenv):
         pos[:, 3] = 4
         pos[:, 2] = pos[:, 0]
         data['dt'][::2] = 0
+    elif name == 'subnormal':
+        # particles 2 and 3 of normal mass (2**-40 kg) and specific heat (2**-90 J/kg/K): heat capacities of 2**-130
+        # J/K, below the smallest normal float32, liquid; particle 3 has no latent heat (a subnormal phase span)
+        mass[:, 2:] = 2.**-40
+        data['specific_heat'][:, 2:] = 2.**-90
+        data['latent_heat'][:, 3] = 0
+        data['enthalpy'][:, 2:] = mass[:, 2:] * 4
     elif name == 'tail':
         pair[-1] = [[3, 2], [0, 1], [3, 1], [1, 2]]
         data['specific_heat'][-1] *= 2
@@ -326,7 +333,7 @@ def _exercise(case, nenv, launch=None):
 
 cases = pytest.mark.parametrize('case,nenv', [
     ('cross', 1), ('empty', 7), ('padding', 7), ('repeat', 7), ('invalid', 7),
-    ('insulated', 7), ('support', 7), ('shared', 7), ('feedback', 7), ('tail', 129),
+    ('insulated', 7), ('support', 7), ('shared', 7), ('feedback', 7), ('subnormal', 7), ('tail', 129),
 ])
 
 
@@ -356,3 +363,15 @@ def test_trn2(case, nenv, tmp_path, monkeypatch):
         return outputs
 
     _exercise(case, nenv, launch)
+
+
+def test_reference_subnormal_capacity():
+    """A heat capacity (m c) or a phase span at or below the smallest normal float32 has no reciprocal
+    (``mpm_grid_update.static.held``, ``mpm_phase_enthalpy._phase``): the liquid particles of such capacities have
+    temperature 0, and the heat they exchange stays finite. The kernel divides with emit_div, finite there, and now
+    applies the same rule (test_nki case 'subnormal', 2026-12-28)."""
+    result = reference(**_kernel_case('subnormal', 7))
+    for value in result.values():
+        assert np.isfinite(value).all()
+    np.testing.assert_array_equal(result['temperature'][:, 2:], 0)
+    np.testing.assert_array_equal(result['liquid_fraction'][:, 2:], 1)

@@ -5,6 +5,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import held
 from neuron_sim.mpm.thermal.mpm_heat_transfer.reference import _conduct
 from neuron_sim.mpm.thermal.mpm_phase_enthalpy.reference import _phase
 from neuron_sim.mpm.thermal.mpm_thermal_boundary.reference import _faces
@@ -62,7 +63,10 @@ def run(mass, specific_heat, solidus, liquidus, latent_heat, enthalpy, valid, no
     particle heat history (J) to the next frame, not the consumed sources.
     A supported particle whose enthalpy is not finite takes no part: it keeps
     its enthalpy and history, takes no source or boundary heat, and reports NaN
-    temperature and liquid fraction at the end of the frame.
+    temperature and liquid fraction at the end of the frame. A node capacity at or
+    below the smallest normal number of the dtype is empty
+    (``mpm_grid_update.static.held``: its reciprocal is inf on the device): it is
+    not occupied and returns no heat; the phase follows mpm_phase_enthalpy.
     """
     dtype = mass.dtype
     fields = (specific_heat, solidus, liquidus, latent_heat, enthalpy)
@@ -123,8 +127,9 @@ def run(mass, specific_heat, solidus, liquidus, latent_heat, enthalpy, valid, no
     amount = share * capacity[particles]
     grid_capacity = np.zeros((len(mass), prod(shape)), dtype)
     np.add.at(grid_capacity, nodes, amount)
-    occupied = grid_capacity > 0
-    ratio = amount / grid_capacity[nodes]
+    # a node capacity at or below the smallest normal number is empty (held): it returns no heat
+    occupied = held(grid_capacity)
+    ratio = np.divide(amount, grid_capacity[nodes], out=np.zeros_like(amount), where=occupied[nodes])
     records = []
     for interval in times.T:
         dt = interval[:, None]

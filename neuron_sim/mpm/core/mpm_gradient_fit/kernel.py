@@ -140,7 +140,15 @@ def emit(cx):
     origin, offset, distance = _center(cx, grid, safe, active, weights)
     reference, drift, change = _center(cx, speed, safe, active, weights)
     scale = work.root(weights)
-    columns = [op('mul', component, scale) for component in distance]
+    # the design in units of the stencil's reach (the largest centered node distance), as the reference's
+    local = _Work(cx)
+    reach, *others = [local.maximum(local.op('abs', component)) for component in distance]
+    for value in others:
+        reach = local.select(local.op('greater', value, reach), value, reach)
+    unit = work.inverse(reach, local.op('gt', reach, NODE_TINY))
+    weighted = local.op('mul', scale, unit)
+    columns = [op('mul', component, weighted) for component in distance]
+    local.finish()
     response = [op('mul', component, scale) for component in change]
     axes = [op('fill', position, 0.) for _ in range(3)]
     for axis in range(3):
@@ -154,12 +162,13 @@ def emit(cx):
     for value in squares[1:]:
         largest = work.select(op('greater', value, largest), value, largest)
     cutoff = op('scale', work.select(op('ge', size, 3.), size, 3.), 2.**-23)
-    # and a squared singular value at or below it is unobserved, as its reciprocal is inf
+    # a rank cutoff at or below the smallest normal float32 leaves no gradient support: gradual underflow would
+    # decide it (and a squared singular value there has an inf reciprocal)
     threshold = op('mul', largest, op('mul', cutoff, cutoff))
-    cx.issue('offset', threshold, threshold, NODE_TINY)
-    keep = [op('greater', value, threshold) for value in squares]
+    normal = op('gt', threshold, NODE_TINY)
+    keep = [op('mul', op('greater', value, threshold), normal) for value in squares]
     rank = op('add', op('add', keep[0], keep[1]), keep[2])
-    inverse = [work.inverse(squares[axis], keep[axis]) for axis in range(3)]
+    inverse = [op('mul', work.inverse(squares[axis], keep[axis]), unit) for axis in range(3)]
     projector, slope = (work.save(cx.temp(count, 9)) for _ in range(2))
     velocity = work.save(cx.temp(count, 3))
     updated = op('copy', old)

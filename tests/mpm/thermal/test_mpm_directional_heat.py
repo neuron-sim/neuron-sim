@@ -440,28 +440,37 @@ def test_nki_non_finite_particle_leaves_only_itself_out(field, bad):
 
 
 def _subnormal_case():
-    """Particle 1, of 2**-120 kg and no conductivity, reaches node 4 through a weight 2**-20 only: a subnormal node
-    capacity (about 2**-142 J/K) with no heat change, between nodes particle 0 heats."""
+    """Particle 1, of 2**-120 kg and conducting, reaches node 4 through a weight 2**-20 only: a subnormal node
+    capacity (about 2**-141 J/K), next to the nodes it shares with particle 0."""
     case = _kernel_case('irregular')
     case['mass'][:, 1] = 2.**-120
     case['weight'][:, 1, 3] = 2.**-20
-    case['conductivity'][:, 1] = 0
     return case
 
 
 def test_reference_subnormal_node_capacity():
     """A node whose capacity is at or below the smallest normal float32 is empty (``mpm_grid_update.static.held``):
-    its temperature stays, and it passes no heat on. The kernel's reciprocal of that capacity was inf: the zero change
-    there became NaN, in the node temperature and in particle 1's heat (test_nki_subnormal_node_capacity,
-    2026-12-28)."""
+    its temperature stays, it passes no heat on, and it is left out of the conduction stencil of the conducting
+    particle that reaches it, renormalised over its other slots, so conduction still conserves energy: the slot
+    conduction of each particle and the node conduction sum to zero, and the particles receive what the nodes
+    exchange. Before the stencil rule the empty node's conduction change was lost (the particles received the sum of
+    the others', not zero); the kernel's reciprocal of that capacity had been inf, NaN in the node temperature and
+    particle 1's heat (test_nki_subnormal_node_capacity, 2026-12-28)."""
     case = _subnormal_case()
     result = numpy_ref.run(**case)
     assert (0 < result.grid_capacity[:, 4]).all() and (result.grid_capacity[:, 4] <= np.finfo(np.float32).tiny).all()
     np.testing.assert_array_equal(result.grid_temperature_new[:, 4], case['grid_temperature'][:, 4])
     np.testing.assert_array_equal(result.slot_heat[:, 1, 3], 0)
+    np.testing.assert_array_equal(result.slot_conduction[:, 1, 3], 0)
+    np.testing.assert_array_equal(result.conduction_heat[:, 4], 0)
+    assert np.abs(result.slot_conduction[1:, 1]).max(axis=-1).min() > 1e-3  # env 0 has dt 0
     assert result.particle_heat[:, 1].any()
     for field in result:
         assert np.isfinite(field).all()
+    for total, terms in ((result.slot_conduction.sum(axis=-1, dtype=float), np.abs(result.slot_conduction).sum(-1)),
+                         (result.conduction_heat.sum(axis=-1, dtype=float), np.abs(result.conduction_heat).sum(-1)),
+                         (result.particle_heat.sum(axis=-1, dtype=float), np.abs(result.slot_heat).sum((-2, -1)))):
+        assert (np.abs(total) <= BOUND * (1 + terms)).all()
 
 
 @pytest.mark.simulator

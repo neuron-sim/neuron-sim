@@ -9,6 +9,8 @@ The stencil, the grid fields, the sampled velocity and the advected positions ar
 are not kept.
 """
 
+from functools import partial
+
 from neuron_sim import ops
 from neuron_sim.mpm.wiring import _transfers
 
@@ -27,7 +29,7 @@ _FIELDS = ('node_index', 'neighbor_valid', 'weight', 'updated', 'grid_mass', 'gr
 def run(step):
     """Return the frame at the end of the step."""
     frame = step.frame
-    transfer = ops.reference('mpm_domain_transfer')
+    transfer = partial(ops.run, 'mpm_domain_transfer', device=step.device)
 
     def call(row, rows):
         return transfer(frame.particle_position[rows], frame.particle_mass[rows], frame.particle_velocity[rows],

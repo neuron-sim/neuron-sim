@@ -86,8 +86,9 @@ def emit(cx, nphase):
         'interface_velocity', 'relative_velocity', 'particle_impulse', 'grid_impulse', 'supported'))
     count, width = weight.shape
     rows = grid_mass.shape[0]
-    active, inverse, velocity = _state(cx, mass, momentum, particles)
-    # a node at or below the smallest normal float32 is empty (mpm_grid_update.static.held): its reciprocal is inf
+    # a particle or a node at or below the smallest normal float32 is empty (mpm_grid_update.static.held): its
+    # reciprocal is inf
+    active, inverse, velocity = _state(cx, mass, momentum, particles, NODE_TINY)
     occupied, grid_inverse, grid_velocity = _state(cx, grid_mass, grid_momentum, phases, NODE_TINY)
     available = cx.select(occupied, grid_mass, 0.)
     cx.release(occupied)
@@ -116,9 +117,8 @@ def emit(cx, nphase):
         shares.append(share)
     for tile in (ordinal, basis, available, allowed):
         cx.release(tile)
-    zero = cx.binary('fill', total, 0.)
-    cx.issue('greater', supported, total, zero)
-    cx.release(zero)
+    # a total at or below the smallest normal float32 is no support (its reciprocal is inf)
+    cx.issue('gt', supported, total, NODE_TINY)
     normalization = prim_recip.emit_recip_or(cx, total, supported, 0.)
     cx.release(total)
     load = cx.binary('fill', grid_mass, 0.)

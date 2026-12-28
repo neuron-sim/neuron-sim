@@ -10,7 +10,7 @@ import numpy as np
 
 from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.runtime import conv as _conv
-from neuron_sim.mpm.thermal.mpm_phase_enthalpy.kernel import _execute, _inverse, _phase
+from neuron_sim.mpm.thermal.mpm_phase_enthalpy.kernel import _execute, _inverse, _material, _phase
 from neuron_sim.types import Binding, make_data_class
 
 BINDING = Binding('mpm_combined_heat_boundary', (
@@ -183,10 +183,7 @@ def _phase_params(cx, mass, props, active):
     lower = cx.binary('mul', capacity, solid)
     span = cx.binary('mul', capacity, width)
     cx.issue('add', span, span, latent)
-    positive = _positive(cx, span)
-    inv_span = _inverse(cx, span, positive)
-    cx.release(positive)
-    return capacity, (solid, width, latent, lower, span, inv_span, _inverse(cx, capacity, active))
+    return capacity, (solid, width, latent, lower, span, *_material(cx, capacity, span))
 
 
 def _goal(cx, target, free, capacity, solid, width, latent):

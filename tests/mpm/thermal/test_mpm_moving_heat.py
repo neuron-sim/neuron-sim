@@ -466,3 +466,34 @@ def test_non_finite_particle_leaves_only_itself_out(dtype, field, bad):
         np.testing.assert_array_equal(result.liquid_fraction[0, 1], still.liquid_fraction[0, 1])
     else:
         assert not np.isfinite(result.particle_temperature[0, 1])
+
+
+def _subnormal_capacity():
+    """Particle 1 of normal mass (2**-40 kg) in material 2, whose specific heat is 2**-90 J/kg/K: a heat capacity of
+    2**-130 J/K, below the smallest normal float32, liquid at 4 J and heated by the beam; material 2 has no latent
+    heat and coincident phase lines, so its span is 0. Particle 0 is the usual one."""
+    case = _kernel_case(particles=2, sources=1)
+    case["specific_heat"][2] = 2.**-90
+    case["material"][0, 1] = 2
+    case["mass"][0, 1] = 2.**-40
+    case["position"][0, :, 2] = [0, 1]
+    return case
+
+
+def test_reference_subnormal_capacity():
+    """A heat capacity at or below the smallest normal float32 has no reciprocal (``mpm_grid_update.static.held``,
+    ``mpm_phase_enthalpy._phase``): temperature 0 off the phase interval. The kernel's reciprocal overflowed: an
+    infinite temperature (test_kernel_subnormal_capacity checks the device, 2026-12-28)."""
+    result = run(**_subnormal_capacity())
+    for field in result:
+        assert np.isfinite(field).all()
+    assert result.particle_heat[0, 1] > 0
+    np.testing.assert_array_equal(result.particle_temperature[0, 1], 0)
+    np.testing.assert_array_equal(result.liquid_fraction[0, 1], 1)
+
+
+@pytest.mark.simulator
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+def test_kernel_subnormal_capacity(launch):
+    result = _kernel_check(launch, _subnormal_capacity())
+    np.testing.assert_array_equal(result.particle_temperature[0, 1], 0)

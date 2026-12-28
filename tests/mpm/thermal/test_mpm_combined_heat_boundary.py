@@ -566,3 +566,40 @@ def test_reference_subnormal_node_mass():
 def test_subnormal_node_mass(step):
     actual, _ = step(_subnormal_node())
     assert np.isfinite(actual.grid_temperature).all() and np.isfinite(actual.grid_temperature_new).all()
+
+
+def _subnormal_capacity():
+    """Material 1 (2**-120 J/kg/K) on particles 2 and 3 of 2**-10 and 2**-11 kg: its nodes hold normal masses
+    (2**-11 and 2**-10 kg) but heat capacities below the smallest normal float32, as do the two particles; node 1
+    receives a heat source of 2**-12 J. The latent heat (4 J/kg) keeps their phase spans normal; their enthalpy, 8
+    J/kg, is above it (liquid)."""
+    inputs = case()
+    inputs['mass'][0, 2:4] = [2.**-10, 2.**-11]
+    inputs['specific_heat'][0, 1] = 2.**-120
+    inputs['enthalpy'][0, 2:4] = [2.**-10 * 8, 2.**-11 * 8]
+    inputs['heat'][0, 1, 1] = [2.**-12, 0, 0, 0]
+    return inputs
+
+
+def test_reference_subnormal_capacity():
+    """A heat capacity at or below the smallest normal float32, of a node of normal mass or of a particle, has no
+    reciprocal (``mpm_phase_enthalpy._phase``, ``mpm_grid_update.static.held``): temperature 0 off the phase interval;
+    the heat still reaches the particles. The kernel's reciprocals of those capacities overflowed: infinite
+    temperatures (test_subnormal_capacity checks the device, 2026-12-28)."""
+    inputs = _subnormal_capacity()
+    result = run(**inputs)
+    tiny = np.finfo(np.float32).tiny
+    assert (result.grid_mass[0, :2, 1] > tiny).all() and (result.grid_mass[0, :2, 1] * 2.**-120 <= tiny).all()
+    for field in result:
+        assert np.isfinite(field).all()
+    np.testing.assert_array_equal(result.grid_temperature[0, :2, 1], 0)
+    np.testing.assert_array_equal(result.particle_temperature[0, 2:4], 0)
+    assert (result.particle_heat[0, 2:4] > 0).all()
+    np.testing.assert_array_equal(result.liquid_fraction[0, 2:4], 1)
+
+
+@pytest.mark.simulator
+def test_subnormal_capacity(step):
+    actual, _ = step(_subnormal_capacity())
+    np.testing.assert_array_equal(actual.grid_temperature[0, :2, 1], 0)
+    np.testing.assert_array_equal(actual.particle_temperature[0, 2:4], 0)

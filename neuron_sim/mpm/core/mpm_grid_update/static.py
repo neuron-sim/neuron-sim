@@ -51,8 +51,9 @@ reciprocal finite. Without ``mpm_mass_floor`` (0), a node of normal but small ma
 overflow on every device, reference included: that is the instability the floor above removes. The same rule
 holds for the other node quantities the operators invert: a node heat capacity (the thermal operators and the
 heat exchanges of the couplings), a node phase mass or species stock (``mpm_species_transport``,
-``mpm_species_partition``), a slot weight sum and squared singular value (``mpm_gradient_fit``), and the grid mass
-of the transfers, moving grids and coupling exchanges.
+``mpm_species_partition``), a slot weight and rank cutoff (``mpm_gradient_fit``, in units of the stencil's reach),
+a particle weight total (``mpm_adaptive_transfer``, ``mpm_directional_heat``), a particle mass (``sph_mpm_drag``),
+and the grid mass of the transfers, moving grids and coupling exchanges.
 
 Settings
 --------

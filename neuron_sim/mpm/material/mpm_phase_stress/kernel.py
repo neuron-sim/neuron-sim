@@ -5,6 +5,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.primitives.vector_math import kernel as _math
 from neuron_sim.mpm.core.mpm_particle_to_grid import _sum_particles, execute_ops
@@ -52,8 +53,12 @@ def _phase(cx, valid, zero, one):
     capacity = cx.binary('mul', mass, heat)
     fusion = cx.binary('mul', mass, latent)
     width = cx.binary('sub', upper, lower)
-    for value in (mass, heat, capacity):
+    for value in (mass, heat):
         _require(cx, valid, cx.binary('greater', value, zero))
+    # a capacity or a span at or below the smallest normal float32 is none (mpm_grid_update.static.held, the
+    # reference's mpm_phase_enthalpy._phase): its reciprocal is inf; no capacity is an invalid particle, no span a
+    # span of 0
+    _require(cx, valid, cx.binary('gt', capacity, NODE_TINY))
     for value in (width, latent, fields['solid_bulk'], fields['shear_modulus'], fields['liquid_bulk'],
                   fields['viscosity']):
         _require(cx, valid, cx.binary('ge', value, 0.))
@@ -64,7 +69,8 @@ def _phase(cx, valid, zero, one):
     cx.issue('add', span, span, fusion)
     excess = cx.binary('mul', capacity, lower)
     cx.issue('sub', excess, energy, excess)
-    positive = cx.binary('greater', span, zero)
+    positive = cx.binary('gt', span, NODE_TINY)
+    cx.issue('mul', span, span, positive)
     inverse = _inverse(cx, span, positive)
     fraction = fields['liquid_fraction']
     cx.issue('mul', fraction, excess, inverse)

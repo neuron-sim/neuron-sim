@@ -37,10 +37,11 @@ READS = ()
 def run(step, reference_porosity, reference_permeability, porosity_min, porosity_max, viscosity):
     frame = step.frame
     material = frame.material_id
-    result = ops.reference('mpm_porosity_evolution')(
-        frame.particle_mass, frame.particle_velocity, material, frame.node_index, frame.weight, step.nnode,
-        frame.reference_volume, frame.volume_ratio, reference_porosity, reference_permeability, porosity_min,
-        porosity_max, viscosity, step.dt, step.active, frame.neighbor_valid)
+    result = ops.run(
+        'mpm_porosity_evolution', frame.particle_mass, frame.particle_velocity, material, frame.node_index,
+        frame.weight, step.nnode, frame.reference_volume, frame.volume_ratio, reference_porosity,
+        reference_permeability, porosity_min, porosity_max, viscosity, step.dt, step.active, frame.neighbor_valid,
+        device=step.device)
     porosity, mass, momentum, impulse = result[0], result[5], result[6], result[7]
     step.phases = Phases(material, mass, _phases.solve(step, mass, momentum + impulse))
     step.set(porosity=porosity)

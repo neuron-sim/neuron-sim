@@ -25,12 +25,12 @@ READS = ()
 
 def run(step, specific_heat, thermal_pressure_coefficient, reference_pressure=0, reference_temperature=0):
     frame = step.frame
-    result = ops.reference('mpm_pressure_work')(
-        frame.particle_mass, frame.reference_volume * frame.previous_volume_ratio,
+    result = ops.run(
+        'mpm_pressure_work', frame.particle_mass, frame.reference_volume * frame.previous_volume_ratio,
         frame.reference_volume * frame.volume_ratio, frame.specific_energy, specific_heat, frame.reference_volume,
         frame.bulk_modulus, thermal_pressure_coefficient, frame.node_index, frame.weight_gradient, step.active,
         frame.neighbor_valid, step.nnode, reference_pressure=reference_pressure,
-        reference_temperature=reference_temperature)
+        reference_temperature=reference_temperature, device=step.device)
     step.force = step.force + result.grid_force
     step.set(specific_energy=result.specific_energy, previous_volume_ratio=frame.volume_ratio.copy())
     step.add(pressure=result.pressure)

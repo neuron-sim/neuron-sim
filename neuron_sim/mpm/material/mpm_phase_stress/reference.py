@@ -4,6 +4,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import held
 from neuron_sim.mpm.thermal.mpm_phase_enthalpy.reference import _phase
 from neuron_sim.mpm.thermal.mpm_thermoelastic.reference import _det
 
@@ -41,6 +42,9 @@ def run(mass, specific_heat, solidus, liquidus, latent_heat, enthalpy, deformati
     append (3,3), node IDs and masks append a slot axis, spatial gradients append xyz
     after slots. Grid forces are (env, nnode, 3). F sets real precision. Invalid
     particles preserve history and emit zeros; missing neighbors only suppress force.
+    A heat capacity m c at or below the smallest normal number of the dtype makes the
+    particle invalid, as a capacity of 0 (``mpm_grid_update.static.held``: its
+    reciprocal is inf on the device); the phase span follows mpm_phase_enthalpy.
     """
     dtype = deformation_gradient.dtype
     identity = np.eye(3, dtype=dtype)
@@ -63,7 +67,7 @@ def run(mass, specific_heat, solidus, liquidus, latent_heat, enthalpy, deformati
         capacity = mass * heat
         fusion = mass * latent
         valid &= ((mass > 0) & (heat > 0) & (lower <= upper) & (latent >= 0)
-                  & np.isfinite(capacity) & (capacity > 0) & np.isfinite(fusion)
+                  & np.isfinite(capacity) & held(capacity) & np.isfinite(fusion)
                   & (solid >= 0) & (shear >= 0) & (liquid >= 0) & (dynamic >= 0)
                   & (ratio > 0) & (volume > 0) & np.isfinite(volume))
         temperature = np.zeros_like(mass)

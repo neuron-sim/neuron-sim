@@ -238,11 +238,12 @@ def test_node_bounds(node):
 
 
 def _inputs(nenv):
-    from neuron_sim.mpm.material.mpm_phase_stress import kernel as device
+    """The kernel's inputs (its reads: the reference's parameters but ``nnode``), without importing the kernel."""
+    import inspect
 
     rng = np.random.default_rng(136)
     shape = (nenv, 6)
-    values = {name: np.ones(shape, np.float32) for name in device.BINDING.reads}
+    values = {name: np.ones(shape, np.float32) for name in inspect.signature(run).parameters if name != 'nnode'}
     for name, row in dict(mass=[1, 2, 1, 2, 1, 1], specific_heat=[2, 1, 2, 1, 2, 2],
                           solidus=2, liquidus=[4, 2, 4, 4, 2, 4], latent_heat=[4, 4, 4, 0, 0, 4],
                           enthalpy=[1, 6, 8, 7, 4, 15], shear_modulus=2.5, solid_bulk=4.,
@@ -428,3 +429,35 @@ def test_melt_refreeze_reload(launch):
             assert result.has_reference.all()
             np.testing.assert_array_equal(result.stress, 0)
     np.testing.assert_array_equal(result.stress[..., 0, 1], .625)
+
+
+def _subnormal():
+    """Particle 3: a heat capacity of 2**-130 J/K (2**-40 kg, 2**-90 J/kg/K), below the smallest normal float32.
+    Particle 4: a normal capacity (2**-120 J/K) whose phase span over 2**-10 K without latent heat is 2**-130 J, with
+    an enthalpy 2**-131 J above its solidus."""
+    values = _inputs(7)
+    values['mass'][:, 3], values['specific_heat'][:, 3] = 2.**-40, 2.**-90
+    values['mass'][:, 4], values['specific_heat'][:, 4] = 2.**-60, 2.**-60
+    values['liquidus'][:, 4] = 2 + 2.**-10
+    values['enthalpy'][:, 4] = 2.**-119 + 2.**-131
+    return values
+
+
+def test_reference_subnormal_capacity_and_span():
+    """A heat capacity at or below the smallest normal float32 makes the particle invalid, as a capacity of 0; such a
+    phase span is 0 (``mpm_grid_update.static.held``, ``mpm_phase_enthalpy._phase``), so particle 4 is liquid at its
+    sensible temperature. The kernel's reciprocals of both overflowed: infinite temperature and fraction
+    (test_subnormal_capacity_and_span checks the device, 2026-12-28)."""
+    result = run(**_subnormal(), nnode=3)
+    assert not result.valid[:, 3].any() and result.valid[:, 4].all()
+    np.testing.assert_array_equal(result.liquid_fraction[:, 4], 1)
+    np.testing.assert_array_equal(result.particle_temperature[:, 4], np.float32(2 + 2.**-11))
+    for field in result:
+        assert np.isfinite(field).all()
+
+
+@pytest.mark.simulator
+@pytest.mark.filterwarnings('error::RuntimeWarning')
+def test_subnormal_capacity_and_span(launch):
+    result = _check(launch, _subnormal())
+    assert not result.valid[:, 3].any() and result.valid[:, 4].all()

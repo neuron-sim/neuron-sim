@@ -26,9 +26,10 @@ READS = ()
 def run(step, direction, wall_velocity, enabled):
     frame = step.frame
     dtype = frame.grid_mass.dtype
-    result = ops.reference('mpm_velocity_constraints')(
-        frame.grid_mass, frame.grid_mass[..., None] * step.velocity, np.asarray(direction, dtype),
-        np.asarray(wall_velocity, dtype), environment_table(enabled, len(frame.grid_mass), np.bool_, 3),
-        frame.node_index, frame.weight, step.active, frame.neighbor_valid)
+    result = ops.run(
+        'mpm_velocity_constraints', frame.grid_mass, frame.grid_mass[..., None] * step.velocity,
+        np.asarray(direction, dtype), np.asarray(wall_velocity, dtype),
+        environment_table(enabled, len(frame.grid_mass), np.bool_, 3), frame.node_index, frame.weight, step.active,
+        frame.neighbor_valid, device=step.device)
     step.velocity = result.velocity
     step.add(impulse=result.impulse)

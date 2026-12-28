@@ -24,15 +24,24 @@ class PhaseEnthalpy(NamedTuple):
 
 
 def _phase(enthalpy, capacity, solidus, liquidus, latent):
+    """Temperature and liquid fraction of total enthalpy ``m (c T + L f)`` (``capacity`` m c, ``latent`` m L).
+
+    A heat capacity, or a span ``m c (liquidus - solidus) + m L``, at or below the smallest normal number of the
+    dtype has no reciprocal (``mpm_grid_update.static.held``; it is inf on the device): off the phase interval the
+    temperature (sensible heat over capacity) of such a capacity is 0, as of a capacity of 0, while on the interval
+    it is ``solidus + width f`` as for any capacity; such a span is 0 (liquid above ``m c`` solidus).
+    """
     lower = capacity * solidus
     width = liquidus - solidus
     span = capacity * width + latent
+    span = np.where(held(span), span, 0)
+    capable = held(capacity)
     excess = enthalpy - lower
     fraction = np.divide(excess, span, out=(excess > 0).astype(capacity.dtype), where=span > 0)
     fraction = np.clip(fraction, 0, 1)
     sensible = enthalpy - latent * fraction
-    temperature = np.divide(sensible, capacity, out=np.zeros_like(capacity), where=capacity > 0)
-    inside = (excess >= 0) & (excess <= span) & (capacity > 0)
+    temperature = np.divide(sensible, capacity, out=np.zeros_like(capacity), where=capable)
+    inside = (excess >= 0) & (excess <= span)
     return np.where(inside, solidus + width * fraction, temperature), fraction
 
 

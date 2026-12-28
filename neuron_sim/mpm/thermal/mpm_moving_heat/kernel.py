@@ -5,6 +5,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.primitives.prim_recip import emit_recip
 from neuron_sim.types import Binding
@@ -139,7 +140,10 @@ def _phase(cx, active, index):
     excess = cx.binary("mul", capacity, lower)
     cx.issue("sub", excess, energy, excess)
     zero = cx.binary("fill", span, 0.)
-    positive = cx.binary("greater", span, zero)
+    # a span or a capacity at or below the smallest normal float32 is none (mpm_grid_update.static.held, the
+    # reference's mpm_phase_enthalpy._phase): its reciprocal is inf; such a span is 0, such a capacity has reciprocal 0
+    positive = cx.binary("gt", span, NODE_TINY)
+    cx.issue("mul", span, span, positive)
     safe = cx.select(positive, span, 1.)
     inverse = _inverse(cx, safe)
     cx.release(safe)
@@ -165,12 +169,16 @@ def _phase(cx, active, index):
     cx.release(outside)
     cx.issue("mul", latent, latent, fraction)
     cx.issue("sub", energy, energy, latent)
-    inverse = _inverse(cx, capacity)
+    capable = cx.binary("gt", capacity, NODE_TINY)
+    safe = cx.select(capable, capacity, 1.)
+    inverse = _inverse(cx, safe)
+    cx.release(safe)
+    cx.issue("mul", inverse, inverse, capable)
     cx.issue("mul", temperature, energy, inverse)
     cx.issue("mul", width, width, fraction)
     cx.issue("add", lower, lower, width)
     cx.issue("copy_if", temperature, lower, nonnegative)
-    for tile in (*params, energy, inverse, nonnegative):
+    for tile in (*params, energy, inverse, nonnegative, capable):
         cx.release(tile)
 
 

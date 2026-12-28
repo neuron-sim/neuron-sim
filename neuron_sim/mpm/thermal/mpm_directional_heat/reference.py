@@ -54,7 +54,12 @@ def run(grid_temperature, mass, specific_heat, temperature, valid, node_index, w
     throughout. Boundary heat includes any initial reset and thermostat work.
     A node whose capacity is at or below the smallest normal number of the dtype
     is empty (``mpm_grid_update.static.held``: its reciprocal is inf on the
-    device): it keeps its temperature and returns no heat to its particles.
+    device): it keeps its temperature and returns no heat to its particles, and
+    it is left out of the conduction stencil, whose weights and gradients are
+    renormalised over the slots of occupied nodes (the slot conduction of a
+    particle then still sums to zero, so conduction conserves energy). A
+    particle whose weight total (of all its slots, or of those conduction
+    slots) is at or below that number has no support (of either kind).
     The caller supplies a stable scalar or per-environment explicit step.
     A particle whose temperature, mass or specific heat is not finite takes no
     part, as in mpm_heat_transfer: it adds no capacity or conduction, gets no
@@ -88,14 +93,13 @@ def run(grid_temperature, mass, specific_heat, temperature, valid, node_index, w
     axes, tensor = _material(deformation_gradient, reference_axes, conductivity, active)
 
     support = active[..., None] & neighbor_valid & (weight > 0)
+    support &= held(np.where(support, weight, 0).sum(axis=-1))[..., None]
     env, particle, _ = np.nonzero(support)
     node = node_index[support]
     if np.any(node < 0) or np.any(node >= grid_temperature.shape[1]):
         raise IndexError('active slot outside grid')
     total = np.where(support, weight, 0).sum(axis=-1)[env, particle]
     fraction = weight[support] / total
-    grad_sum = np.where(support[..., None], weight_gradient, 0).sum(axis=-2)
-    gradient = (weight_gradient[support] - fraction[:, None] * grad_sum[env, particle]) / total[:, None]
     share = fraction * (mass[env, particle] * specific_heat[env, particle])
     capacity = np.zeros_like(grid_temperature)
     np.add.at(capacity, (env, node), share)
@@ -110,13 +114,26 @@ def run(grid_temperature, mass, specific_heat, temperature, valid, node_index, w
     target = grid_temperature if fixed_temperature is None else np.asarray(fixed_temperature, dtype=dtype)
     source = np.where(fixed, target, grid_temperature)
 
+    # the conduction stencil: the slots of occupied nodes, renormalised
+    conduct = np.zeros_like(support)
+    conduct[support] = occupied[env, node]
+    conduct &= held(np.where(conduct, weight, 0).sum(axis=-1))[..., None]
+    joined = conduct[support]
+    near = np.where(conduct, weight, 0).sum(axis=-1)[env, particle]
+    near_fraction = np.divide(weight[support], near, out=np.zeros_like(near), where=joined)
+    grad_sum = np.where(conduct[..., None], weight_gradient, 0).sum(axis=-2)
+    gradient = np.zeros_like(weight_gradient[support])
+    gradient[joined] = ((weight_gradient[support] - near_fraction[:, None] * grad_sum[env, particle])[joined]
+                        / near[joined, None])
+
     grad_temp = np.zeros((*mass.shape, 3), dtype=dtype)
     baseline = np.zeros_like(mass)
-    first = np.ones(env.shape, dtype=bool)
-    first[1:] = (env[1:] != env[:-1]) | (particle[1:] != particle[:-1])
-    baseline[env[first], particle[first]] = source[env[first], node[first]]
-    difference = source[env, node] - baseline[env, particle]
-    np.add.at(grad_temp, (env, particle), difference[:, None] * gradient)
+    ce, cp, cn = env[joined], particle[joined], node[joined]
+    first = np.ones(ce.shape, dtype=bool)
+    first[1:] = (ce[1:] != ce[:-1]) | (cp[1:] != cp[:-1])
+    baseline[ce[first], cp[first]] = source[ce[first], cn[first]]
+    difference = source[ce, cn] - baseline[ce, cp]
+    np.add.at(grad_temp, (ce, cp), difference[:, None] * gradient[joined])
     flux = -(tensor @ grad_temp[..., None])[..., 0]
     scale = step[env] * volume[env, particle] * ratio[env, particle]
     local = np.zeros_like(weight)

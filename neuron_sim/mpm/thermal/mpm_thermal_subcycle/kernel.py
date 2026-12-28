@@ -9,9 +9,10 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.mpm.thermal.mpm_thermal_boundary import kernel as boundary
-from neuron_sim.mpm.thermal.mpm_phase_enthalpy.kernel import _inverse, _phase
+from neuron_sim.mpm.thermal.mpm_phase_enthalpy.kernel import _inverse, _material, _phase
 from neuron_sim.mpm.thermal.mpm_thermal_boundary.kernel import _expand, _positive, _sum, _vector
 from neuron_sim.types import Binding, make_data_class
 
@@ -96,8 +97,11 @@ def _stencil(cx, active, capacity, nodes):
     cx.release(inverse)
     grid = cx.temp(nodes, 1)
     _scatter(cx, index, amount, grid)
-    occupied = _positive(cx, grid)
+    # a node capacity at or below the smallest normal float32 is empty (mpm_grid_update.static.held): its reciprocal
+    # is inf; it returns no heat (ratio 0)
+    occupied = _positive(cx, grid, NODE_TINY)
     inv_grid = _inverse(cx, grid, occupied)
+    cx.issue('mul', inv_grid, inv_grid, occupied)
     cx.release(grid)
     ratio = _gather(cx, index, inv_grid)
     cx.issue('mul', ratio, ratio, amount)
@@ -197,7 +201,7 @@ def emit(cx, model):
     lower = cx.binary('mul', capacity, solid)
     span = cx.binary('mul', capacity, width)
     cx.issue('add', span, span, latent)
-    material = solid, width, latent, lower, span, _reciprocal(cx, span), _inverse(cx, capacity, active)
+    material = solid, width, latent, lower, span, *_material(cx, capacity, span)
     inv_width = _reciprocal(cx, width)
     stencil = _stencil(cx, active, capacity, prod(model.grid_shape))
     duration = _sum(cx, fields['substep_dt'])

@@ -36,10 +36,10 @@ def run(step, branch_modulus, relaxation_time, temperature_knots, shift_factors,
     index, valid, (lame, shear), (branch, time, knots, factors) = _materials.rows(
         frame.material_id, step.active, (frame.lame_lambda, frame.shear_modulus),
         ((branch_modulus, 2), (relaxation_time, 2), (temperature_knots, 2), (shift_factors, 2)))
-    result = ops.reference('mpm_thermo_visco')(
-        frame.deformation_gradient, frame.branch_strain, frame.reference_volume, index, lame, shear, branch, time,
-        frame.temperature, knots, factors, step.dt, frame.node_index, frame.weight_gradient, valid,
+    result = ops.run(
+        'mpm_thermo_visco', frame.deformation_gradient, frame.branch_strain, frame.reference_volume, index, lame, shear,
+        branch, time, frame.temperature, knots, factors, step.dt, frame.node_index, frame.weight_gradient, valid,
         frame.neighbor_valid, reference_temperature, expansion_coefficient, frame.reference_axes,
-        reduced_time=frame.reduced_time, nnode=step.nnode)
+        reduced_time=frame.reduced_time, nnode=step.nnode, device=step.device)
     step.set(branch_strain=result.internal_strain, reduced_time=result.reduced_time)
     return frame.piola, result.kirchhoff, result.slot_force, result.grid_force, result.valid

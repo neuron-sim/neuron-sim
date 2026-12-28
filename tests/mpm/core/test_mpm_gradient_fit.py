@@ -198,11 +198,23 @@ def test_joint_lstsq(dtype, nenv):
 
 
 CASES = [('affine', 1), ('plane', 7), ('line', 7), ('empty', 1), ('boundary', 7), ('truncated', 7),
-         ('noisy', 129), ('mixed', 129), ('subnormal', 7), ('underflow', 7)]
+         ('noisy', 129), ('mixed', 129), ('subnormal', 7), ('underflow', 7), ('cell', 7)]
 TINY = np.finfo(np.float32).tiny
 
 
-def frame(case, nenv):
+def frame(case, nenv, unit=2.**-12):
+    if case == 'cell':
+        # the noisy fit on cells of ``unit`` m, particle 0 with slot weights 2**-106 next to its anchor's 1 and
+        # particle 3 with weights 2**-53 times smaller on six of its slots: in units of the cell, particle 0's rank
+        # cutoff squared is below the smallest normal float32 (no gradient support); particle 3's is normal, and the
+        # relative cutoff leaves it the one direction of its two heavy slots. Before 2026-12-28 the floor was taken
+        # in m**2, and gradual underflow gave particle 0 rank 0 or 1, differently on the two devices.
+        data = frame('noisy', nenv)
+        data.weight[:, 0, 1:] = 2.**-106
+        data.weight[:, 3, 2:] *= 2.**-53
+        for name in ('grid_position', 'position', 'grid_velocity'):
+            setattr(data, name, getattr(data, name) * np.float32(unit))
+        return data
     env = np.arange(nenv)
     grid = np.tile(np.array(list(product([0, 1], repeat=3)), np.float32), (nenv, 1, 1))
     index = np.tile(np.arange(8, dtype=np.int32), (nenv, 4, 1))
@@ -359,6 +371,27 @@ def test_reference_subnormal_weight(case):
         assert result.neighbor_valid[:, 0].all()
     np.testing.assert_array_equal(result.rank[:, 0], 0)
     for field in result:
+        assert np.isfinite(field).all()
+
+
+def test_reference_cell_unit():
+    """The rank decision is made in units of the stencil's reach, so it does not depend on the length unit: the
+    'cell' case on 2**-12 m and on 1 m cells (every length a power of two apart, exact) gives the same ranks and
+    the same velocity gradient. Particle 0, whose weights next to its anchor are 2**-106, has no gradient support
+    (its rank cutoff squared would be subnormal); particles 1 and 2 keep rank 3, particle 3 rank 1."""
+    results = []
+    for unit in (2.**-12, 1.):
+        data = frame('cell', 7, unit)
+        results.append(mpm_gradient_fit(data.position, data.grid_position, data.grid_velocity, data.node_index,
+                                        data.weight, data.deformation_gradient, data.dt, data.particle_valid,
+                                        data.neighbor_valid))
+    small, large = results
+    np.testing.assert_array_equal(small.rank, large.rank)
+    np.testing.assert_array_equal(small.rank[:, 0], 0)
+    np.testing.assert_array_equal(small.rank[:, 1:], np.broadcast_to([3, 3, 1], (7, 3)))
+    np.testing.assert_array_equal(small.projector, large.projector)
+    np.testing.assert_array_equal(small.velocity_gradient, large.velocity_gradient)
+    for field in small:
         assert np.isfinite(field).all()
 
 

@@ -23,9 +23,10 @@ def sph_mpm_drag(particle_mass, particle_momentum, grid_mass, grid_momentum, nod
     Particle mass, validity and coupling region are (E,P); grid mass and
     phase_mask are (E,N,F). Momenta append xyz. Local node_index, weight
     and neighbor_valid are (E,P,S). Only enabled positive finite weights
-    and masses with finite momentum contribute; a node-phase of mass at or below
-    the smallest normal number of the dtype is empty
-    (``mpm_grid_update.static.held``: its reciprocal is inf on the device).
+    and masses with finite momentum contribute; a node-phase or a particle of mass
+    at or below the smallest normal number of the dtype is empty
+    (``mpm_grid_update.static.held``: its reciprocal is inf on the device), and a
+    particle whose total sum_k(w_ik M_k) is at or below it has no support.
     Repeated slots add.
 
     For node-phase j, normalize a_ij = w_ij M_j / sum_k(w_ik M_k).
@@ -57,7 +58,7 @@ def sph_mpm_drag(particle_mass, particle_momentum, grid_mass, grid_momentum, nod
     if not all(np.isfinite(value).all() and (value >= 0).all() for value in (drag, dt)):
         raise ValueError('drag and dt must be finite and nonnegative')
 
-    active = particle_valid & region & np.isfinite(particle_mass) & (particle_mass > 0)
+    active = particle_valid & region & np.isfinite(particle_mass) & held(particle_mass)
     active &= np.isfinite(particle_momentum).all(axis=-1)
     slots = np.nonzero(active[..., None] & neighbor_valid & np.isfinite(weight) & (weight > 0))
     nodes = node_index[slots]
@@ -72,13 +73,13 @@ def sph_mpm_drag(particle_mass, particle_momentum, grid_mass, grid_momentum, nod
     amount = weight[slots][link] * grid_mass[grid]
     total = np.zeros_like(particle_mass)
     np.add.at(total, particle, amount)
-    share = np.divide(amount, total[particle], out=np.zeros_like(amount), where=total[particle] > 0)
+    supported = held(total)
+    share = np.divide(amount, total[particle], out=np.zeros_like(amount), where=supported[particle])
     load = np.zeros_like(grid_mass)
     np.add.at(load, grid, share)
     response = np.zeros_like(particle_mass)
     np.add.at(response, particle, share * load[grid] / grid_mass[grid])
 
-    supported = total > 0
     velocity = np.zeros_like(particle_momentum)
     velocity[supported] = particle_momentum[supported] / particle_mass[supported, None]
     node_velocity = grid_momentum[grid] / grid_mass[grid][:, None]

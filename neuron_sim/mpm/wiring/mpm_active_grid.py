@@ -18,6 +18,8 @@ the stencil (dense node indices), the grid fields, the velocity and the position
 advanced. The table's own mass, momentum, velocity and slot rows are not kept.
 """
 
+from functools import partial
+
 import numpy as np
 
 from neuron_sim import ops
@@ -57,7 +59,7 @@ def _dense(result, nnode, shape):
 def run(step, capacity):
     """Return the frame at the end of the step."""
     frame = step.frame
-    domain = ops.reference('mpm_domain_transfer')
+    domain = partial(ops.run, 'mpm_domain_transfer', device=step.device)
 
     def call(row, rows):
         return domain(frame.particle_position[rows], frame.particle_mass[rows], frame.particle_velocity[rows],
@@ -66,9 +68,9 @@ def run(step, capacity):
     stencil = _transfers.per_environment(step, call, _STENCIL)
     shape = tuple(int(size) for size in step.layout.grid_shape)
     coord = np.stack(np.unravel_index(stencil['node_index'].clip(min=0), shape), axis=-1)
-    result = ops.reference('mpm_active_grid')(
-        frame.particle_mass, frame.particle_velocity, frame.material_id, coord, stencil['weight'],
-        frame.particle_valid, stencil['neighbor_valid'], int(capacity), _previous(frame))
+    result = ops.run(
+        'mpm_active_grid', frame.particle_mass, frame.particle_velocity, frame.material_id, coord, stencil['weight'],
+        frame.particle_valid, stencil['neighbor_valid'], int(capacity), _previous(frame), device=step.device)
     moving = (result.node_index >= 0).any(axis=-1)
     stencil['grid_mass'], stencil['grid_momentum'], stencil['grid_velocity'] = _dense(result, step.nnode, shape)
     stencil['particle_velocity_new'] = result.particle_velocity_new

@@ -29,8 +29,9 @@ READS = ()
 def run(step, heat_fraction, specific_heat):
     frame = step.frame
     mass, energy = frame.particle_mass, frame.specific_energy
-    result = ops.reference('mpm_plastic_heat')(
-        step.start('plastic_strain'), frame.plastic_strain, frame.stress, frame.reference_volume * frame.volume_ratio,
-        heat_fraction, mass, _thermal.per_particle(specific_heat, mass), mass * energy, step.active,
-        frame.node_index, frame.weight, frame.neighbor_valid, np.asarray(step.layout.grid_shape, np.int64))
+    result = ops.run(
+        'mpm_plastic_heat', step.start('plastic_strain'), frame.plastic_strain, frame.stress,
+        frame.reference_volume * frame.volume_ratio, heat_fraction, mass, _thermal.per_particle(specific_heat, mass),
+        mass * energy, step.active, frame.node_index, frame.weight, frame.neighbor_valid,
+        np.asarray(step.layout.grid_shape, np.int64), device=step.device)
     step.set(specific_energy=np.divide(result.particle_energy, mass, out=energy.copy(), where=mass > 0))

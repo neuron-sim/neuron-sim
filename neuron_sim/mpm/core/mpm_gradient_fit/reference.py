@@ -26,11 +26,19 @@ def mpm_gradient_fit(position, grid_position, grid_velocity, node_index, weight,
     the smallest normal number of the dtype participate; valid means
     translation support, not necessarily full rank.
 
-    projector selects the observable spatial subspace of the centered weighted
-    design (singular values above max(3, count) * eps * largest, with a square
-    above the smallest normal number). L vanishes on its complement. The two
-    floors keep the device's reciprocals of the largest weight and of the
-    squared singular values finite (a subnormal one's reciprocal is inf). Residual is the weighted RMS Euclidean velocity error.
+    The fit is made in units of the stencil's reach (the largest centered
+    node distance, about the cell): the design is divided by it, so the
+    decisions below do not depend on the length unit. projector selects the
+    observable spatial subspace of that centered weighted design: singular
+    values above max(3, count) * eps * largest, provided the square of that
+    cutoff is above the smallest normal number of the dtype. Below it the
+    weight of the stencil relative to the cell is too small for the rank
+    decision to be made in normal numbers (gradual underflow decides it, and
+    the devices disagree), and the fit has no gradient support: rank 0, L 0.
+    L vanishes on the complement. The weight floor and that one keep the
+    device's reciprocals of the largest weight and of the squared singular
+    values finite (a subnormal one's reciprocal is inf). Residual is the
+    weighted RMS Euclidean velocity error.
     Empty support gives zero fit and unchanged F. Scalar or per-environment dt
     advances F by left multiplication with I + dt L, including partial fits.
     """
@@ -84,10 +92,13 @@ def mpm_gradient_fit(position, grid_position, grid_velocity, node_index, weight,
     origin, offset, distance = center(grid_position)
     reference, drift, change = center(grid_velocity)
     scale = np.sqrt(weights[..., None])
-    left, singular, axes = np.linalg.svd(scale * distance, full_matrices=False)
+    reach = np.abs(distance).max(axis=(1, 2))[:, None, None]
+    unit = np.divide(1, reach, out=np.zeros_like(reach), where=reach > tiny)
+    left, singular, axes = np.linalg.svd(scale * (distance * unit), full_matrices=False)
     size = np.maximum(3, mask.sum(axis=1, keepdims=True)).astype(dtype)
-    keep = (singular > size * np.finfo(dtype).eps * singular[:, :1]) & (singular**2 > tiny)
-    inverse = np.divide(1, singular, out=np.zeros_like(singular), where=keep)
+    cutoff = size * np.finfo(dtype).eps * singular[:, :1]
+    keep = (singular > cutoff) & (cutoff**2 > tiny)
+    inverse = np.divide(unit[:, :, 0], singular, out=np.zeros_like(singular), where=keep)
     slope = ((scale * change).swapaxes(1, 2) @ left * inverse[:, None, :]) @ axes
     result.rank[valid] = keep.sum(axis=1)
     result.projector[valid] = axes.swapaxes(1, 2) @ (keep[..., None] * axes)

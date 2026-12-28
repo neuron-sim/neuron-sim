@@ -13,6 +13,8 @@ particles), ``specific_energy``, ``pressure``; ``piola``, ``tau`` and ``slot_for
 Temperature (u / cv), density and work are not kept.
 """
 
+from functools import partial
+
 from neuron_sim import ops
 
 __all__ = ['CONSTANTS', 'OPTIONAL', 'READS', 'run']
@@ -25,7 +27,7 @@ READS = ()
 def run(step, specific_heat, gamma, external_heat=0):
     """Return ``(piola, tau, slot_force, grid_force, material_valid)`` of the stress stage."""
     frame = step.frame
-    gas = ops.reference('mpm_gas_energy')
+    gas = partial(ops.run, 'mpm_gas_energy', device=step.device)
     before = frame.reference_volume * frame.volume_ratio
     energy = frame.specific_energy
     result = gas(frame.particle_mass, before, before, energy, specific_heat, gamma, 0, frame.node_index,

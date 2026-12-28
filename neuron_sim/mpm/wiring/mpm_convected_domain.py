@@ -14,6 +14,8 @@ environment. The corners, ``weight_sum`` and the operator's own force-free grid 
 advection are not kept; ``reference_half_axes`` is not advanced.
 """
 
+from functools import partial
+
 from neuron_sim import ops
 from neuron_sim.mpm.wiring import _transfers
 
@@ -31,7 +33,7 @@ _FIELDS = ('node_index', 'neighbor_valid', 'weight', 'weight_gradient', 'grid_ma
 def run(step):
     """Write the convected stencil, grid mass and momentum; set ``Step.active``."""
     frame = step.frame
-    transfer = ops.reference('mpm_convected_domain')
+    transfer = partial(ops.run, 'mpm_convected_domain', device=step.device)
 
     def call(row, rows):
         return transfer(frame.particle_position[rows], frame.particle_mass[rows], frame.particle_velocity[rows],
