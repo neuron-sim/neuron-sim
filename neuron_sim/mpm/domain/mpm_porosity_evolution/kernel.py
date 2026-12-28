@@ -5,6 +5,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.primitives.prim_recip import emit_recip, emit_recip_or
 from neuron_sim.types import Binding, make_data_class
@@ -27,11 +28,17 @@ def _release_except(cx, resident, *retained):
         cx.release(_conv.Tile(slot, 0, rows, 0, width))
 
 
-def _positive(cx, value):
-    zero = cx.binary('fill', value, 0.)
+def _positive(cx, value, floor=0.):
+    zero = cx.binary('fill', value, floor)
     mask = cx.binary('greater', value, zero)
     cx.release(zero)
     return mask
+
+
+def _held(cx, value):
+    """Above the smallest normal float32 (mpm_grid_update.static.held): a node mass or bulk volume at or below it
+    counts as none, as its reciprocal would be inf."""
+    return _positive(cx, value, NODE_TINY)
 
 
 def _pores(cx, solid):
@@ -96,7 +103,7 @@ def _deposit(cx, live, solid, volume):
                 cx.release(part)
             cx.release(deposited)
         cx.release(total)
-    inverse = emit_recip_or(cx, bulk, _positive(cx, bulk), 0.)
+    inverse = emit_recip_or(cx, bulk, _held(cx, bulk), 0.)
     for name in ('grid_porosity', 'grid_permeability'):
         cx.issue('mul', fields[name], fields[name], inverse)
     return bulk, stencils
@@ -111,7 +118,7 @@ def _exchange(cx, bulk):
     fields = cx.fields
     op = cx.binary
     masses = [fields['grid_mass'].cols(phase) for phase in range(2)]
-    occupied = [_positive(cx, mass) for mass in masses]
+    occupied = [_held(cx, mass) for mass in masses]
     inverse = [emit_recip_or(cx, mass, mask, 0.) for mass, mask in zip(masses, occupied, strict=True)]
     heavier = op('greater', *masses)
     light = cx.select(heavier, masses[1], masses[0])

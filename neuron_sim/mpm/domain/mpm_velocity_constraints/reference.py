@@ -5,6 +5,7 @@ from typing import NamedTuple
 import numpy as np
 
 from neuron_sim.mpm.core.mpm_grid_to_particle.reference import mpm_grid_to_particle
+from neuron_sim.mpm.core.mpm_grid_update.static import held
 
 
 class Projection(NamedTuple):
@@ -30,7 +31,8 @@ def mpm_velocity_constraints(
 
     Rank and flags are per node. Redundant means dependent but consistent;
     conflicting nodes reject the whole update. Empty nodes ignore constraints,
-    retain momentum and have zero velocity. Reaction (env, boundary, 3) sums
+    retain momentum and have zero velocity; a node of mass at or below the
+    smallest normal number of the dtype is empty (``mpm_grid_update.static.held``). Reaction (env, boundary, 3) sums
     opposite impulses using minimum-norm multipliers for unit directions.
     Particle inputs follow mpm_grid_to_particle (PIC, no renormalization).
     """
@@ -44,7 +46,7 @@ def mpm_velocity_constraints(
     if enabled.ndim != 3 or enabled.shape[:2] != mass.shape or enabled.dtype != np.bool_:
         raise ValueError('expected boolean enabled on (env, node, boundary)')
 
-    occupied = mass > 0
+    occupied = held(mass)
     velocity = np.zeros_like(momentum)
     velocity[occupied] = momentum[occupied] / mass[occupied, None]
     impulse = np.zeros_like(momentum)

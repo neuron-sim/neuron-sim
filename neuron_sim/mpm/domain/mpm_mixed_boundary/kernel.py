@@ -12,7 +12,7 @@ import numpy as np
 
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.mpm.core.mpm_grid_to_particle import kernel as mpm_grid_to_particle
-from neuron_sim.mpm.core.mpm_grid_update.static import NODE_SHARE
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_SHARE, NODE_TINY
 from neuron_sim.primitives import prim_recip
 from neuron_sim.types import Binding, make_data_class
 
@@ -22,7 +22,6 @@ BINDING = Binding('mpm_mixed_boundary', ('position', 'mass', 'velocity', 'affine
                    'particle_position'))
 Transfer = namedtuple('Transfer', BINDING.writes)
 _LARGE = float(np.finfo(np.float32).max)  # the mass of a particle that did not scatter, for the lightest
-_TINY = float(np.finfo(np.float32).tiny)  # the smallest normal float32; its reciprocal is finite
 ParticleData = make_data_class(BINDING.reads + BINDING.writes)
 
 
@@ -226,7 +225,7 @@ def _scatter(cx, index, updated, relative):
     lightest = cx.temp(1, 1)
     _custom(cx, 'reduce_min', lightest, cx.select(updated, fields['mass'], _LARGE))
     floor = cx.binary('mul_rows', op('fill', mass, 1.), op('scale', lightest, NODE_SHARE))
-    held = op('mul', op('greater', mass, floor), op('ge', mass, _TINY))
+    held = op('mul', op('greater', mass, floor), op('gt', mass, NODE_TINY))  # at most NODE_TINY: empty, as node_floor
     inverse = _inverse(cx, cx.select(held, mass, 0.))
     for axis in range(3):
         velocity = fields['grid_velocity'].cols(axis)

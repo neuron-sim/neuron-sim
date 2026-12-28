@@ -9,6 +9,7 @@ import numpy as np
 
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.mpm.core.mpm_grid_to_particle.kernel import execute_ops
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.primitives.prim_recip import emit_recip
 from neuron_sim.primitives.prim_rsqrt import emit_rsqrt
 from neuron_sim.types import Binding
@@ -22,15 +23,21 @@ BINDING = Binding(
 )
 
 
-def _positive(cx, value):
-    zero = cx.binary("fill", value, 0.)
+def _positive(cx, value, floor=0.):
+    zero = cx.binary("fill", value, floor)
     result = cx.binary("greater", value, zero)
     cx.release(zero)
     return result
 
 
-def _inverse(cx, value, root=False):
-    active = _positive(cx, value)
+def _held(cx, value):
+    """Above the smallest normal float32 (mpm_grid_update.static.held): a node mass or heat capacity at or below it
+    counts as none, as its reciprocal would be inf."""
+    return _positive(cx, value, NODE_TINY)
+
+
+def _inverse(cx, value, root=False, floor=0.):
+    active = _positive(cx, value, floor)
     safe = cx.select(active, value, 1.)
     if root:
         inverse = emit_rsqrt(cx, safe, seed=lambda ctx, arg: ctx.binary("rsqrt_exact", arg), steps=0)
@@ -48,7 +55,7 @@ def _exchange(cx, first, second, heat, inverse, occupied):
     mass, capacity, limit = (fields[name] for name in ("mass", "capacity", "impulse_limit"))
     momentum, grid = fields["impulse"], fields["grid_velocity"]
     total = cx.binary("add", capacity.cols(first), capacity.cols(second))
-    active = _positive(cx, total)
+    active = _held(cx, total)
     enabled = _positive(cx, limit)
     cx.issue("mul", active, active, enabled)
     cx.release(enabled)
@@ -110,7 +117,7 @@ def _exchange(cx, first, second, heat, inverse, occupied):
     positive = _positive(cx, heat)
     cx.issue("mul", heat, heat, positive)
     cx.release(positive)
-    inv_total = _inverse(cx, total)
+    inv_total = _inverse(cx, total, floor=NODE_TINY)
     cx.release(total)
     for phase in (first, second):
         share = cx.binary("mul", capacity.cols(phase), inv_total)
@@ -173,8 +180,8 @@ def emit(cx):
     fields = cx.fields
     mass, momentum, grid = fields["mass"], fields["momentum"], fields["grid_velocity"]
     phases = mass.shape[1]
-    occupied = _positive(cx, mass)
-    inverse = _inverse(cx, mass)
+    occupied = _held(cx, mass)
+    inverse = _inverse(cx, mass, floor=NODE_TINY)
     impulse = fields["impulse"]
     cx.issue("fill", impulse, impulse, 0.)
     for col in range(3 * phases):
@@ -191,7 +198,7 @@ def emit(cx):
         cx.issue("sub", impulse.cols(col), impulse.cols(col), previous)
         cx.release(previous)
     cx.release(occupied)
-    inv_capacity = _inverse(cx, fields["capacity"])
+    inv_capacity = _inverse(cx, fields["capacity"], floor=NODE_TINY)
     cx.issue("mul", fields["temperature_delta"], phase_heat, inv_capacity)
     cx.release(inv_capacity)
     _feedback(cx, inverse)

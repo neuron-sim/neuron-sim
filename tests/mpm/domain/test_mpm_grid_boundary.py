@@ -26,7 +26,7 @@ def scalar_reference(position, mass, momentum, point, normal, wall_velocity, dis
     reaction = np.zeros_like(wall_velocity)
     for env, node in np.ndindex(mass.shape):
         weight = float(mass[env, node])
-        if not weight:
+        if not weight > np.finfo(mass.dtype).tiny:  # empty: no mass or subnormal (mpm_grid_update.static.held)
             continue
         current = momentum[env, node].tolist()
         for plane in range(enabled.shape[1]):
@@ -304,6 +304,41 @@ def nonfinite(launch):
     kernel_check(build(nnode=2, nplane=1), data, launch)
 
 
+def subnormal(launch):
+    """Subnormal node masses behind the plane (moving into it, at rest, the smallest subnormal) and one of exactly
+    the smallest normal mass: empty (``mpm_grid_update.static.held``), velocity 0, no contact. Before the rule the
+    kernel multiplied their momenta by a reciprocal that overflows: inf velocities, NaN (0 * inf) at rest, and NaN
+    impulses and reactions in every such environment (2026-12-28)."""
+    from neuron_sim.mpm.domain.mpm_grid_boundary.kernel import build
+
+    data = grid(4, 3, 1)
+    data.normal[:] = [0, 0, 1]
+    data.mass[:] = [[1e-40, 1, 2], [3e-39, 1, 2], [2.**-149, 1, 2], [np.finfo(np.float32).tiny, 1, 2]]
+    data.momentum[:, 0] = [[0, 2e-41, -1e-40], [0, 0, 0], [0, 0, -2.**-149], [0, 0, -np.finfo(np.float32).tiny]]
+    data.momentum[:, 1:, 2] = [-1, 3]
+    data.friction[:] = .5
+    _, velocity, impulse, reaction = kernel_check(build(nnode=3, nplane=1), data, launch)
+    for field in (velocity, impulse, reaction):
+        assert np.isfinite(field).all()
+    np.testing.assert_array_equal(velocity[:, 0], 0)
+    np.testing.assert_array_equal(impulse[:, 0], 0)
+    np.testing.assert_array_equal(reaction[:, 0], np.broadcast_to([0, 0, -1], (4, 3)))
+
+
+def test_reference_subnormal_mass(dtype):
+    """A node of mass at or below the smallest normal number of the dtype is empty: velocity 0, no contact."""
+    tiny = np.finfo(dtype).tiny
+    mass = np.array([[tiny / 2, tiny, 2 * tiny, 1]], dtype)
+    momentum = np.zeros((1, 4, 3), dtype)
+    momentum[0, :, 2] = -mass[0]
+    zeros = np.zeros((1, 1, 3), dtype)
+    inputs = (np.zeros((1, 4, 3), dtype), mass, momentum, zeros, np.array([[[0, 0, 1]]], dtype), zeros,
+              np.zeros((1, 1), dtype), np.zeros((1, 1), dtype), np.ones((1, 1), bool))
+    velocity, reaction = reference_check(*inputs)
+    np.testing.assert_array_equal(velocity, 0)  # the first two empty, the others stopped by the plane
+    np.testing.assert_array_equal(reaction[0, 0], [0, 0, -(dtype(2 * tiny) + dtype(1))])
+
+
 def simulate(kernel, args):
     return kernel.simulate_batch(*args)
 
@@ -387,3 +422,8 @@ def test_compiled_oblique(compiled):
 @pytest.mark.compiled
 def test_compiled_nonfinite(compiled):
     nonfinite(compiled)
+
+
+@pytest.mark.simulator
+def test_kernel_subnormal():
+    subnormal(simulate)

@@ -2,13 +2,16 @@
 
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import held
+
 
 def mpm_grid_boundary(position, mass, momentum, point, normal, wall_velocity, distance, friction, enabled):
     """Return momentum, velocity, node impulse and summed reaction per plane.
 
     Mass is (env, node); position, momentum and the first three outputs are
     (env, node, 3). Empty nodes retain momentum but have zero velocity and
-    impulse. Reaction is (env, plane, 3), in the same impulse units as momentum.
+    impulse: no mass, or a mass at or below the smallest normal number of the
+    dtype (``mpm_grid_update.static.held``). Reaction is (env, plane, 3), in the same impulse units as momentum.
 
     Point, nonzero outward normal and wall_velocity are (plane, 3); contact
     distance, Coulomb friction (both nonnegative) and boolean enabled are
@@ -19,7 +22,7 @@ def mpm_grid_boundary(position, mass, momentum, point, normal, wall_velocity, di
     shape = (mass.shape[0], normal.shape[-2])
     point, normal, wall_velocity = (np.broadcast_to(field, (*shape, 3)) for field in (point, normal, wall_velocity))
     distance, friction, enabled = (np.broadcast_to(field, shape) for field in (distance, friction, enabled))
-    occupied = mass > 0
+    occupied = held(mass)
     updated = momentum.copy()
     velocity = np.zeros_like(momentum)
     velocity[occupied] = momentum[occupied] / mass[occupied, None]

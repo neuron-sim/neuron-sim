@@ -5,6 +5,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.runtime.conv import Context, Kernel, execute_ops
 from neuron_sim.primitives.prim_recip import emit_recip
 from neuron_sim.types import Binding
@@ -16,7 +17,8 @@ def emit(cx, mass_floor=0.0):
     """The grid update on ``cx.fields``. A node whose mass is at most ``mass_floor`` (kg, a build constant rounded
     to float32 as the reference rounds it) takes no force: its velocity is ``momentum / mass + dt g`` (``static``
     explains the floor). With a floor above 0 this zeroes those rows of ``cx.fields["force"]`` in place, before any
-    other temporary is live, so the SBUF slots and peak are those of the build without a floor."""
+    other temporary is live, so the SBUF slots and peak are those of the build without a floor. A node at or below
+    ``static.NODE_TINY`` is empty (velocity 0), as in the reference."""
     mass, momentum, force, gravity, dt = (cx.fields[name] for name in BINDING.reads)
     velocity = cx.fields["velocity"]
     if mass_floor:
@@ -26,9 +28,10 @@ def emit(cx, mass_floor=0.0):
         for axis in range(3):
             cx.issue("mul", force.cols(axis), force.cols(axis), heavy)
         cx.release(heavy)
-    zero = cx.binary("fill", mass, 0.)
-    active = cx.binary("greater", mass, zero)
-    cx.release(zero)
+    # a node at or below the smallest normal float32 is empty (static.held): a subnormal mass's reciprocal is inf
+    tiny = cx.binary("fill", mass, NODE_TINY)
+    active = cx.binary("greater", mass, tiny)
+    cx.release(tiny)
     safe = cx.select(active, mass, 1.)
     inverse = emit_recip(cx, safe, seed=lambda ctx, value: ctx.binary("recip_exact", value), steps=0)
     cx.release(safe)

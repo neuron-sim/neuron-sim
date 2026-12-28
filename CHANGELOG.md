@@ -23,6 +23,24 @@ release is made.
   (`test_mpm_heat_transfer_after_term_on_simulator`, which also compares the temperature with the reference on the
   same stencil within 16 float32 eps of 1 + |value|). The chip file reruns that test on a NeuronCore; not yet run
   on a chip.
+- The `mpm_directional_heat` after term of `ns.mpm.Options(terms=...)` ran the NumPy references of
+  `mpm_directional_heat` and of `mpm_heat_transfer` (its nodal temperature) on the host on every device. Both now
+  run on the Sim's device: on `"simulator"` one build of each kernel per step and no reference call
+  (`test_mpm_directional_heat_after_term_on_simulator`, temperature within 16 float32 eps of 1 + |value| of the
+  references on the same stencil). The chip file reruns that test on a NeuronCore; not yet run on a chip.
+- The MPM step kernels (`mpm_step_entry` with and without fibres, `mpm_wide_step`, `mpm_stream_step`,
+  `mpm_elastic_step`, through `mpm_grid_update` and `mpm_grid_boundary`), the transfers `mpm_quadratic_transfer`,
+  `mpm_domain_transfer` and `mpm_convected_domain`, and `mpm_porosity_evolution`, `mpm_porous_region`,
+  `mpm_multimaterial`, `mpm_interface_dissipation`, `mpm_phase_exchange` and `mpm_velocity_constraints` on
+  `"simulator"` and `"trainium"`: a grid node (or phase, or heat capacity) with a subnormal mass got an infinite or
+  NaN velocity (or temperature change), because the kernel multiplies by a reciprocal that overflows, while the
+  reference divided. A node of mass at or below the smallest normal float32 (2**-126) is now empty on every device,
+  the reference included: velocity 0 (`mpm_grid_update.static.held`). Its weight on any particle heavier than
+  2**-57 kg is below 2**-69, so nothing else moves by more than rounding; the default mass floor already kept such
+  nodes from taking force. No instruction is added to the step kernels (the comparison reads the threshold instead
+  of 0); `mpm_multimaterial` takes two more. The reference of `mpm_porosity_evolution` also returned an undivided
+  sum for an empty bulk node instead of 0. Tested on cpu and the simulator; the chip files rerun the cases, not yet
+  run on a chip.
 - `mpm_mixed_boundary` and `mpm_periodic_transfer` on `"simulator"` and `"trainium"`: a grid node with a subnormal
   mass (a stencil that just reaches the node, light particles; 1.25e-43 kg in the clipped mixed-boundary case at
   spacing 0.1) got an infinite velocity, because the kernel multiplies the momentum by a reciprocal of the mass

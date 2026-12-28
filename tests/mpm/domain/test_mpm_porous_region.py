@@ -277,6 +277,13 @@ def _frame(case, count):
         data.node_index[:, 1, 1] = 2
     elif case == 'stationary':
         data.momentum.fill(0)
+    elif case == 'subnormal':
+        # subnormal node masses inside region 0 (moving, at rest, the smallest subnormal) and, in even environments,
+        # exactly the smallest normal mass: empty (mpm_grid_update.static.held); the kernel's reciprocal of them
+        # overflowed to inf and NaN velocities, impulses and particle velocities (2026-12-28)
+        data.mass[:, [0, 2, 3]] = [1e-40, 3e-39, 2.**-149]
+        data.momentum[:, [0, 2]] = [[1e-40, -1e-40, 5e-41], [0, 0, 0]]
+        data.mass[::2, 1] = np.finfo(np.float32).tiny
     elif case == 'tilted':
         data.rotation[:, 0] = [[0, .8, .6], [0, .6, -.8], [-1, 0, 0]]
         data.drag[:, 0] = [1.1, 2.2, 3.3]
@@ -361,7 +368,7 @@ def runner(request, tmp_path_factory):
         unchanged = np.all(expected[2] == 0, axis=-1)
         np.testing.assert_array_equal(updated[unchanged].view('u4'), data.momentum[unchanged].view('u4'))
         np.testing.assert_array_equal(impulse[unchanged], 0)
-        np.testing.assert_array_equal(velocity[data.mass == 0], 0)
+        np.testing.assert_array_equal(velocity[data.mass <= np.finfo(np.float32).tiny], 0)
         np.testing.assert_array_equal(particle[~data.particle_valid], 0)
         np.testing.assert_array_equal(reaction[~data.enabled], 0)
         np.testing.assert_array_equal(dissipation[~data.enabled], 0)
@@ -380,6 +387,7 @@ def runner(request, tmp_path_factory):
 @pytest.mark.parametrize('case', [
     'axis', 'rotated', 'tilted', 'comoving', 'zero_drag', 'zero_step', 'disabled', 'overlap', 'reverse',
     'empty', 'moving', 'departed', 'stencil', 'stationary', 'mixed', 'tail', 'boundary', 'fractional_mass',
+    'subnormal',
 ])
 def test_response(runner, case):
     count = 129 if case in ('tail', 'boundary') else (1 if case == 'axis' else 7)
@@ -395,3 +403,27 @@ def test_response(runner, case):
         assert not np.array_equal(result[0], runner(_frame('overlap', count))[0])
     if case == 'boundary':
         assert np.any(result[2][-1, 0])
+    if case == 'subnormal':
+        for value in result:
+            assert np.isfinite(value).all()
+        np.testing.assert_array_equal(result[2][:, [0, 2, 3]], 0)
+
+
+
+_READS = ('position', 'mass', 'momentum', 'center', 'half_extent', 'rotation', 'region_velocity', 'drag', 'enabled',
+          'time', 'dt', 'node_index', 'weight', 'particle_valid', 'neighbor_valid')
+
+
+def test_reference_subnormal_node_mass():
+    """A node of mass at or below the smallest normal number is empty (``mpm_grid_update.static.held``): velocity 0,
+    momentum kept, no impulse; the other nodes take their drag."""
+    data = _frame('subnormal', 2)
+    args = [getattr(data, name) for name in _READS]
+    args[9:11] = data.time[0], data.dt[0]
+    updated, velocity, impulse, *_ = reference(*args)
+    empty = data.mass <= np.finfo(np.float32).tiny  # 3 subnormal and 1 massless per environment, 1 smallest normal
+    assert empty.sum() == 9
+    np.testing.assert_array_equal(velocity[empty], 0)
+    np.testing.assert_array_equal(impulse[empty], 0)
+    np.testing.assert_array_equal(updated[empty], data.momentum[empty])
+    assert np.any(impulse[~empty])

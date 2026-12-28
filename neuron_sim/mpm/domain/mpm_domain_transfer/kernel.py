@@ -12,6 +12,7 @@ import numpy as np
 
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.mpm.core.mpm_grid_to_particle import kernel as mpm_grid_to_particle
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.mpm.core import mpm_particle_to_grid
 from neuron_sim.primitives.prim_recip import emit_recip_or
 from neuron_sim.types import Binding, make_data_class
@@ -153,7 +154,8 @@ def _scatter(cx, index, updated):
             cx.release(contribution)
     for tile in (matches, amount, mass, *speeds):
         cx.release(tile)
-    zero = cx.binary('fill', grid, 0.)
+    # a node at or below the smallest normal float32 is empty (mpm_grid_update.static.held): its reciprocal is inf
+    zero = cx.binary('fill', grid, NODE_TINY)
     occupied = cx.binary('greater', grid, zero)
     inverse = emit_recip_or(cx, grid, occupied, 0.)
     for axis in range(3):

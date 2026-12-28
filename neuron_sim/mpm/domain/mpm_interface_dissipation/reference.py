@@ -5,6 +5,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import held
 from neuron_sim.primitives.vector_math.reference import norm
 
 
@@ -28,7 +29,10 @@ def mpm_interface_dissipation(
     Mass and total heat capacity are (env, node, phase); momentum appends xyz.
     The nonnegative impulse cap broadcasts to (env, node). Isotropic drag stops
     at equal velocity. Split each kinetic loss in proportion to the two heat
-    capacities; skip pairs with no heat sink or either mass absent. pair_heat
+    capacities; skip pairs with no heat sink or either mass absent. A mass or
+    heat capacity at or below the smallest normal number of the dtype counts as
+    absent (``mpm_grid_update.static.held``: its reciprocal is inf on the
+    device): such a node has velocity 0 and no temperature change. pair_heat
     packs (0,1), (0,2), ..., (1,2), ... on its last axis in sweep order.
 
     Particle fields are (env, particle), with xyz for velocity and a slot axis
@@ -38,7 +42,7 @@ def mpm_interface_dissipation(
     limit = np.broadcast_to(np.asarray(impulse_limit, dtype=mass.dtype), mass.shape[:2])
     if not np.all(limit >= 0) or not np.all(capacity >= 0):
         raise ValueError('expected nonnegative impulse limit and heat capacity')
-    occupied = mass > 0
+    occupied = held(mass)
     updated = momentum.copy()
     grid_velocity = np.zeros_like(momentum)
     grid_velocity[occupied] = momentum[occupied] / mass[occupied, None]
@@ -47,7 +51,7 @@ def mpm_interface_dissipation(
     phase_heat = np.zeros_like(capacity)
     for pair, (first, second) in enumerate(combinations(range(phases), 2)):
         total = capacity[..., first] + capacity[..., second]
-        env, node = np.nonzero(occupied[..., first] & occupied[..., second] & (total > 0) & (limit > 0))
+        env, node = np.nonzero(occupied[..., first] & occupied[..., second] & held(total) & (limit > 0))
         left, right = (env, node, first), (env, node, second)
         relative = grid_velocity[left] - grid_velocity[right]
         speed = norm(relative)
@@ -73,7 +77,7 @@ def mpm_interface_dissipation(
     impulse = np.zeros_like(momentum)
     impulse[occupied] = updated[occupied] - momentum[occupied]
     delta = np.zeros_like(capacity)
-    np.divide(phase_heat, capacity, out=delta, where=capacity > 0)
+    np.divide(phase_heat, capacity, out=delta, where=held(capacity))
     env, particle, slot = np.nonzero(particle_valid[..., None] & neighbor_valid & (weight > 0))
     node = node_index[env, particle, slot]
     phase = material[env, particle]

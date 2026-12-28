@@ -5,9 +5,10 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.primitives.vector_math.kernel import emit_dot3
-from neuron_sim.primitives.prim_recip import emit_recip
+from neuron_sim.primitives.prim_recip import emit_recip, emit_recip_or
 from neuron_sim.primitives.prim_rsqrt import emit_rsqrt
 from neuron_sim.types import Binding
 
@@ -115,10 +116,13 @@ def _contact(cx):
     fields = cx.fields
     mass, momentum = fields['grid_mass'], fields['momentum']
     impulse, grid = fields['impulse'], fields['grid_velocity']
-    occupied = _positive(cx, mass)
-    safe = cx.select(occupied, mass, 1.)
-    inverse = emit_recip(cx, safe, seed=lambda ctx, value: ctx.binary('recip_exact', value), steps=0)
-    cx.release(safe)
+    # a phase mass at or below the smallest normal float32 is absent (mpm_grid_update.static.held): its reciprocal is
+    # inf; an absent phase's reciprocal is 0, so its velocity is 0 also where its momentum is not
+    tiny = cx.binary('fill', mass, NODE_TINY)
+    occupied = cx.binary('greater', mass, tiny)
+    cx.release(tiny)
+    inverse = emit_recip_or(cx, mass, occupied, 0., seed=lambda ctx, value: ctx.binary('recip_exact', value),
+                            steps=0)
     for phase in range(2):
         _scale3(cx, grid.cols(3 * phase, 3), momentum.cols(3 * phase, 3), inverse.cols(phase))
     relative = cx.binary('sub', grid.cols(0, 3), grid.cols(3, 3))

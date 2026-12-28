@@ -413,3 +413,39 @@ def test_small_grid(check, shape):
     data.position[:] = KERNEL_ORIGIN
     out = check(model, data)()
     assert out.neighbor_valid.sum() == shape[0]
+
+
+def _light_scene():
+    """Environment 0 holds a particle of 2**-118 kg: 26 of its 48 nodes get subnormal masses, 22 normal ones;
+    environment 1 a particle of 0.75 kg."""
+    model, data = _scene(2)
+    data.mass[0] = 2.**-118
+    return model, data
+
+
+def test_reference_subnormal_node_mass():
+    """A node of mass at or below the smallest normal float32 is empty (``mpm_grid_update.static.held``); the
+    particle samples the held nodes alone. The inputs of :func:`_light_scene`, without the kernel's packing."""
+    mass = np.float32([[2.**-118], [.75]])
+    position = np.full((2, 1, 3), KERNEL_ORIGIN + [1.125, 2.125, 3.], np.float32)
+    velocity = np.full_like(position, [1.25, -.5, 2.])
+    half_axes = np.full_like(position, [.25, .375, .5])
+    deformation = np.broadcast_to(np.eye(3, dtype=np.float32), (2, 1, 3, 3)).copy()
+    out = numpy_ref.run(position, mass, velocity, mass > 0, half_axes, deformation, KERNEL_ORIGIN, KERNEL_SPACING,
+                        KERNEL_SHAPE, np.float32([.01, .2]))
+    subnormal = (out.grid_mass > 0) & (out.grid_mass <= np.finfo(np.float32).tiny)
+    assert subnormal.sum() == 26 and not subnormal[1].any()
+    assert_array_equal(out.grid_velocity[subnormal], 0)
+    assert np.isfinite(out.particle_velocity_new).all()
+
+
+def test_kernel_subnormal_node_mass(check):
+    """The kernel empties the same nodes. Before the rule it multiplied their momenta by a reciprocal that
+    overflows: infinite grid velocities sampled into the particle (2026-12-28)."""
+    model, data = _light_scene()
+    out = check(model, data)()
+    subnormal = (out.grid_mass > 0) & (out.grid_mass <= np.finfo(np.float32).tiny)
+    assert subnormal.sum() == 26
+    assert_array_equal(out.grid_velocity[subnormal], 0)
+    for field in (out.grid_velocity, out.particle_velocity_new, out.particle_position):
+        assert np.isfinite(field).all()

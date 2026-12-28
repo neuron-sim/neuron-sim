@@ -8,6 +8,7 @@ import numpy as np
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.primitives.vector_math import kernel as _math
 from neuron_sim.mpm.core.mpm_grid_to_particle import kernel as pic
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.primitives.prim_recip import emit_recip
 from neuron_sim.types import Binding
 
@@ -125,9 +126,10 @@ def emit(cx):
     fields = cx.fields
     mass, momentum = fields['mass'], fields['momentum']
     cx.issue('copy', fields['updated'], momentum)
-    zero = cx.binary('fill', mass, 0.)
-    occupied = cx.binary('greater', mass, zero)
-    cx.release(zero)
+    # a node at or below the smallest normal float32 is empty (mpm_grid_update.static.held): its reciprocal is inf
+    tiny = cx.binary('fill', mass, NODE_TINY)
+    occupied = cx.binary('greater', mass, tiny)
+    cx.release(tiny)
     safe = cx.select(occupied, mass, 1.)
     inverse = _inverse(cx, safe)
     cx.release(safe)

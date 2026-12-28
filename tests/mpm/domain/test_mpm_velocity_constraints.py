@@ -13,7 +13,7 @@ from neuron_sim.mpm.domain.mpm_velocity_constraints import reference as numpy_re
 
 LIMIT = 16 * np.finfo(np.float32).eps
 CASES = [('empty', 1), ('moving', 7), ('joint', 7), ('locked', 1), ('split', 7), ('conflict', 7),
-         ('plane', 7), ('overdetermined', 7), ('switch', 7), ('tail', 129)]
+         ('plane', 7), ('overdetermined', 7), ('switch', 7), ('tail', 129), ('subnormal', 4)]
 
 
 @pytest.fixture(params=[np.float64, np.float32])
@@ -237,6 +237,14 @@ def _case(case, count, step=0):
         direction = np.array([[1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 1], [2, -1, 0]], np.float32)
         wall = np.tile(np.array([.5, -.25, 1], np.float32), (5, 1))
         enabled = np.ones((*mass.shape, 5), bool)
+    elif case == 'subnormal':
+        # subnormal node masses under one, two and three constraints, the smallest subnormal and exactly the smallest
+        # normal mass: empty, velocity 0, constraints ignored; the kernel's reciprocal of them overflowed (2026-12-28)
+        mass[:, 0] = 1e-40
+        mass[:, 1] = 3e-39
+        mass[:, 2] = 2.**-149
+        mass[::2, 3] = np.finfo(np.float32).tiny
+        momentum[:, :4] *= np.float32(1e-39)
     elif case == 'switch':
         direction[:, 1, 1] = [1, 1, 0] if step else [0, 1, 1]
         wall[::2, 1, 1, 0] += step
@@ -282,10 +290,11 @@ def _compiled(leaf, state, path):
 
 def _check(actual, expected, data):
     mass, momentum, _, _, enabled, _, _, valid, _ = data
-    unchanged = (mass == 0) | expected.conflict | ~enabled.any(axis=-1)
+    empty = mass <= np.finfo(np.float32).tiny  # mpm_grid_update.static.held
+    unchanged = empty | expected.conflict | ~enabled.any(axis=-1)
     for name in ('rank', 'redundant', 'conflict'):
         np.testing.assert_array_equal(getattr(actual, name), getattr(expected, name), strict=True)
-    for name, mask in [('momentum', unchanged), ('impulse', unchanged), ('velocity', mass == 0),
+    for name, mask in [('momentum', unchanged), ('impulse', unchanged), ('velocity', empty),
                        ('reaction', ~(enabled & ~unchanged[..., None]).any(axis=1)), ('particle_velocity', ~valid)]:
         got, ref = getattr(actual, name)[mask], getattr(expected, name)[mask]
         np.testing.assert_array_equal(got.view(np.uint32), ref.view(np.uint32), err_msg=name)
@@ -345,6 +354,12 @@ def test_projection(level, case, count, tmp_path, monkeypatch):
             assert actual.redundant[::2, 2].all() and actual.conflict[1::2, 2].all()
         elif case == 'tail':
             assert not np.array_equal(actual.velocity[0], actual.velocity[128])
+        elif case == 'subnormal':
+            light = (data[0] > 0) & (data[0] <= np.finfo(np.float32).tiny)
+            assert light.sum() == 14
+            np.testing.assert_array_equal(expected.velocity[light], 0)
+            np.testing.assert_array_equal(actual.velocity[light], 0)
+            np.testing.assert_array_equal(actual.momentum[light], data[1][light])
 
 
 @pytest.mark.simulator

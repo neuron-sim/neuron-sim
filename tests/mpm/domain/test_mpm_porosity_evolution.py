@@ -236,6 +236,13 @@ def _inputs(count, case):
         node_index[::2, 1, 0] = 2
         ratio[-1, 0] = 1.8
         mass[-1, 1] = 5.
+    elif case == 'subnormal':
+        # node 2: subnormal solid and fluid masses from light particles (environment 0) or a subnormal solid mass and
+        # bulk volume from subnormal weights (environment 1); both count as none (mpm_grid_update.static.held), where
+        # the kernel's reciprocals of them overflowed to inf and NaN velocities, impulses and pore averages
+        node_index[:, 2:] = [[2, 2], [1, 2]]
+        weight[:, 2:] = [[[2.**-75, 2.**-76], [.5, 2.**-40]], [[2.**-130, 2.**-131], [.5, .25]]]
+        mass[0, 2:] = [2.**-60, 2.**-100]
     elif case == 'shared':
         node_index.fill(0)
         material[1::2, 2:] = [1, 0]
@@ -280,7 +287,7 @@ def _check(kernel, data, launch):
                                    pytest.param('trn2', marks=pytest.mark.compiled)])
 @pytest.mark.parametrize('case,count', [('mixed', 1), ('limits', 7), ('solid', 1), ('fluid', 7), ('drag', 7),
                                         ('disabled', 7), ('masked', 7), ('shared', 7), ('tail', 129), ('frames', 7),
-                                        ('empty', 7)])
+                                        ('empty', 7), ('subnormal', 2)])
 def test_evolution(level, case, count, monkeypatch, tmp_path):
     from tests.support.kernel_contract_checks import simulator_only
     from neuron_sim.mpm.domain.mpm_porosity_evolution.kernel import build
@@ -302,6 +309,9 @@ def test_evolution(level, case, count, monkeypatch, tmp_path):
             return outputs
 
     previous = _check(kernel, data, launch)
+    if case == 'subnormal':
+        expected = _subnormal_reference(data)
+        np.testing.assert_array_equal(previous[8][:, 2], expected[8][:, 2])
     if case == 'frames':
         for ratio in (.68, 1.65):
             data.volume_ratio[:, 0] = ratio
@@ -327,3 +337,26 @@ def test_nki_broadcast():
             np.testing.assert_array_equal(value, ref)
         else:
             np.testing.assert_allclose(value, ref, rtol=BOUND, atol=BOUND)
+
+
+def _subnormal_reference(data):
+    names = ('mass', 'velocity', 'material', 'node_index', 'weight', 'reference_volume', 'volume_ratio',
+             'reference_porosity', 'reference_permeability', 'porosity_min', 'porosity_max', 'viscosity', 'dt',
+             'particle_valid', 'neighbor_valid')
+    expected = mpm_porosity_evolution(node_count=3, **{name: getattr(data, name) for name in names})
+    grid_mass, grid_velocity = expected[5], expected[8]
+    tiny = np.finfo(np.float32).tiny
+    absent = (grid_mass[:, 2] > 0) & (grid_mass[:, 2] <= tiny)
+    assert absent[0].all() and absent[1, 0]
+    np.testing.assert_array_equal(grid_velocity[:, 2][absent], 0)
+    np.testing.assert_array_equal(expected[7][:, 2], 0)  # no exchange at node 2
+    np.testing.assert_array_equal(expected[3][1, 2], 0)  # subnormal bulk volume: no pore average
+    for value in expected:
+        assert np.isfinite(value).all()
+    return expected
+
+
+def test_reference_subnormal_node_mass():
+    """A phase mass or bulk volume at or below the smallest normal number counts as none
+    (``mpm_grid_update.static.held``): velocity 0, no exchange, no pore average."""
+    _subnormal_reference(_inputs(2, 'subnormal'))

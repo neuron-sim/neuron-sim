@@ -362,3 +362,33 @@ def test_nki_array_interface(particles):
     expected = numpy_ref.run(*args)
     assert [field.dtype for field in actual] == [field.dtype for field in expected]
     _compare(actual, expected)
+
+
+def _light_inputs():
+    """A particle of 2**-100 kg a 2**-12 fraction past a half-node on x and past a node on y and z: 8 of its nodes
+    get subnormal masses (environment 1 holds a particle of 1 kg at the same place, all normal)."""
+    data = _inputs([(1.5 + 2.**-12, 1 + 2.**-12, 1 + 2.**-12)], 2)
+    data.mass[0] = 2.**-100
+    return data
+
+
+def test_reference_subnormal_node_mass():
+    """A node of mass at or below the smallest normal float32 is empty (``mpm_grid_update.static.held``)."""
+    data = _light_inputs()
+    out = numpy_ref.run(data.position, data.mass, data.velocity, data.valid, KERNEL_ORIGIN, KERNEL_SPACING,
+                        KERNEL_SHAPE, data.dt)
+    subnormal = (out.grid_mass > 0) & (out.grid_mass <= np.finfo(np.float32).tiny)
+    assert subnormal.sum() == 8 and not subnormal[1].any()
+    np.testing.assert_array_equal(out.grid_velocity[subnormal], 0)
+    assert np.isfinite(out.particle_velocity_new).all()
+
+
+def test_kernel_subnormal_node_mass(check):
+    """The kernel empties the same nodes. Before the rule it multiplied their momenta by a reciprocal that
+    overflows: infinite grid velocities sampled into the particle (2026-12-28)."""
+    out = check(_light_inputs())()
+    subnormal = (out.grid_mass > 0) & (out.grid_mass <= np.finfo(np.float32).tiny)
+    assert subnormal.sum() == 8
+    np.testing.assert_array_equal(out.grid_velocity[subnormal], 0)
+    for field in (out.grid_velocity, out.particle_velocity_new, out.particle_position):
+        assert np.isfinite(field).all()
