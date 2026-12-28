@@ -245,6 +245,18 @@ simulator or a chip.
 
 ### Changed
 
+- Ten operators with status `"chip"` whose simulator tests watch the run with `SimWatch`
+  (`tests/support/mujoco_reference/kernel_compare.py`) now have the chip test that status asks for:
+  `capsule_ellipsoid_frame`, `capsule_ellipsoid_pair`, `ellipsoid_cylinder_pair`, `ellipsoid_ellipsoid_pair`,
+  `native_capsule_cylinder_pair`, `native_cylinder_pair`, `seven_family_dispatch`, `sphere_ellipsoid_candidates`,
+  `sphere_ellipsoid_native_deep` and `body_override_com_pos` (`tests/chip/contact/test_<operator>.py`,
+  `tests/chip/rigid/test_body_override_com_pos.py`). They had none because `SimWatch` only knew the simulator:
+  its witness was a count of `simulate_kernel` executions, which is 0 on a NeuronCore, so `sim_calls == 1` and
+  `verdict()` failed every rerun. Inside a chip module (`tests.support.chip_rerun.active()`) `SimWatch` now counts
+  the launches that reached the core, records their kernels at `nki.simulate`, and its verdict asks for a launch on
+  the core, no simulator execution, no reference code and every kernel defined in a kernel module; outside one it is
+  unchanged (573 simulator cases of its 18 user modules pass). On a trn2 core: 78 pass, 0 fail, the rest skipped as
+  compiled-level cases or cases that launch nothing. Statuses stay `"chip"`.
 - The 24 maximal-coordinate constraint operators that still read "reference only" now have status `"chip"`:
   `max_point_line`, `max_point_plane`, `max_universal_limits`, `maxcoord_latch`, `maximal_axis_alignment`,
   `maximal_breakable_joint`, `maximal_bushing`, `maximal_clearance`, `maximal_cylindrical`, `maximal_differential`,
