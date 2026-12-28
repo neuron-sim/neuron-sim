@@ -14,7 +14,7 @@ from neuron_sim.coupling.deformable.sph_mpm_body.reference import run
 from tests.support import compiled as compile_support
 
 CASES = ('sph', 'mpm', 'opposite', 'offset', 'fixed', 'outside', 'exchange', 'switch', 'two_steps', 'tail',
-         'rebuild', 'empty')
+         'rebuild', 'empty', 'subnormal')
 BODY = ('velocity', 'omega', 'xpos', 'xquat')
 PARTICLES = ('sph_vel', 'sph_pos', 'mpm_vel', 'mpm_pos')
 GRID = (3, 3, 3)
@@ -58,6 +58,12 @@ def _scene(case):
     elif case == 'exchange':
         data['boundary_valid'][:] = False
         data['drag'] = 100.
+    elif case == 'subnormal':
+        # an MPM particle of 2**-61 kg 2**-12 cells past the half-node (.5, .5, .5): node (2, 2, 2), in the stencil of
+        # the second SPH particle, gets quadratic weights 0.5 (2**-12)**2 per axis and a subnormal mass of 2**-136 kg
+        data['mpm_pos'][:, 1] = .5 + 2.**-12
+        data['mpm_mass'][:, 1] = 2.**-61
+        data['sph_pos'][:, 1] = 1.125
     elif case in ('offset', 'two_steps'):
         data['xquat'][:] = [.5, .5, .5, .5]
         data['boundary_local'][:] = [.375, 0, 0]
@@ -150,6 +156,12 @@ def _exercise(leaf, launch, case):
             assert not result['grid_mass'].any()
         if case == 'exchange':
             assert result['exchange'].particle_impulse.any() and not result['body_impulse'].any()
+        if case == 'subnormal':
+            node = np.ravel_multi_index((2, 2, 2), GRID)
+            assert 0 < result['grid_mass'][0, node] <= np.finfo(np.float32).tiny
+            np.testing.assert_array_equal(result['grid_velocity'][0, node], 0)
+            np.testing.assert_array_equal(result['exchange'].grid_impulse[0, node], 0)
+            assert result['exchange'].particle_impulse[0, 1].any()
         if case == 'switch':
             for name in ('sph_valid', 'mpm_valid', 'boundary_valid'):
                 data[name] = ~data[name]
@@ -268,6 +280,20 @@ def test_loads(dtype, case):
                 np.testing.assert_array_equal(result[prefix + field], data[prefix + field])
             np.testing.assert_array_equal(result[prefix + '_body_impulse'], 0)
     np.testing.assert_array_equal(result['exchange'].particle_impulse, 0)
+
+
+def test_reference_subnormal_node_mass():
+    """A node of mass at or below the smallest normal float32 is empty (``mpm_grid_update.static.held``): no drag
+    share, no plane contact, velocity 0. The reference had given it a subnormal drag share; the kernel had multiplied
+    its momentum by a reciprocal that overflows and spread inf and NaN to every particle, the grid and the body. The
+    simulator case 'subnormal' checks the device (2026-12-28)."""
+    data = _scene('subnormal')
+    result = reference(**data)
+    node = np.ravel_multi_index((2, 2, 2), GRID)
+    assert 0 < result['grid_mass'][0, node] <= np.finfo(np.float32).tiny
+    np.testing.assert_array_equal(result['grid_velocity'][0, node], 0)
+    np.testing.assert_array_equal(result['exchange'].grid_impulse[0, node], 0)
+    assert result['exchange'].particle_impulse[0, 1].any()
 
 
 @pytest.mark.parametrize('dtype', [np.float32, np.float64])

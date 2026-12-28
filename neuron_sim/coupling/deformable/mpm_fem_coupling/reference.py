@@ -5,6 +5,7 @@ from typing import NamedTuple
 import numpy as np
 
 from neuron_sim.mpm.core.mpm_grid_to_particle.reference import mpm_grid_to_particle
+from neuron_sim.mpm.core.mpm_grid_update.static import held
 from neuron_sim.mpm.core.mpm_particle_advection.reference import mpm_particle_advection
 
 
@@ -32,7 +33,9 @@ def mpm_fem_coupling(grid_position, grid_mass, grid_velocity, faces, face_index,
     selects one outward-wound row of faces (face, 3) or -1 for no binding.
     Barycentric triples in face order sum to one. Geometry and boundary inverse
     mass are pre-step; effective_mass includes the grid and is zero for empty
-    nodes or collapsed/unbound faces. Signed gaps <= distance are in range.
+    nodes or collapsed/unbound faces. A node of mass at or below the smallest
+    normal number of the dtype is empty (``mpm_grid_update.static.held``: its
+    inverse mass overflows). Signed gaps <= distance are in range.
 
     FEM scalars broadcast to (env, node). Fixed nodes contribute prescribed
     velocity and receive reported impulses but retain their state. PIC uses
@@ -83,7 +86,7 @@ def mpm_fem_coupling(grid_position, grid_mass, grid_velocity, faces, face_index,
     wall[env, grid] = (coeff[..., None] * fem_velocity[env[:, None], nodes]).sum(axis=1)
     inverse[env, grid] = (coeff**2 * mobility[env[:, None], nodes]).sum(axis=1)
 
-    occupied = grid_mass > 0
+    occupied = held(grid_mass)
     velocity = np.where(occupied[..., None], grid_velocity, 0)
     effective = np.zeros_like(grid_mass)
     usable = occupied[env, grid] & (length > 0)

@@ -5,6 +5,8 @@ from typing import NamedTuple
 
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import held
+
 
 class HeatTransfer(NamedTuple):
     grid_capacity: np.ndarray
@@ -41,7 +43,9 @@ def run(mass, specific_heat, temperature, valid, node_index, weight, neighbor_va
     The caller chooses a stable explicit step. Boundary power is positive inward.
     Occupied fixed nodes use the prescribed temperature during and after exchange;
     boundary_heat includes their net thermostat input, not internal conduction.
-    Empty nodes ignore boundaries. Each call rebuilds the grid from current slots.
+    Empty nodes ignore boundaries; a node whose capacity is at or below the
+    smallest normal number of the dtype is empty (``mpm_grid_update.static.held``:
+    its reciprocal is inf on the device). Each call rebuilds the grid from current slots.
     A particle whose temperature, mass or specific heat is not finite takes no part:
     it scatters nothing, gets no increment and keeps its own temperature, so the
     other particles of its environment step as if it were not valid.
@@ -82,7 +86,7 @@ def run(mass, specific_heat, temperature, valid, node_index, weight, neighbor_va
     heat = np.zeros_like(capacity)
     np.add.at(capacity, (env, index), amount)
     np.add.at(heat, (env, index), amount * temperature[env, particle])
-    occupied = capacity > 0
+    occupied = held(capacity)
     initial = np.divide(heat, capacity, out=np.zeros_like(heat), where=occupied)
 
     if (fixed is None) != (fixed_temperature is None):

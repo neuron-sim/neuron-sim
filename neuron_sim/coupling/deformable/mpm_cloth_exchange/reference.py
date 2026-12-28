@@ -4,6 +4,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import held
 from neuron_sim.mpm.core.mpm_quadratic_transfer import reference as mpm_quadratic_transfer
 from neuron_sim.primitives.vector_math.reference import norm
 from neuron_sim.mpm.core.mpm_grid_to_particle.reference import mpm_grid_to_particle
@@ -39,7 +40,9 @@ def mpm_cloth_exchange(
     and normal impulse limit broadcast to (env, sample). Reals share precision.
 
     Sample velocity is read just before each exchange. Normalize sample weights
-    over occupied nodes only. Cancel either sign of normal slip up to the limit,
+    over occupied nodes only; a node of mass at or below the smallest normal
+    number of the dtype is empty (``mpm_grid_update.static.held``: the inverse
+    mass a sample spreads to it overflows). Cancel either sign of normal slip up to the limit,
     then oppose tangential slip within the Coulomb cone. Sample impulse acts on
     cloth, including fixed nodes; reaction is the support impulse on cloth.
     Grid momentum is pre-exchange, grid and cloth velocities are post-exchange.
@@ -78,7 +81,7 @@ def mpm_cloth_exchange(
             continue
         target = env, np.maximum(index[:, sample], 0)
         masses = grid_mass[target]
-        occupied = inside[:, sample] & (masses > 0)
+        occupied = inside[:, sample] & held(masses)
         weights = np.where(occupied, weight[:, sample], 0)
         total = weights.sum(axis=1, keepdims=True)
         weights /= np.where(total > 0, total, 1)

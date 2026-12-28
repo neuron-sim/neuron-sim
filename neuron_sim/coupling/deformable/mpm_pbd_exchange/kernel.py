@@ -5,6 +5,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.primitives.prim_recip import emit_recip, emit_recip_or
 from neuron_sim.types import Binding, make_data_class
@@ -50,8 +51,8 @@ def _masked(cx, source, mask):
     return result
 
 
-def _positive(cx, values):
-    zero = cx.binary('fill', values, 0.)
+def _positive(cx, values, floor=0.):
+    zero = cx.binary('fill', values, floor)
     mask = cx.binary('greater', values, zero)
     cx.release(zero)
     return mask
@@ -172,7 +173,8 @@ def emit(cx, bindings):
     for name in ('grid_impulse', 'particle_impulse', 'reaction'):
         cx.issue('fill', fields[name], fields[name], 0.)
     mass = cx.select(fields['grid_valid'], fields['grid_mass'], 0.)
-    occupied = _positive(cx, mass)
+    # a node at or below the smallest normal float32 is empty (mpm_grid_update.static.held): its reciprocal is inf
+    occupied = _positive(cx, mass, NODE_TINY)
     inverse_mass = emit_recip_or(cx, mass, occupied, 0.)
     cx.release(mass)
     mobility = cx.select(fields['valid'], fields['inv_mass'], 0.)

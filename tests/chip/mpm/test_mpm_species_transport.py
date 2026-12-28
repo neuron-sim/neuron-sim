@@ -1,4 +1,8 @@
-"""The simulator kernel cases of mpm_species_transport, launched on the NeuronCore."""
+"""The simulator kernel cases of mpm_species_transport, launched on the NeuronCore.
+
+Includes the subnormal cases of 2026-12-28 (``mpm_grid_update.static.held``): test_subnormal_node_mass and
+test_subnormal_stock.
+"""
 
 import pytest
 

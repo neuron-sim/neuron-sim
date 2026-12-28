@@ -7,6 +7,7 @@ import numpy as np
 from neuron_sim.constraint.maximal.maximal_free_motion import reference as maximal_free_motion
 from neuron_sim.mpm.domain.mpm_grid_boundary.reference import mpm_grid_boundary
 from neuron_sim.mpm.core.mpm_grid_to_particle.reference import mpm_grid_to_particle
+from neuron_sim.mpm.core.mpm_grid_update.static import held
 from neuron_sim.mpm.core.mpm_particle_advection.reference import mpm_particle_advection
 from neuron_sim.mpm.core.mpm_quadratic_transfer.reference import _stencil
 
@@ -48,7 +49,9 @@ def run(position, mass, velocity, valid, origin, spacing, grid_shape, dt, *,
     World application point and outward normal append xyz. The grid-boundary distance,
     friction and enabled broadcast over contacts. Supply fresh contacts each step.
 
-    grid_momentum precedes contact; wall_velocity is per slot (zero if disabled).
+    grid_momentum precedes contact; wall_velocity is per slot (zero if disabled). A node of
+    mass at or below the smallest normal number of the dtype is empty (``mpm_grid_update.static.held``,
+    as in the quadratic transfer): free velocity 0.
     Body impulses include reactions received by fixed supports, about the old COM
     for angular impulses. They are not applied again to the corrected grid.
     """
@@ -72,7 +75,7 @@ def run(position, mass, velocity, valid, origin, spacing, grid_shape, dt, *,
     active = valid & (mass > 0)
     index, inside, weight, _ = _stencil(position, active, origin, spacing, shape.astype(np.intp))
     grid_mass, momentum = _scatter(mass, velocity, index, weight, count)
-    free = np.divide(momentum, grid_mass[..., None], out=np.zeros_like(momentum), where=grid_mass[..., None] > 0)
+    free = np.divide(momentum, grid_mass[..., None], out=np.zeros_like(momentum), where=held(grid_mass)[..., None])
 
     node_index, body_id, enabled = np.broadcast_arrays(node_index, body_id, enabled)
     slots = (len(mass), node_index.shape[-1])

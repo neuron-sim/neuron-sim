@@ -5,6 +5,8 @@ from typing import NamedTuple
 
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import held
+
 
 class SpeciesTransport(NamedTuple):
     grid_mass: np.ndarray
@@ -16,7 +18,9 @@ class SpeciesTransport(NamedTuple):
 
 
 def _ratio(amount, capacity):
-    return np.divide(amount, capacity, out=np.zeros_like(amount), where=capacity > 0)
+    """amount / capacity, 0 where the capacity (a node mass, species stock, room or request total) is at or below the
+    smallest normal number of the dtype (``mpm_grid_update.static.held``: its reciprocal is inf on the device)."""
+    return np.divide(amount, capacity, out=np.zeros_like(amount), where=held(capacity))
 
 
 def _edges(shape, exchange):
@@ -34,7 +38,7 @@ def _edges(shape, exchange):
 
 def _diffuse(mass, species, fraction, shape, exchange, rate):
     left, right = _edges(shape, exchange)
-    occupied = mass > 0
+    occupied = held(mass)
     flow = rate * (fraction[:, left] - fraction[:, right])
     flow = np.where(occupied[:, left] & occupied[:, right], flow, 0)
     donor = np.where(flow > 0, left, right)
@@ -68,6 +72,10 @@ def run(mass, fraction, material, valid, node_index, weight, neighbor_valid,
     initial donor stock and receiver space, without relaying incoming mass.
     Net losses are apportioned by contributed species, gains by unfilled mass.
     Unsupported particles retain their fraction. Inputs are not modified.
+    A node of mass at or below the smallest normal number of the dtype is empty
+    (``mpm_grid_update.static.held``): fraction 0, no exchange. A species stock,
+    room or request total that small gives no ratio (a subnormal reciprocal is
+    inf on the device).
     """
     dtype = mass.dtype
     if dtype not in (np.float32, np.float64) or fraction.dtype != dtype or weight.dtype != dtype:

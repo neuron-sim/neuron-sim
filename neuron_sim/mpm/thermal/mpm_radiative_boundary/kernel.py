@@ -9,6 +9,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.primitives.vector_math.kernel import _release
 from neuron_sim.coupling.deformable.mpm_pbd_heat.kernel import _columns, _exact, _execute, _positive
@@ -76,8 +77,8 @@ def _bounded(cx, value, upper=MAX_FLOAT):
     return good
 
 
-def _inverse(cx, value):
-    positive = _positive(cx, value)
+def _inverse(cx, value, floor=0.):
+    positive = _positive(cx, value, floor)
     result = emit_recip_or(cx, value, positive, 0., seed=_exact, steps=0)
     cx.release(positive)
     return result
@@ -106,7 +107,8 @@ def _particles(cx):
     specific = cx.select(active, fields['specific_heat'], 0.)
     capacity = cx.binary('mul', mass, specific)
     _release(cx, mass, specific, active)
-    supported = _positive(cx, capacity)
+    # a capacity at or below the smallest normal float32 is empty (mpm_grid_update.static.held): its reciprocal is inf
+    supported = _positive(cx, capacity, NODE_TINY)
     source, area, exposure = (cx.select(supported, fields[name], 0.)
                               for name in ('temperature', 'area', 'exposure'))
     positive = _positive(cx, weight)
@@ -142,7 +144,7 @@ def _scatter(cx, nodes, source, keep, amount, exposed):
             _vector(cx, op, dest.rows(node, 1), selected)
             cx.release(selected)
     _release(cx, match, temperatures, energy)
-    inverse = _inverse(cx, total)
+    inverse = _inverse(cx, total, NODE_TINY)
     initial = cx.binary('mul', enthalpy, inverse)
     _vector(cx, 'max', initial, initial, cold)
     _vector(cx, 'min', initial, initial, hot)
@@ -192,7 +194,7 @@ def _exchange(cx, total, surface, initial):
         cx.issue('copy_if', upper, trial, below)
     _release(cx, left, right, below, lower, upper, coefficient, square)
     denominator = cx.binary('add', total, coupling)
-    inverse = _inverse(cx, denominator)
+    inverse = _inverse(cx, denominator, NODE_TINY)
     cx.issue('mul', coupling, coupling, inverse)
     delta = cx.binary('sub', ambient, initial)
     cx.issue('mul', delta, delta, coupling)

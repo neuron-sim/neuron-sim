@@ -536,3 +536,33 @@ def test_non_finite_enthalpy_leaves_only_its_particle_out(dtype, bad):
     np.testing.assert_array_equal(result.particle_enthalpy[0, 1], poisoned['enthalpy'][0, 1])
     assert np.isnan(result.particle_temperature[0, 1]) and np.isnan(result.liquid_fraction[0, 1])
     assert result.particle_heat[0, 0] != 0
+
+
+def _subnormal_node():
+    """Particle 4, of 2**-100 kg at 3 degrees, reaches node 2 through a weight of 2**-30 only: material 0 there holds a
+    subnormal mass (2**-130 kg) and a heat source."""
+    inputs = case()
+    inputs['mass'][0, 4] = 2.**-100
+    inputs['node_index'][0, 4] = [2, 1, -1]
+    inputs['weight'][0, 4] = [2.**-30, 1, 0]
+    inputs['enthalpy'][0, 4] = np.float32(2.**-100 * 2 * 3)
+    inputs['heat'][0, 2, 0] = [2.**-140, 0, 0, 0]
+    return inputs
+
+
+def test_reference_subnormal_node_mass():
+    """A node of mass at or below the smallest normal float32 is empty (``mpm_grid_update.static.held``) and ignores
+    its requests. The kernel's capacity and mass reciprocals there overflowed: an infinite grid temperature
+    (test_subnormal_node_mass checks the device, 2026-12-28)."""
+    result = run(**_subnormal_node())
+    assert 0 < result.grid_mass[0, 2, 0] <= np.finfo(np.float32).tiny
+    np.testing.assert_array_equal(result.source_heat[0, 2, 0], 0)
+    np.testing.assert_array_equal(result.grid_temperature[0, 2, 0], 0)
+    for field in result:
+        assert np.isfinite(field).all()
+
+
+@pytest.mark.simulator
+def test_subnormal_node_mass(step):
+    actual, _ = step(_subnormal_node())
+    assert np.isfinite(actual.grid_temperature).all() and np.isfinite(actual.grid_temperature_new).all()

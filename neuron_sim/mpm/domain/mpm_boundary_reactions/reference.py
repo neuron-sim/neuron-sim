@@ -4,6 +4,8 @@ from typing import NamedTuple
 
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import held
+
 
 class Reactions(NamedTuple):
     node_impulse: np.ndarray
@@ -35,7 +37,10 @@ def mpm_boundary_reactions(
     Particle mass, material and particle_valid are (env, particle); node_index,
     weight and neighbor_valid append slots. Missing mass stays unassigned at
     the node; excess contributions share in proportion to their sum. Empty
-    nodes never respond. Particle and material fields sum over nodes.
+    nodes never respond. A node whose larger of grid mass and particle support
+    is at or below the smallest normal number of the dtype shares by the raw
+    contributions (divides by 1, as a node of neither; its reciprocal is inf
+    on the device, ``mpm_grid_update.static.held``). Particle and material fields sum over nodes.
 
     All outputs start with (env, boundary). Node, particle, material and
     unassigned (node) fields are grid-side, using local wall velocity for
@@ -70,7 +75,7 @@ def mpm_boundary_reactions(
     support = np.zeros_like(grid_mass)
     np.add.at(support, (env, node), contribution)
     denominator = np.maximum(grid_mass, support)
-    denominator = np.where(denominator > 0, denominator, 1)
+    denominator = np.where(held(denominator), denominator, 1)
     missing = np.maximum(grid_mass - support, 0) / denominator
     share = contribution[:, None] / denominator[env, node, None]
     allocated = impulse[env, :, node] * share[..., None]

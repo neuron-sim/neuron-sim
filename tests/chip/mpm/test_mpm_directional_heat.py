@@ -1,5 +1,9 @@
 """The simulator kernel cases of mpm_directional_heat, launched on the NeuronCore, and the mpm topic's after term
-(``Options(terms=(ops.Use('mpm_directional_heat', ...),))``) with its launches there."""
+(``Options(terms=(ops.Use('mpm_directional_heat', ...),))``) with its launches there.
+
+test_nki_subnormal_node_capacity included: a capacity at or below the smallest normal float32 is empty
+(mpm_grid_update.static.held).
+"""
 
 import pytest
 

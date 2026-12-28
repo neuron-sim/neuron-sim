@@ -4,6 +4,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import held
 from neuron_sim.mpm.thermal.mpm_phase_enthalpy.reference import _phase
 
 
@@ -64,7 +65,9 @@ def run(mass, material, enthalpy, valid, node_index, weight, neighbor_valid, spe
     tables are (env, material), with specific heat and latent heat per unit mass.
     Heat is (env, node, material, source); fixed masks and targets instead append
     an independent request axis. Both counts may be zero. Empty nodes ignore all
-    requests. Sort heat contributions for reproducible sums under reordering.
+    requests; a node of mass at or below the smallest normal number of the
+    dtype is empty (``mpm_grid_update.static.held``: its reciprocal is inf on
+    the device). Sort heat contributions for reproducible sums under reordering.
 
     source_heat records unconstrained input. In a conflicting environment no
     heat is committed. Otherwise boundary_heat = source_heat + fixed_heat;
@@ -124,7 +127,7 @@ def run(mass, material, enthalpy, valid, node_index, weight, neighbor_valid, spe
     np.add.at(grid_mass, nodes, amount)
     np.add.at(initial, nodes, share * enthalpy[env, particle])
 
-    occupied = grid_mass > 0
+    occupied = held(grid_mass)
     specific, lower, upper, latent = (np.where(occupied, field[:, None, :], 0) for field in tables)
     phase = grid_mass * specific, lower, upper, grid_mass * latent
     temperature, _ = _phase(initial, *phase)

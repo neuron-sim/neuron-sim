@@ -9,6 +9,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.coupling.deformable.mpm_cloth_exchange import kernel as mpm_cloth_exchange
 from neuron_sim.mpm.core.mpm_grid_to_particle import kernel as mpm_grid_to_particle
@@ -56,8 +57,8 @@ def prepare(position, mass, velocity, valid, cable_position, cable_velocity, inv
     return model, TransferData(count, np.float32, **fields)
 
 
-def _positive(cx, value):
-    zero = cx.binary('fill', value, 0.)
+def _positive(cx, value, floor=0.):
+    zero = cx.binary('fill', value, floor)
     mask = cx.binary('greater', value, zero)
     cx.release(zero)
     return mask
@@ -109,7 +110,8 @@ def _stencil(cx, active, speed):
     cx.issue('copy_if', index, fields['node_index'], positive)
     _release(cx, positive, enabled)
     mass = _gather(cx, fields['grid_mass'], index)
-    occupied = _positive(cx, mass)
+    # a node at or below the smallest normal float32 is empty (mpm_grid_update.static.held): its reciprocal is inf
+    occupied = _positive(cx, mass, NODE_TINY)
     share = cx.select(occupied, weight, 0.)
     total = cx.binary('copy', share.cols(0))
     for slot in range(1, width):
@@ -210,7 +212,7 @@ def emit(cx, start, end):
         _conv.scatter_add_static(cx, load, nodes, part)
         cx.release(part)
     cx.release(complement)
-    live = _positive(cx, fields['grid_mass'])
+    live = _positive(cx, fields['grid_mass'], NODE_TINY)
     inverse = emit_recip_or(cx, fields['grid_mass'], live, 0.)
     _commit(cx, 'grid_velocity', grid, inverse, live)
     _release(cx, inverse, live)
@@ -401,7 +403,7 @@ def emit_transfer(cx, endpoints, coords, axes):
     for name in ('grid_mass', 'grid_momentum', 'grid_impulse', 'node_impulse'):
         cx.issue('fill', fields[name], fields[name], 0.)
     stencils = _particles(cx, coords, axes)
-    occupied = _positive(cx, fields['grid_mass'])
+    occupied = _positive(cx, fields['grid_mass'], NODE_TINY)
     grid_inv = _inverse(cx, fields['grid_mass'], occupied)
     grid = fields['grid_velocity'] = _scale(cx, grid_inv, fields['grid_momentum'])
     fields['cable_velocity'] = cx.binary('copy', fields['cable_velocity'])

@@ -9,6 +9,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.mpm.core.mpm_grid_to_particle.kernel import execute_ops as execute_gather
 from neuron_sim.primitives.prim_recip import emit_recip_or
@@ -31,8 +32,8 @@ class Grid:
     nneighbor: int
 
 
-def _positive(cx, tile):
-    zero = cx.binary('fill', tile, 0.)
+def _positive(cx, tile, floor=0.):
+    zero = cx.binary('fill', tile, floor)
     mask = cx.binary('greater', tile, zero)
     cx.release(zero)
     return mask
@@ -130,7 +131,9 @@ def emit(cx, model):
     fields = cx.fields
     capacity, heat, initial, internal, external, heat_new, final, updated = (fields[name] for name in BINDING.writes)
     fraction, safe = _scatter(cx)
-    occupied = _positive(cx, capacity)
+    # a node capacity at or below the smallest normal float32 is empty (mpm_grid_update.static.held): its reciprocal
+    # is inf
+    occupied = _positive(cx, capacity, NODE_TINY)
     inverse = emit_recip_or(cx, capacity, occupied, 0.)
     cx.issue('mul', initial, heat, inverse)
     fixed = cx.select(fields['fixed'], occupied, 0.)

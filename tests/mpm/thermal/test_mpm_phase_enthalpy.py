@@ -406,3 +406,38 @@ def test_non_finite_enthalpy_leaves_only_its_particle_out(dtype, bad):
     assert result.particle_enthalpy[0, 1] == bad or np.isnan(bad) and np.isnan(result.particle_enthalpy[0, 1])
     assert np.isnan(result.particle_temperature[0, 1]) and np.isnan(result.liquid_fraction[0, 1])
     assert result.particle_heat[0, 0] != 0 and np.isfinite(result.particle_enthalpy[0, 0])
+
+
+def _subnormal_case():
+    """Particle 3 reaches node 7 through a weight of 2**-140 only: a subnormal node capacity (2**-138 J/K) next to
+    the node it heats, while the other particles conduct."""
+    inputs = case(7)
+    inputs['weight'][:, :, 0] = 1
+    inputs['node_index'][:, 3, 1] = 7
+    inputs['weight'][:, 3, 1] = 2.**-140
+    inputs['enthalpy'][:, 3] = 4
+    inputs['conductance'] = np.array([1, 2, .5], np.float32)
+    inputs['dt'] = np.full(7, 1 / 16, np.float32)
+    return inputs
+
+
+def test_reference_subnormal_node_capacity():
+    """A node whose capacity is at or below the smallest normal float32 is empty (``mpm_grid_update.static.held``):
+    no exchange, and its grid temperature is left as the undivided capacity-weighted sum (subnormal), as at a node of
+    no capacity. The kernel's reciprocal of that capacity was inf, and so was its grid temperature
+    (test_subnormal_node_capacity checks the device, 2026-12-28)."""
+    result = run(**_subnormal_case())
+    assert (0 < result.grid_capacity[:, 7]).all() and (result.grid_capacity[:, 7] <= np.finfo(np.float32).tiny).all()
+    assert (abs(result.grid_temperature[:, 7]) <= np.finfo(np.float32).tiny).all()
+    np.testing.assert_array_equal(result.conduction_heat[:, 7], 0)
+    for field in result:
+        assert np.isfinite(field).all()
+
+
+@pytest.mark.simulator
+def test_subnormal_node_capacity(advance):
+    """The kernel keeps the node's capacity-weighted temperature sum there (a subnormal number, within the
+    comparison's bound of the reference's 0) but exchanges nothing; before the rule it was inf."""
+    actual, _ = advance(_subnormal_case())
+    assert (abs(actual.grid_temperature[:, 7]) <= np.finfo(np.float32).tiny).all()
+    np.testing.assert_array_equal(actual.conduction_heat[:, 7], 0)

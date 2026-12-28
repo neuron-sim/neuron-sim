@@ -208,7 +208,9 @@ KERNEL_STEP = np.array([.5, 2, 1], np.float32)
 KERNEL_SHAPE = (3, 2, 2)
 NODES = np.array(list(np.ndindex(KERNEL_SHAPE)), np.float32)
 FIT = ('plane', 'diagonal', 'single', 'missing', 'tetrahedron')
-ROUND_TRIP = ('shared', 'linear', 'rotation', 'boundary', 'inactive', 'empty', 'random', 'bad_env', 'masked')
+ROUND_TRIP = ('shared', 'linear', 'rotation', 'boundary', 'inactive', 'empty', 'random', 'bad_env', 'masked',
+              'subnormal')
+TINY = np.finfo(np.float32).tiny
 
 
 def _stencil(coords):
@@ -249,6 +251,11 @@ def _case(case, nenv):
         mass[:] = rng.uniform(.1, 2, mass.shape)
     elif case == 'bad_env':
         velocity[-1, 0, 1] = np.nan
+    elif case == 'subnormal':
+        # light particles 2**-12 cells past node 0 on every axis: node (1, 1, 1) gets weights 2**-36 of masses
+        # 2**-100 to 5 * 2**-100 kg, a subnormal mass below 2**-131 kg
+        coords[:] = 2.**-12
+        mass *= np.float32(2.**-100)
     elif case == 'masked':
         coords[:, 1:] = [[0, 0, 0], [1, .5, .5], [1.5, 1, 0], [2, 1, 1]]
         valid[:, 0] = False
@@ -285,6 +292,23 @@ def _case(case, nenv):
         outputs = grid_mass, momentum, grid_velocity
     recovered = grid_to_particle(position, grid_mass, grid_velocity, valid, KERNEL_ORIGIN, KERNEL_STEP, KERNEL_SHAPE)
     return data, (*outputs, *recovered)
+
+
+def test_reference_subnormal_node_mass():
+    """A node of mass at or below the smallest normal float32 is empty (``mpm_grid_update.static.held``): velocity 0
+    from the grid update, and the fit leaves it out as a node of no mass. The kernel multiplied its momentum by a
+    reciprocal that overflows (an infinite grid velocity, sampled into the particles); the kernel case 'subnormal'
+    checks the device (2026-12-28)."""
+    data, (grid_mass, _, grid_velocity, velocity, affine) = _case('subnormal', 3)
+    subnormal = (grid_mass > 0) & (grid_mass <= TINY)
+    assert subnormal.sum() == 3
+    np.testing.assert_array_equal(grid_velocity[subnormal], 0)
+    emptied = np.where(subnormal, 0, grid_mass)
+    fit = grid_to_particle(data.particle_position, emptied, grid_velocity, data.particle_valid, KERNEL_ORIGIN,
+                           KERNEL_STEP, KERNEL_SHAPE)
+    check(velocity, fit[0])
+    check(affine, fit[1])
+    assert np.isfinite(velocity).all() and np.isfinite(affine).all()
 
 
 def _compare(name, actual, expected, inactive):

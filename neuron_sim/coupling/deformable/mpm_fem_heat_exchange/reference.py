@@ -4,6 +4,8 @@ from typing import NamedTuple
 
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import held
+
 
 class MpmFemHeatExchange(NamedTuple):
     grid_capacity: np.ndarray
@@ -22,8 +24,9 @@ class MpmFemHeatExchange(NamedTuple):
     particle_temperature: np.ndarray
 
 
-def _ratio(numerator, denominator):
-    return np.divide(numerator, denominator, out=np.zeros_like(denominator), where=denominator > 0)
+def _ratio(numerator, denominator, where=None):
+    where = denominator > 0 if where is None else where
+    return np.divide(numerator, denominator, out=np.zeros_like(denominator), where=where)
 
 
 def mpm_fem_heat_exchange(mass, specific_heat, temperature, valid, node_index, weight, neighbor_valid,
@@ -42,6 +45,9 @@ def mpm_fem_heat_exchange(mass, specific_heat, temperature, valid, node_index, w
     their input temperatures; fixed_heat is external heat supplied to the system.
     The explicit conductance cap uses the row sum of the active contact response
     matrix, including other contacts sharing a grid node or free FEM vertices.
+    A grid node whose capacity is at or below the smallest normal number of the
+    dtype is empty (``mpm_grid_update.static.held``: its reciprocal is inf on the
+    device): no coverage, no exchange.
     """
     dtype = temperature.dtype
     if dtype not in (np.float32, np.float64) or any(field.dtype != dtype for field in (
@@ -83,7 +89,8 @@ def mpm_fem_heat_exchange(mass, specific_heat, temperature, valid, node_index, w
     heat = np.zeros_like(capacity)
     np.add.at(capacity, (env, node), portion)
     np.add.at(heat, (env, node), portion * temperature[env, particle])
-    initial = _ratio(heat, capacity)
+    occupied = held(capacity)
+    initial = _ratio(heat, capacity, occupied)
 
     if np.any(face_index < -1) or np.any(face_index >= len(faces)):
         raise IndexError('invalid face binding')
@@ -107,11 +114,11 @@ def mpm_fem_heat_exchange(mass, specific_heat, temperature, valid, node_index, w
     offset = grid_position[row] - position[row, sample, None]
     tent = np.maximum(1 - abs(offset) / spacing, 0).prod(axis=-1)
     coverage = np.zeros((*face_index.shape, grid[1]), dtype=dtype)
-    coverage[row, sample] = np.where(usable[:, None] & (capacity[row] > 0), tent, 0)
+    coverage[row, sample] = np.where(usable[:, None] & occupied[row], tent, 0)
 
     coefficient = dt[:, None, None] * conductance[..., None] * coverage
     active = coefficient > 0
-    grid_load = _ratio(active.sum(axis=1, dtype=dtype), capacity)
+    grid_load = _ratio(active.sum(axis=1, dtype=dtype), capacity, occupied)
     load = np.zeros_like(fem_capacity)
     np.add.at(load, binding, basis * active.sum(axis=2, dtype=dtype)[row, sample, None])
     response = np.where(fixed, 0, _ratio(load, fem_capacity))
@@ -127,7 +134,7 @@ def mpm_fem_heat_exchange(mass, specific_heat, temperature, valid, node_index, w
     free = ~fixed & (fem_capacity > 0)
     moving = free & (fem_heat != 0)
     updated[moving] += fem_heat[moving] / fem_capacity[moving]
-    delta = _ratio(change, capacity)
+    delta = _ratio(change, capacity, occupied)
     increment = np.zeros_like(temperature)
     np.add.at(increment, (env, particle), fraction * delta[env, node])
     particles = temperature.copy()

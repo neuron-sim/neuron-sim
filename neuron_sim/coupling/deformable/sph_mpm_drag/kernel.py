@@ -5,6 +5,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.primitives import prim_recip
 from neuron_sim.types import Binding, make_data_class
@@ -43,10 +44,10 @@ def _finite(cx, field):
     return result
 
 
-def _positive(cx, field, enabled):
+def _positive(cx, field, enabled, floor=0.):
     valid = _finite(cx, field)
     zero = cx.binary('fill', field, 0.)
-    positive = cx.binary('greater', field, zero)
+    positive = cx.binary('gt', field, floor) if floor else cx.binary('greater', field, zero)
     cx.issue('mul', valid, valid, positive)
     cx.issue('copy_if', zero, valid, enabled)
     cx.release(valid)
@@ -54,8 +55,8 @@ def _positive(cx, field, enabled):
     return zero
 
 
-def _state(cx, mass, momentum, enabled):
-    valid = _positive(cx, mass, enabled)
+def _state(cx, mass, momentum, enabled, floor=0.):
+    valid = _positive(cx, mass, enabled, floor)
     for axis in range(3):
         finite = _finite(cx, momentum.cols(axis))
         cx.issue('mul', valid, valid, finite)
@@ -86,7 +87,8 @@ def emit(cx, nphase):
     count, width = weight.shape
     rows = grid_mass.shape[0]
     active, inverse, velocity = _state(cx, mass, momentum, particles)
-    occupied, grid_inverse, grid_velocity = _state(cx, grid_mass, grid_momentum, phases)
+    # a node at or below the smallest normal float32 is empty (mpm_grid_update.static.held): its reciprocal is inf
+    occupied, grid_inverse, grid_velocity = _state(cx, grid_mass, grid_momentum, phases, NODE_TINY)
     available = cx.select(occupied, grid_mass, 0.)
     cx.release(occupied)
     allowed = cx.select(region, active, 0.)

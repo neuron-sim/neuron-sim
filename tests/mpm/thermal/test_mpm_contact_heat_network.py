@@ -376,3 +376,35 @@ def test_continuous_switches(launch):
             np.testing.assert_array_equal(result.history[::2, :, 0, 2], result.pair_heat[::2, :, 0, 2])
             np.testing.assert_array_equal(result.history[1::3], result.pair_heat[1::3])
         case.update(temperature=result.particle_temperature, history=result.history)
+
+
+def _subnormal_case():
+    """Material 1 at the node holds only particle 1, of 2**-135 kg: a subnormal material capacity in contact with
+    material 0."""
+    case = case_for(7, 2, 3)
+    case['material'][:] = [0, 1]
+    case['mass'][:, 1] = 2.**-135
+    case['specific_heat'][:, 1] = 1
+    return case
+
+
+def test_reference_subnormal_node_capacity():
+    """A material node whose capacity is at or below the smallest normal float32 is empty
+    (``mpm_grid_update.static.held``): no contact, and its particle keeps its temperature. Its reciprocal capacity
+    overflowed to inf on every device before, so the contact sweep returned NaN (test_subnormal_node_capacity checks
+    the device, 2026-12-28)."""
+    case = _subnormal_case()
+    result = reference(**case)
+    assert (0 < result.grid_capacity[:, 0, 1]).all()
+    assert (result.grid_capacity[:, 0, 1] <= np.finfo(np.float32).tiny).all()
+    np.testing.assert_array_equal(result.pair_heat, 0)
+    np.testing.assert_array_equal(result.particle_temperature[:, 1], case['temperature'][:, 1])
+    for field in result:
+        assert np.isfinite(field).all()
+
+
+@pytest.mark.simulator
+def test_subnormal_node_capacity(launch):
+    case = _subnormal_case()
+    actual, _ = check(launch, case)
+    np.testing.assert_array_equal(actual.particle_temperature[:, 1], case['temperature'][:, 1])

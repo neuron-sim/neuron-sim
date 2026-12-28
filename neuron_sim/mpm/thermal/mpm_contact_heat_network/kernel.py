@@ -8,6 +8,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.primitives import prim_recip
 from neuron_sim.types import Binding, make_data_class
@@ -117,8 +118,8 @@ def _op(cx, kind, src, arg=None, dst=None):
     return dst
 
 
-def _positive(cx, src):
-    zero = cx.binary('fill', src, 0.)
+def _positive(cx, src, floor=0.):
+    zero = cx.binary('fill', src, floor)
     mask = cx.binary('greater', src, zero)
     cx.release(zero)
     return mask
@@ -261,7 +262,9 @@ def emit(cx, spec):
     fields = cx.fields
     fraction, matches, phases = _scatter(cx, spec)
     capacity, heat = fields['grid_capacity'], fields['grid_heat']
-    occupied = _positive(cx, capacity)
+    # a node capacity at or below the smallest normal float32 is empty (mpm_grid_update.static.held): its reciprocal
+    # is inf
+    occupied = _positive(cx, capacity, NODE_TINY)
     inverse = prim_recip.emit_recip_or(cx, capacity, occupied, 0.)
     cx.issue('mul', fields['grid_temperature'], heat, inverse)
     _faces(cx, spec, occupied)

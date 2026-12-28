@@ -1,4 +1,8 @@
-"""The simulator kernel cases of mpm_plastic_heat, launched on the NeuronCore."""
+"""The simulator kernel cases of mpm_plastic_heat, launched on the NeuronCore.
+
+test_subnormal_node_capacity included: a capacity at or below the smallest normal float32 is empty
+(mpm_grid_update.static.held).
+"""
 
 import pytest
 

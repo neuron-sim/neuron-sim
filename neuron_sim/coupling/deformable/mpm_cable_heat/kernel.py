@@ -8,6 +8,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.mpm.core.mpm_grid_to_particle import kernel as mpm_grid_to_particle
 from neuron_sim.primitives.prim_recip import emit_recip_or
@@ -64,8 +65,8 @@ def _release(cx, *tiles):
         cx.release(tile)
 
 
-def _positive(cx, value):
-    zero = cx.binary('fill', value, 0.)
+def _positive(cx, value, floor=0.):
+    zero = cx.binary('fill', value, floor)
     mask = cx.binary('greater', value, zero)
     cx.release(zero)
     return mask
@@ -106,7 +107,7 @@ def _stencil(cx, active, index, weight, valid, capacity=None):
     cx.issue('copy_if', safe, index, enabled)
     if capacity is not None:
         values = _gather(cx, capacity, safe)
-        occupied = _positive(cx, values)
+        occupied = _positive(cx, values, NODE_TINY)
         cx.issue('mul', enabled, enabled, occupied)
         cx.release(occupied)
     share = cx.select(enabled, masked, 0.)
@@ -148,7 +149,9 @@ def _deposit(cx):
         candidates = cx.select(part, temperatures, float('inf'))
         _vector(cx, 'minimum', baseline.rows(node, 1), candidates)
         _release(cx, match, part, candidates)
-    occupied = _positive(cx, capacity)
+    # a node capacity at or below the smallest normal float32 is empty (mpm_grid_update.static.held): its reciprocal
+    # is inf
+    occupied = _positive(cx, capacity, NODE_TINY)
     base = cx.select(occupied, baseline, 0.)
     local = _gather(cx, base, index)
     cx.issue('sub', temperatures, temperatures, local)

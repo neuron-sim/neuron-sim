@@ -7,6 +7,7 @@ from typing import NamedTuple
 import numpy as np
 
 from neuron_sim.coupling.deformable.mpm_pbd_heat.static import BINDING
+from neuron_sim.mpm.core.mpm_grid_update.static import held
 from neuron_sim.mpm.thermal.mpm_heat_capacity_curve import reference as mpm_heat_capacity_curve
 from neuron_sim.pbd.material.pbd_thermal_strain.reference import pbd_thermal_strain
 
@@ -199,6 +200,9 @@ def run(mass, specific_heat, temperature, valid, node_index, weight, neighbor_va
     grid minus bound temperature, delivered to PBD. Fixed nodes sample at their
     input temperature and receive reaction instead of pbd_heat. The caller
     chooses a stable scalar or per-environment dt and refreshes moving slots.
+    A grid node whose capacity is at or below the smallest normal number of the
+    dtype is empty (``mpm_grid_update.static.held``: its reciprocal is inf on the
+    device).
     """
     dtype = mass.dtype
     real = (specific_heat, temperature, weight, pbd_capacity, pbd_temperature, weights, point_weight, resistance)
@@ -241,7 +245,7 @@ def run(mass, specific_heat, temperature, valid, node_index, weight, neighbor_va
     contribution = fraction * particle_capacity[particles]
     np.add.at(capacity, grid, contribution)
     np.add.at(heat, grid, contribution * temperature[particles])
-    occupied = capacity > 0
+    occupied = held(capacity)
     initial = np.divide(heat, capacity, out=np.zeros_like(heat), where=occupied)
 
     points, samples, coeff = _support(enabled, point_index, point_weight, point_neighbor_valid, count, occupied)

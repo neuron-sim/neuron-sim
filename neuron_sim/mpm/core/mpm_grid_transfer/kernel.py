@@ -10,6 +10,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.primitives.vector_math.kernel import _release
 from neuron_sim.primitives.prim_recip import emit_recip_or
@@ -84,8 +85,8 @@ def _execute(slots, ops):
             _conv.execute_ops(slots, (instruction,))
 
 
-def _positive(cx, value):
-    zero = cx.binary('fill', value, 0.)
+def _positive(cx, value, floor=0.):
+    zero = cx.binary('fill', value, floor)
     mask = cx.binary('greater', value, zero)
     cx.release(zero)
     return mask
@@ -150,7 +151,8 @@ def _transfer(cx, overlap):
     remaining = cx.select(keep, mass, 0.)
     residual = cx.select(keep_xyz, momentum, 0.)
     _release(cx, keep, keep_xyz)
-    occupied = _positive(cx, grid_mass)
+    # a node at or below the smallest normal float32 is empty (mpm_grid_update.static.held): its reciprocal is inf
+    occupied = _positive(cx, grid_mass, NODE_TINY)
     inverse = _inverse(cx, grid_mass, occupied)
     velocity = _view_op(cx, 'expand', inverse, momentum.shape)
     cx.issue('mul', velocity, velocity, grid_momentum)

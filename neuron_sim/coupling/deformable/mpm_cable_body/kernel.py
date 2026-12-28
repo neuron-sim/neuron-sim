@@ -10,6 +10,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.primitives.vector_math import kernel as _math
 from neuron_sim.primitives.prim_recip import emit_recip, emit_recip_or
@@ -243,7 +244,8 @@ def emit(cx, model, grid):
         cx.issue('add', fields['grid_mass'], fields['grid_mass'], amount)
         cx.issue('add', fields['grid_momentum'], fields['grid_momentum'], momentum)
         _release_since(cx, previous)
-    occupied = op('greater', fields['grid_mass'], op('fill', fields['grid_mass'], 0.))
+    # a node at or below the smallest normal float32 is empty (mpm_grid_update.static.held): its reciprocal is inf
+    occupied = op('greater', fields['grid_mass'], op('fill', fields['grid_mass'], NODE_TINY))
     inverse = emit_recip_or(cx, fields['grid_mass'], occupied, 0.)
     fields['free_velocity'] = _math._scale(cx, inverse, fields['grid_momentum'])
     points, speeds, bindings = _bind(cx, fields['cable_position'], fields['cable_velocity'], fields['xpos'],

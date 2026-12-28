@@ -9,6 +9,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.primitives.prim_recip import emit_recip_or
 from neuron_sim.types import Binding, make_data_class
@@ -83,7 +84,9 @@ def _exact_seed(cx, value):
 
 
 def _inverse(cx, value):
-    positive = _vector(cx, 'positive', value, 0.)
+    """1 / value of a node mass, species stock, room or edge request total, 0 at or below the smallest normal float32
+    (``mpm_grid_update.static.held``: the reciprocal of a subnormal value is inf)."""
+    positive = _vector(cx, 'positive', value, NODE_TINY)
     inverse = emit_recip_or(cx, value, positive, 0., seed=_exact_seed, steps=0)
     cx.release(positive)
     return inverse
@@ -157,7 +160,7 @@ def _exchange(cx, source, target, room):
     cx.issue('sub', requested, requested, other)
     cx.release(other)
     _vector(cx, 'floor_zero', requested, 0., requested)
-    occupied = _vector(cx, 'positive', fields['grid_mass'], 0.)
+    occupied = _vector(cx, 'positive', fields['grid_mass'], NODE_TINY)
     for endpoints in (source, target):
         mask = _conv.gather_static(cx, occupied, endpoints)
         cx.issue('mul', requested, requested, mask)
@@ -228,7 +231,7 @@ def emit(cx, model, constants=None):
     cx.release(inverse)
     room = cx.binary('sub', mass, species)
     full = _vector(cx, 'equal', room, 0.)
-    occupied = _vector(cx, 'positive', mass, 0.)
+    occupied = _vector(cx, 'positive', mass, NODE_TINY)
     cx.issue('copy_if', fraction, occupied, full)
     cx.release(full)
     cx.release(occupied)

@@ -9,6 +9,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.primitives.prim_recip import emit_recip_or
 from neuron_sim.types import Binding
@@ -69,8 +70,8 @@ def _check(cx, good, field):
     _require_all(cx, good, _finite(cx, field))
 
 
-def _positive(cx, field):
-    mask = cx.binary('le', field, 0.)
+def _positive(cx, field, floor=0.):
+    mask = cx.binary('le', field, floor)
     cx.issue('lt', mask, mask, 1.)
     return mask
 
@@ -129,7 +130,9 @@ def _transfer(cx, nodes, index, weights, capacity, generated, energy, good):
             _issue(cx, 'sum_all', grid.rows(node, 1), contribution)
             cx.release(contribution)
     cx.issue('add', grid_energy, grid_energy, heat)
-    occupied = _positive(cx, grid_capacity)
+    # a node capacity at or below the smallest normal float32 is empty (mpm_grid_update.static.held): its reciprocal
+    # is inf
+    occupied = _positive(cx, grid_capacity, NODE_TINY)
     inverse = _inverse(cx, grid_capacity, occupied)
     cx.release(occupied)
     temperature = cx.binary('mul', grid_energy, inverse)

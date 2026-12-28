@@ -203,13 +203,18 @@ def test_shared_network(dtype, ratios, count):
 
 LIMIT = 16 * np.finfo(np.float32).eps
 CASES = [('pair', 1), ('mixed', 7), ('parallel', 7), ('insulated', 7), ('missing', 7),
-         ('isothermal', 1), ('zero_step', 7), ('masked', 7), ('empty', 1), ('tail', 129)]
+         ('isothermal', 1), ('zero_step', 7), ('masked', 7), ('empty', 1), ('tail', 129), ('subnormal', 7)]
 
 
 def _case(case, count):
     def batch(values, dtype=np.float32):
         return np.repeat(np.asarray(values, dtype)[None], count, axis=0)
 
+    if case == 'subnormal':
+        # material 1 at the node holds only a particle of 2**-135 kg: a subnormal endpoint capacity (2**-133 J/K)
+        data = _case('pair', count)
+        data['mass'][:, 1] = 2.**-135
+        return data
     if case == 'pair':
         return dict(mass=batch([2, 1]), specific_heat=batch([1, 4]), temperature=batch([40, 10]),
                     material=batch([0, 1], int), valid=batch([1, 1], bool), node_index=batch([[0], [0]], int),
@@ -310,6 +315,21 @@ def _check(actual, expected, data):
         terms = before.astype(np.float64).reshape(len(before), -1)
         residual = after.astype(np.float64).reshape(len(before), -1).sum(1) - terms.sum(1)
         assert np.all(abs(residual) <= LIMIT * (1 + 2 * abs(terms).sum(1)))
+
+
+def test_reference_subnormal_node_capacity():
+    """A capacity at or below the smallest normal float32 is missing (``mpm_grid_update.static.held``): the
+    interface is inactive and both particles keep their temperatures. The kernel's reciprocal of it was inf, and its
+    edge solve returned NaN; test_exchange's 'subnormal' case checks the device (2026-12-28)."""
+    data = _case('subnormal', 7)
+    result = numpy_ref.run(**data)
+    endpoint = result.grid_capacity[..., 1]
+    assert (0 < endpoint).all() and (endpoint <= np.finfo(np.float32).tiny).all()
+    np.testing.assert_array_equal(result.conductance, 0)
+    np.testing.assert_array_equal(result.interface_heat, 0)
+    np.testing.assert_array_equal(result.particle_temperature, data['temperature'])
+    for field in result:
+        assert not np.isnan(field).any()
 
 
 @pytest.mark.simulator

@@ -4,6 +4,8 @@ from typing import NamedTuple
 
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import held
+
 
 class RecenteredGrid(NamedTuple):
     occupied: np.ndarray
@@ -57,6 +59,9 @@ def run(position, mass, velocity, affine, valid, origin, spacing, grid_shape, hi
     particle fields. affine is the physical velocity Jacobian. Its unchanged
     copy describes the relocated particles; affine_new and particle_velocity_new
     are the APIC gather, preserving inactive inputs. Local nodes use z fastest.
+    A node of mass at or below the smallest normal number of the dtype is empty
+    (``mpm_grid_update.static.held``: its reciprocal is inf on the device):
+    velocity 0.
     """
     dtype = position.dtype
     if dtype not in (np.float32, np.float64) or any(field.dtype != dtype for field in (mass, velocity, affine)):
@@ -119,7 +124,7 @@ def run(position, mass, velocity, affine, valid, origin, spacing, grid_shape, hi
     np.add.at(grid_mass, target, amount)
     np.add.at(momentum, target, amount[:, None] * speed)
     grid_velocity = np.zeros_like(momentum)
-    np.divide(momentum, grid_mass[..., None], out=grid_velocity, where=grid_mass[..., None] > 0)
+    np.divide(momentum, grid_mass[..., None], out=grid_velocity, where=held(grid_mass)[..., None])
 
     sampled = fraction[:, None] * grid_velocity[target]
     recovered = np.where(active[..., None], 0, velocity)

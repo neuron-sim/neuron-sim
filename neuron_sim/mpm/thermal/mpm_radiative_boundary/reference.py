@@ -5,6 +5,8 @@ from typing import NamedTuple
 
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import held
+
 
 class RadiativeBoundary(NamedTuple):
     grid_capacity: np.ndarray
@@ -33,7 +35,8 @@ def _exchange(initial, ambient, capacity, coefficient):
         below = capacity * (trial - initial) < coupling * (ambient - trial)
         lower = np.where(below, trial, lower)
         upper = np.where(below, upper, trial)
-    fraction = coupling / (capacity + coupling)
+    denominator = capacity + coupling
+    fraction = np.divide(coupling, denominator, out=np.zeros_like(coupling), where=held(denominator))
     return trial, (ambient - initial) * fraction
 
 
@@ -49,6 +52,11 @@ def run(mass, specific_heat, temperature, valid, node_index, weight, neighbor_va
     Shared nodes return only the temperature increment, not the mixed temperature.
     If this would cool any contributor below zero K, split that node's loss by
     initial enthalpy instead. Positive heat enters the particles.
+    A capacity at or below the smallest normal number of the dtype is empty
+    (``mpm_grid_update.static.held``: its reciprocal is inf on the device): such
+    a particle keeps T and scatters nothing; such a node takes its coldest
+    contributor's temperature, and exchanges nothing unless capacity plus
+    radiative coupling is normal.
     """
     dtype = mass.dtype
     if dtype not in (np.float32, np.float64) or any(
@@ -78,7 +86,7 @@ def run(mass, specific_heat, temperature, valid, node_index, weight, neighbor_va
         error |= valid & (~np.isfinite(field) | (field < 0))
     active = valid & ~error & (mass > 0) & (specific_heat > 0)
     capacity = np.multiply(mass, specific_heat, out=np.zeros_like(mass), where=active)
-    surviving = np.where((capacity > 0)[..., None] & neighbor_valid & (weight > 0), weight, 0)
+    surviving = np.where(held(capacity)[..., None] & neighbor_valid & (weight > 0), weight, 0)
     slots = np.nonzero(surviving)
     env, particle, _ = slots
     index = node_index[slots]
@@ -94,7 +102,7 @@ def run(mass, specific_heat, temperature, valid, node_index, weight, neighbor_va
     np.add.at(total, nodes, amount)
     np.add.at(enthalpy, nodes, amount * source)
     np.add.at(surface, nodes, fraction * area[env, particle] * exposure[env, particle])
-    initial = np.divide(enthalpy, total, out=np.zeros_like(total), where=total > 0)
+    initial = np.divide(enthalpy, total, out=np.zeros_like(total), where=held(total))
     coldest = np.full(grid, np.inf, dtype)
     hottest = np.zeros(grid, dtype)
     np.minimum.at(coldest, nodes, source)
@@ -105,6 +113,9 @@ def run(mass, specific_heat, temperature, valid, node_index, weight, neighbor_va
                            | (emissivity < 0) | (emissivity > 1))
     radiating = ~bad & (total > 0) & (surface > 0) & (emissivity > 0) & (dt > 0) & (initial != ambient)
     coefficient = (dt * dtype.type(5.670374419e-8) * surface)[radiating] * emissivity[radiating]
+    # a coefficient that underflows to 0 radiates nothing, as on the device: no -0 heat
+    radiating[radiating] = coefficient > 0
+    coefficient = coefficient[coefficient > 0]
     updated = initial.copy()
     delta = np.zeros_like(total)
     updated[radiating], delta[radiating] = _exchange(

@@ -71,6 +71,17 @@ def _inputs(case, count):
     elif case == 'limited':
         data['normal_limit'][:] = [.0625, .03125]
         data['friction'][:, 0] = 0
+    elif case == 'subnormal':
+        # a particle of 2**-61 kg 2**-12 cells past a half-node on every axis gives node (2, 2, 2), in the stencil of
+        # the first sample at (1, 1, 1), quadratic weights 0.5 (2**-12)**2 per axis and a subnormal mass; particles
+        # of 1 kg at the other corners of {0.5, 2}**3 hold every other node of that stencil (a node held only by
+        # the light particle is a well-defined but ill-conditioned inverse mass for the sample)
+        corners = np.array([corner for corner in np.ndindex(2, 2, 2) if corner != (1, 1, 1)])
+        points = np.concatenate([[[.5 + 2.**-12] * 3], np.where(corners, 2., .5)]).astype(np.float32)
+        data['position'] = np.repeat(points[None], count, axis=0)
+        data['mass'] = np.repeat(np.array([[2.**-61] + [1] * 7], np.float32), count, axis=0)
+        data['velocity'] = np.repeat(np.linspace(-1, 1, 24, dtype=np.float32).reshape(1, 8, 3), count, axis=0)
+        data['valid'] = np.ones((count, 8), bool)
     return data
 
 
@@ -123,7 +134,7 @@ def _advance(data, result):
                                    pytest.param('trn2', marks=pytest.mark.compiled)])
 @pytest.mark.parametrize('case,count', [('pic', 1), ('shared', 7), ('massless', 3), ('fixed', 4),
                                         ('partial', 5), ('degenerate', 1), ('empty', 1), ('limited', 2),
-                                        ('two_steps', 7), ('tail', 129)])
+                                        ('two_steps', 7), ('tail', 129), ('subnormal', 7)])
 def test_joint(level, case, count, tmp_path):
     from nki import _config
 
@@ -163,6 +174,9 @@ def test_joint(level, case, count, tmp_path):
                                    atol=16 * np.finfo(np.float32).eps)
     elif case == 'fixed':
         assert np.any(actual.body_impulse) and np.any(actual.angular_impulse)
+    elif case == 'subnormal':
+        grid_mass = actual.exchange.grid_mass
+        assert ((grid_mass > 0) & (grid_mass <= np.finfo(np.float32).tiny)).sum() == count
     elif case == 'two_steps':
         advanced = _advance(data, actual)
         second = execute(advanced)
@@ -170,6 +184,20 @@ def test_joint(level, case, count, tmp_path):
         assert np.any(second.exchange.sample_normal != actual.exchange.sample_normal)
         assert np.any(second.target_position != actual.target_position)
     assert len(launches) == (count + 127) // 128 + (case == 'two_steps')
+
+
+def test_reference_subnormal_node_mass():
+    """A node of mass at or below the smallest normal float32 is empty (``mpm_grid_update.static.held``, through
+    mpm_cloth_exchange): the samples leave it out. The kernel multiplied its momentum by a reciprocal that overflows
+    and spread the sample impulses to it through that reciprocal; test_joint's case 'subnormal' checks the device
+    (2026-12-28)."""
+    result = run(**_inputs('subnormal', 7))
+    grid_mass = result.exchange.grid_mass
+    subnormal = (grid_mass > 0) & (grid_mass <= np.finfo(np.float32).tiny)
+    assert subnormal.sum() == 7
+    np.testing.assert_array_equal(result.exchange.grid_velocity[subnormal], 0)
+    for _, value in _leaves(result):
+        assert np.isfinite(value).all()
 
 
 def _check(actual, expected, scale=None, precision=None):

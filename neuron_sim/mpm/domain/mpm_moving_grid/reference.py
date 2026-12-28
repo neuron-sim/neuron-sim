@@ -5,6 +5,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import held
 from neuron_sim.mpm.domain.mpm_domain_transfer import reference as domain
 from neuron_sim.primitives.vector_math.reference import quat_to_mat
 from neuron_sim.mpm.core.mpm_particle_advection.reference import mpm_particle_advection
@@ -88,7 +89,10 @@ def run(position, mass, velocity, affine, valid, frame, frame_out, spacing, grid
     Domain-transfer status and normalized 27-slot weights apply. A clipped stencil
     preserves mass but its affine momentum can have a nonzero first moment.
     Unobserved local slope columns are zero. Without positive support keep
-    all world fields unchanged, even when the frame moves.
+    all world fields unchanged, even when the frame moves. A node of mass at or
+    below the smallest normal number of the dtype is empty
+    (``mpm_grid_update.static.held``: its reciprocal is inf on the device):
+    grid velocity 0.
     """
     dtype = position.dtype
     if dtype not in (np.float32, np.float64) or any(field.dtype != dtype for field in (mass, velocity, affine)):
@@ -137,7 +141,7 @@ def run(position, mass, velocity, affine, valid, frame, frame_out, spacing, grid
     amount = mass[env, particle] * weight[slots]
     np.add.at(grid_mass, target, amount)
     np.add.at(momentum, target, amount[:, None] * nodal)
-    grid = np.divide(momentum, grid_mass[..., None], out=np.zeros_like(momentum), where=grid_mass[..., None] > 0)
+    grid = np.divide(momentum, grid_mass[..., None], out=np.zeros_like(momentum), where=held(grid_mass)[..., None])
     samples = np.zeros_like(delta)
     samples[slots] = grid[target]
     fitted, slope = _fit(weight, samples, delta)

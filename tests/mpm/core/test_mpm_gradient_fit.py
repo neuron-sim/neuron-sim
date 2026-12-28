@@ -198,7 +198,8 @@ def test_joint_lstsq(dtype, nenv):
 
 
 CASES = [('affine', 1), ('plane', 7), ('line', 7), ('empty', 1), ('boundary', 7), ('truncated', 7),
-         ('noisy', 129), ('mixed', 129)]
+         ('noisy', 129), ('mixed', 129), ('subnormal', 7), ('underflow', 7)]
+TINY = np.finfo(np.float32).tiny
 
 
 def frame(case, nenv):
@@ -256,6 +257,17 @@ def frame(case, nenv):
         weight[:] = support.weight[inside].reshape(weight.shape)
         neighbors[:] = index != 7
         velocity[:, 7] = np.nan
+    elif case == 'subnormal':
+        # slot weights at or below the smallest normal float32 take no part: particle 0 keeps one slot, particle 1
+        # none (the reciprocal of its largest weight overflowed)
+        weight[:, 0, 1:] = 2.**-130
+        weight[:, 1] = 2.**-140
+    elif case == 'underflow':
+        # normal slot weights 2**-110 on a 2**-10 m cell: squared singular values of 2**-130, below the smallest
+        # normal float32, are unobserved (their reciprocals overflowed)
+        weight[:, 0, 1:] = 2.**-110
+        grid *= np.float32(2.**-10)
+        position *= np.float32(2.**-10)
     old = np.tile(np.array([[1, .25, 0], [0, 1, -.5], [.25, 0, .75]], np.float32), (nenv, 4, 1, 1))
     step = ((env + 1) % 5).astype(np.float32) / 32
     old[:, :, 2, 1] = (env[:, None] % 11) / 16
@@ -327,6 +339,27 @@ def test_nki(leaf, case, nenv):
         np.testing.assert_array_equal(expected.rank, {'affine': 3, 'plane': 2, 'line': 1, 'empty': 0}[case])
     if case == 'noisy':
         assert np.all(expected.residual > 0)
+    if case in ('subnormal', 'underflow'):
+        np.testing.assert_array_equal(expected.rank[:, 0], 0)
+        np.testing.assert_array_equal(expected.rank[:, 2:], 3)
+
+
+@pytest.mark.parametrize('case', ['subnormal', 'underflow'])
+def test_reference_subnormal_weight(case):
+    """A slot weight, or a squared singular value of the weighted design, at or below the smallest normal float32
+    takes no part: the device inverts the largest weight and the squared singular values, and their reciprocals
+    overflow (inf and NaN fits, 2026-12-28; test_nki checks the device)."""
+    data = frame(case, 7)
+    result = mpm_gradient_fit(data.position, data.grid_position, data.grid_velocity, data.node_index, data.weight,
+                              data.deformation_gradient, data.dt, data.particle_valid, data.neighbor_valid)
+    if case == 'subnormal':
+        np.testing.assert_array_equal(result.neighbor_valid[:, 0], np.broadcast_to(np.arange(8) == 0, (7, 8)))
+        assert not result.valid[:, 1].any()
+    else:
+        assert result.neighbor_valid[:, 0].all()
+    np.testing.assert_array_equal(result.rank[:, 0], 0)
+    for field in result:
+        assert np.isfinite(field).all()
 
 
 @pytest.fixture(scope='module')

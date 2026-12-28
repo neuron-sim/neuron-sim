@@ -8,6 +8,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.primitives.vector_math.kernel import emit_cross, emit_dot3
 from neuron_sim.mpm.material.mpm_multimaterial.kernel import _equal, _positive, _reduce, execute_ops
@@ -57,7 +58,11 @@ def _shares(cx):
     cx.release(contributions)
     deficit = cx.binary('greater', grid, support)
     denominator = cx.select(deficit, grid, support)
-    positive = _positive(cx, denominator)
+    # a denominator at or below the smallest normal float32 divides as 1 (mpm_grid_update.static.held): its
+    # reciprocal is inf
+    tiny = cx.binary('fill', denominator, NODE_TINY)
+    positive = cx.binary('greater', denominator, tiny)
+    cx.release(tiny)
     safe = cx.select(positive, denominator, 1.)
     cx.release(positive)
     cx.release(denominator)

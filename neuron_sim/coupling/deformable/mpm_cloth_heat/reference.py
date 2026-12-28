@@ -7,6 +7,7 @@ from typing import NamedTuple
 import numpy as np
 
 from neuron_sim.coupling.deformable.mpm_cloth_heat.static import BINDING
+from neuron_sim.mpm.core.mpm_grid_update.static import held
 
 from neuron_sim.primitives.vector_math.reference import norm
 from neuron_sim.mpm.thermal.mpm_heat_capacity_curve.reference import run as calorimetry
@@ -34,8 +35,9 @@ def _normalized(weight, axis=-1):
     return weight / np.where(total > 0, total, 1)
 
 
-def _per_capacity(value, capacity):
-    return np.divide(value, capacity, out=np.zeros_like(capacity), where=capacity > 0)
+def _per_capacity(value, capacity, occupied=None):
+    occupied = capacity > 0 if occupied is None else occupied
+    return np.divide(value, capacity, out=np.zeros_like(capacity), where=occupied)
 
 
 def mpm_cloth_heat(
@@ -52,7 +54,9 @@ def mpm_cloth_heat(
     Grid heat and temperature are pre-exchange, samples read the latest state.
     Positive sample heat enters cloth. Limit both the interpolated temperature
     correction and each nodal temperature change to the initial sample gap.
-    Inactive or unsupported faces exchange zero.
+    Inactive or unsupported faces exchange zero. A grid node whose capacity is at
+    or below the smallest normal number of the dtype is empty
+    (``mpm_grid_update.static.held``: its reciprocal is inf on the device).
     """
     dtype = position.dtype
     fields = mass, specific_heat, temperature, cloth_position, cloth_capacity, cloth_temperature
@@ -100,7 +104,8 @@ def mpm_cloth_heat(
     heat = np.zeros_like(capacity)
     np.add.at(capacity, target, amount)
     np.add.at(heat, target, amount * temperature[env, particle])
-    initial = _per_capacity(heat, capacity)
+    occupied = held(capacity)
+    initial = _per_capacity(heat, capacity, occupied)
     change = np.zeros_like(heat)
     node_heat = np.zeros_like(cloth_capacity)
 
@@ -121,15 +126,15 @@ def mpm_cloth_heat(
             break
         corners = rows, nodes
         cells = rows, np.maximum(indices[:, sample], 0)
-        local = capacity[cells]
-        basis = _normalized(np.where(local > 0, weights[:, sample], 0))
+        local, held_local = capacity[cells], occupied[cells]
+        basis = _normalized(np.where(held_local, weights[:, sample], 0))
         supported = np.any(basis > 0, axis=1)
-        grid_temp = initial[cells] + _per_capacity(change[cells], local)
+        grid_temp = initial[cells] + _per_capacity(change[cells], local, held_local)
         cloth_temp = cloth_temperature[corners] + _per_capacity(node_heat[corners], cloth_capacity[corners])
         coeff = bary[sample]
         grid_sample[:, sample] = (basis * grid_temp).sum(axis=1)
         cloth_sample[:, sample] = np.where(supported, (coeff * cloth_temp).sum(axis=1), 0)
-        grid_response = _per_capacity(basis, local)
+        grid_response = _per_capacity(basis, local, held_local)
         cloth_response = _per_capacity(coeff, cloth_capacity[corners])
         inverse = (basis * grid_response).sum(axis=1) + (coeff * cloth_response).sum(axis=1)
         inverse = np.maximum(inverse, np.maximum(grid_response.max(axis=1), cloth_response.max(axis=1)))
@@ -140,7 +145,7 @@ def mpm_cloth_heat(
         np.add.at(change, cells, -basis * flow[:, None])
         np.add.at(node_heat, corners, coeff * flow[:, None])
 
-    delta = _per_capacity(change, capacity)
+    delta = _per_capacity(change, capacity, occupied)
     increment = np.zeros_like(temperature)
     np.add.at(increment, (env, particle), fraction * delta[target])
     updated = np.where(increment != 0, temperature + increment, temperature)

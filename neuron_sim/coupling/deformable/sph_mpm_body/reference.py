@@ -6,6 +6,7 @@ from neuron_sim.primitives.vector_math import reference as _math
 from neuron_sim.constraint.maximal.maximal_free_motion import reference as maximal_free_motion
 from neuron_sim.mpm.domain.mpm_grid_boundary.reference import mpm_grid_boundary
 from neuron_sim.mpm.core.mpm_grid_to_particle.reference import mpm_grid_to_particle
+from neuron_sim.mpm.core.mpm_grid_update.static import held
 from neuron_sim.mpm.core.mpm_particle_advection.reference import mpm_particle_advection
 from neuron_sim.mpm.core.mpm_quadratic_transfer.reference import _stencil
 from neuron_sim.coupling.mpm_rigid.mpm_rigid_coupling.reference import _scatter
@@ -44,7 +45,7 @@ def _planes(nodes, mass, momentum, point, normal, enabled, owner, friction, dist
     corrected = momentum.copy()
     linear = np.zeros_like(xpos)
     angular = np.zeros_like(xpos)
-    rows, ids = np.nonzero(mass > 0)
+    rows, ids = np.nonzero(held(mass))
     for plane in range(point.shape[1]):
         use = enabled[rows, plane]
         env, node = rows[use], ids[use]
@@ -74,7 +75,9 @@ def run(sph_pos, sph_vel, sph_mass, sph_valid, mpm_pos, mpm_vel, mpm_mass, mpm_v
     (E,B) sample belongs to a local body_id. Its COM-relative point and outward
     plane normal rotate by the entry wxyz xquat. Zero sample mass disables SPH
     loading; plane_enabled, friction and distance broadcast to (E,B). Planes
-    act in slot order, at occupied nodes. All impulses are world vectors;
+    act in slot order, at occupied nodes; a node of mass at or below the
+    smallest normal number of the dtype is empty (``mpm_grid_update.static.held``:
+    no drag share, no plane contact, velocity 0). All impulses are world vectors;
     angular impulses are about entry COMs. dt is positive, scalar or (E,).
 
     Exchange uses incoming velocities and one MPM phase. Both walls see the
@@ -137,7 +140,7 @@ def run(sph_pos, sph_vel, sph_mass, sph_valid, mpm_pos, mpm_vel, mpm_mass, mpm_v
     incoming = np.zeros_like(sph_vel)
     incoming[fluid] = sph_mass[fluid, None] * sph_vel[fluid]
     exchange = sph_mpm_drag(sph_mass, incoming, mass[..., None], momentum[:, :, None], link, basis,
-                            fluid, mask, fluid, mass[..., None] > 0, drag, dt)
+                            fluid, mask, fluid, held(mass)[..., None], drag, dt)
     exchanged = sph_vel.copy()
     exchanged[fluid] += exchange.particle_impulse[fluid] / sph_mass[fluid, None]
     neighbors, density, pressure, internal, wall_force, force, torque = _fluid(
@@ -149,7 +152,7 @@ def run(sph_pos, sph_vel, sph_mass, sph_valid, mpm_pos, mpm_vel, mpm_mass, mpm_v
     before = exchange.grid_momentum[:, :, 0]
     corrected, mpm_impulse, mpm_angular = _planes(nodes, mass, before, point, normal, planes, body_id,
                                                   friction, distance, xpos, velocity, omega)
-    grid_vel = np.divide(corrected, mass[..., None], out=np.zeros_like(momentum), where=mass[..., None] > 0)
+    grid_vel = np.divide(corrected, mass[..., None], out=np.zeros_like(momentum), where=held(mass)[..., None])
     recovered = mpm_grid_to_particle(grid_vel, index, weight, supported, inside)
     recovered[~supported] = mpm_vel[~supported]
     advanced = mpm_particle_advection(mpm_pos, recovered, dt, supported)

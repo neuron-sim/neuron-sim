@@ -233,7 +233,9 @@ CASES = [
     ('empty_source', False, 7), ('empty_target', True, 1), ('empty_regions', False, 7),
     ('empty_particles', True, 1), ('truncated', False, 7), ('constant', True, 7), ('corner', True, 1),
     ('scalar', True, 7), ('scalar', False, 7), ('single', False, 1), ('columns', False, 45),
+    ('subnormal', True, 7),
 ]
+TINY = np.finfo(np.float32).tiny
 
 
 def _kernel_case(case, to_fine, count):
@@ -281,6 +283,9 @@ def _kernel_case(case, to_fine, count):
     elif case == 'columns':
         mass[:] = np.eye(count, dtype=np.float32)
         momentum *= mass[..., None]
+    elif case == 'subnormal':
+        mass[:, ::3] = 2.**-135
+        momentum[:, ::3] = mass[:, ::3, None] * np.array([1.5, -2, .5], np.float32)
     elif case == 'corner':
         mass[:] = [3, 6, 0]
         momentum[:] = [[3, -6, 0], [-6, 0, 6], [0, 0, 0]]
@@ -364,9 +369,33 @@ def test_transfer(level, case, to_fine, count, tmp_path, monkeypatch):
         assert actual.updated[0, 1] and not actual.updated[0, 3]
     elif case == 'columns':
         np.testing.assert_array_equal(actual.transferred, np.eye(count, dtype=bool))
+    elif case == 'subnormal':
+        subnormal = (expected.grid_mass > 0) & (expected.grid_mass <= TINY)
+        assert subnormal.any()
+        np.testing.assert_array_equal(actual.grid_velocity[subnormal], 0)
     elif case == 'constant':
         assert actual.updated.any() and not actual.updated.all()
         assert (abs(actual.particle_velocity_new[actual.updated] - [-2, .5, 1]) <= LIMIT * np.array([3, 1.5, 2])).all()
+
+
+def test_reference_subnormal_node_mass():
+    """A target node of mass at or below the smallest normal float32 is empty (``mpm_grid_update.static.held``):
+    velocity 0 and no particle samples it. Its momentum over its mass was finite on the host and inf on the device,
+    whose reciprocal of the mass overflows; the kernel case 'subnormal' checks the device (2026-12-28)."""
+    args = _kernel_case('subnormal', True, 7)
+    result = numpy_ref.run(**args)
+    subnormal = (result.grid_mass > 0) & (result.grid_mass <= TINY)
+    assert subnormal.sum() == 7 * 4
+    np.testing.assert_array_equal(result.grid_velocity[subnormal], 0)
+    nodes = np.array(list(np.ndindex(args['target_shape']))) * args['fine_spacing'] + args['origin']
+    near = (np.abs(args['position'][:, :, None] - nodes) < args['fine_spacing']).all(axis=-1)
+    assert (near & subnormal[:, None]).any()
+    for field in result:
+        assert np.isfinite(field).all()
+    alone = _kernel_case('subnormal', True, 7)
+    alone['mass'][:, ::3] = 0
+    alone['momentum'][:, ::3] = 0
+    np.testing.assert_array_equal(numpy_ref.run(**alone).particle_velocity_new, result.particle_velocity_new)
 
 
 @pytest.mark.simulator

@@ -5,6 +5,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import held
 from neuron_sim.mpm.thermal.mpm_heat_transfer.reference import _conduct
 
 
@@ -49,6 +50,9 @@ def run(mass, specific_heat, solidus, liquidus, latent_heat, enthalpy, valid, no
     heat increments in those same proportions, without equilibrating histories.
     Conductance is scalar or xyz, dt scalar or per environment (explicit step).
     Boundary power broadcasts over occupied nodes, positive into the system.
+    A node whose capacity is at or below the smallest normal number of the dtype
+    is empty (``mpm_grid_update.static.held``: its reciprocal is inf on the
+    device): temperature 0, no exchange.
     A supported particle whose enthalpy is not finite takes no part: it keeps
     its enthalpy, scatters and receives nothing, and reports NaN T and f, so the
     other particles of its environment step as if it were not valid.
@@ -99,7 +103,7 @@ def run(mass, specific_heat, solidus, liquidus, latent_heat, enthalpy, valid, no
     np.add.at(total, nodes, amount)
     np.add.at(energy, nodes, share * enthalpy[env, particle])
     np.add.at(temperature, nodes, amount * initial[env, particle])
-    occupied = total > 0
+    occupied = held(total)
     np.divide(temperature, total, out=temperature, where=occupied)
     internal = _conduct(temperature, occupied, shape, conductance, dt)
     external = np.where(occupied, dt * power, 0)

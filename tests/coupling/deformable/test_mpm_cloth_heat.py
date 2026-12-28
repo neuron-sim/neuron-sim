@@ -599,7 +599,7 @@ def test_single_face_interior_reference(level, tmp_path, monkeypatch):
     _enthalpy_compare(actual, numpy_ref.run(**inputs), inputs)
 
 
-GRID_CASES = ('shared', 'stretched', 'limited', 'empty', 'disabled', 'unsupported', 'tail', 'jitter')
+GRID_CASES = ('shared', 'stretched', 'limited', 'empty', 'disabled', 'unsupported', 'tail', 'jitter', 'subnormal')
 
 
 def _kernel_case(case):
@@ -644,11 +644,29 @@ def _kernel_case(case):
             rng = np.random.default_rng(547)
             for points in (cloth, position):
                 points += rng.uniform(-.1, .1, points.shape).astype('f')
-    return dict(position=position, mass=batch([1., 2., 1.5]), specific_heat=batch([2., 1.5, .75]),
+    mass = batch([1., 2., 1.5])
+    if case == 'subnormal':
+        # particle 1, of 2**-136 kg, alone on ten nodes the samples reach: subnormal node capacities
+        mass[:, 1] = 2.**-136
+    return dict(position=position, mass=mass, specific_heat=batch([2., 1.5, .75]),
                 temperature=temperature, valid=valid, origin=(-.5, 0., .5), spacing=(.5, 1., .5), grid_shape=shape,
                 cloth_position=cloth, cloth_capacity=capacity, cloth_temperature=batch([1., 3., 2., 4.]),
                 face=np.array([[0, 1, 2], [2, 1, 3]]), face_active=active, conductance=rate,
                 dt=.125 + env / 2048, barycentric=bary)
+
+
+def test_reference_subnormal_node_capacity():
+    """A node whose capacity is at or below the smallest normal float32 is empty (``mpm_grid_update.static.held``):
+    samples skip it, and its temperature is 0. The kernel's reciprocal of that capacity was inf, and the samples
+    NaN; test_heat's 'subnormal' case checks the device (2026-12-28)."""
+    result = mpm_cloth_heat(**_kernel_case('subnormal'))
+    small = (result.grid_capacity > 0) & (result.grid_capacity <= np.finfo(np.float32).tiny)
+    assert small.sum(axis=1).min() >= 10
+    np.testing.assert_array_equal(result.grid_temperature[small], 0)
+    np.testing.assert_array_equal(result.grid_heat_change[small], 0)
+    assert np.all(result.sample_heat != 0)
+    for name in result._fields:
+        assert np.isfinite(getattr(result, name)).all(), name
 
 
 def _grid_compare(actual, expected, inputs):

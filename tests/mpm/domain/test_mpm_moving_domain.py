@@ -353,6 +353,13 @@ def _kernel_case(name, size):
         valid[:, 1] = env % 3 != 0
     elif name == 'switch':
         position[:, 0, 0] = .48
+    elif name == 'subnormal':
+        # point particles of 2**-100 kg 2**-12 cells past node (1, 0, 0) on every axis: node (2, 1, 1) gets weights
+        # 2**-36 of their masses, a subnormal 2**-136 kg
+        axes.fill(0)
+        spacing = np.array(GRID.spacing, np.float32)
+        position[:] = np.array([1., 0., 0.], np.float32) * spacing + np.float32(2.**-12) * spacing
+        mass *= np.float32(2.**-100)
     elif name != 'skew':
         raise ValueError(name)
     return position, axes, mass, velocity, affine, valid, frame, end, GRID.spacing, GRID.grid_shape, (env % 4 + 1) / 32
@@ -457,12 +464,37 @@ def _execute(program, launch, inputs):
 
 
 @pytest.mark.parametrize('name,size', [('static', 1), ('point', 1), ('skew', 7), ('clip', 1), ('rotation', 7),
-                                       ('oblique', 1), ('invalid', 7), ('batch', 129), ('switch', 1), ('diamond', 8)])
+                                       ('oblique', 1), ('invalid', 7), ('batch', 129), ('switch', 1), ('diamond', 8),
+                                       ('subnormal', 7)])
 def test_transfer(program, launch, name, size):
     inputs = _kernel_case(name, size)
     first = _execute(program, launch, inputs)
+    if name == 'subnormal':
+        subnormal = (first.grid_mass > 0) & (first.grid_mass <= np.finfo(np.float32).tiny)
+        assert subnormal.sum() == size
+        np.testing.assert_array_equal(first.grid_velocity[subnormal], 0)
     if name == 'switch':
         frame = Frame((-.68, 0., 0.), (1., 0., 0., 0.), (.25, -.125, 0.), (0., .125, -.25))
         second = _execute(program, launch, (*inputs[:6], frame, STATIC, *inputs[8:]))
         assert not np.array_equal(first.node_index, second.node_index)
         assert not np.array_equal(first.particle_velocity_new, second.particle_velocity_new)
+
+
+def test_reference_subnormal_node_mass():
+    """A node of mass at or below the smallest normal float32 is empty (``mpm_grid_update.static.held``): relative
+    velocity 0, and the particles' gather is finite. The kernel multiplied its momentum by a reciprocal that
+    overflows (an infinite grid velocity, sampled into the particles); the kernel case 'subnormal' checks the device
+    (2026-12-28)."""
+    spacing = np.array([1., .75, 1.25], np.float32)
+    position = np.tile(np.array([1., 0., 0.], np.float32) * spacing + np.float32(2.**-12) * spacing, (3, 2, 1))
+    axes = np.zeros((3, 2, 3, 3), np.float32)
+    mass = np.tile(np.array([1.25, .75], np.float32) * np.float32(2.**-100), (3, 1))
+    velocity = np.tile(np.array([[.5, -.25, .375], [-.25, .125, .25]], np.float32), (3, 1, 1))
+    affine = np.zeros((3, 2, 3, 3), np.float32)
+    result = run(position, axes, mass, velocity, affine, mass > 0, STATIC, END, spacing, (3, 2, 2), np.float32(.03),
+                 nneighbor=12)
+    subnormal = (result.grid_mass > 0) & (result.grid_mass <= np.finfo(np.float32).tiny)
+    assert subnormal.sum() == 3
+    np.testing.assert_array_equal(result.grid_velocity[subnormal], 0)
+    for field in result:
+        assert np.isfinite(field).all()

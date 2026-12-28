@@ -5,6 +5,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import held
 from neuron_sim.mpm.thermal.mpm_heat_transfer.reference import _conduct
 
 
@@ -25,7 +26,7 @@ class ContactHeat(NamedTuple):
 
 def _solve(base, capacity, resistance, enabled, dt, rounds):
     """Gauss-Seidel on edge heats q: R_ij q_ij = dt (T_j - T_i), T = base + sum(q)/C."""
-    occupied = capacity > 0
+    occupied = held(capacity)
     inverse = np.divide(1, capacity, out=np.zeros_like(capacity), where=occupied)
     active = enabled & np.isfinite(resistance) & occupied[..., :, None] & occupied[..., None, :]
     diagonal = np.arange(capacity.shape[-1])
@@ -72,6 +73,9 @@ def run(mass, specific_heat, temperature, material, valid, node_index, weight, n
     Round traces insert the sweep axis after env. Feed particle_temperature and
     optional cumulative pair history to the next call. Lost contacts clear their
     history; per-env reset discards prior totals before this step. No warm start.
+    A material node whose capacity is at or below the smallest normal number of the
+    dtype is empty (``mpm_grid_update.static.held``: its reciprocal is inf on the
+    device): no conduction, no contact.
     """
     dtype = mass.dtype
     if dtype not in (np.float32, np.float64) or any(
@@ -121,7 +125,7 @@ def run(mass, specific_heat, temperature, material, valid, node_index, weight, n
     address = (env, node, phase)
     np.add.at(capacity, address, amount)
     np.add.at(heat, address, amount * temperature[env, particle])
-    occupied = capacity > 0
+    occupied = held(capacity)
     initial = np.divide(heat, capacity, out=np.zeros_like(heat), where=occupied)
     internal = np.zeros_like(heat)
     for index, coefficients in enumerate(conductance):

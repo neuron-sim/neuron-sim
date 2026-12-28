@@ -116,7 +116,9 @@ def _transfer(cx, dense, active, shape, spacing):
     amount = cx.temp(*weight.shape)
     domain._vector(cx, 'particle', amount, weight, cx.select(active, fields['mass'], 0.))
     domain._vector(cx, 'scatter', fields['grid_mass'], amount)
-    inverse = _inverse(cx, fields['grid_mass'])
+    # a node at or below the smallest normal float32 is empty (mpm_grid_update.static.held): its reciprocal is inf
+    inverse = prim_recip.emit_recip_or(cx, fields['grid_mass'], moving._held(cx, fields['grid_mass']), 0.,
+                                       seed=lambda ctx, data: ctx.binary('recip_exact', data), steps=0)
     scratch = cx.temp(*weight.shape)
     for component in _XYZ:
         speed = moving._expand(cx, fields['relative_velocity'].cols(component), *weight.shape)

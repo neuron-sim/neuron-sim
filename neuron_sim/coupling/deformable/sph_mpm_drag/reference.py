@@ -4,6 +4,8 @@ from typing import NamedTuple
 
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import held
+
 
 class Drag(NamedTuple):
     interface_velocity: np.ndarray
@@ -21,7 +23,10 @@ def sph_mpm_drag(particle_mass, particle_momentum, grid_mass, grid_momentum, nod
     Particle mass, validity and coupling region are (E,P); grid mass and
     phase_mask are (E,N,F). Momenta append xyz. Local node_index, weight
     and neighbor_valid are (E,P,S). Only enabled positive finite weights
-    and masses with finite momentum contribute. Repeated slots add.
+    and masses with finite momentum contribute; a node-phase of mass at or below
+    the smallest normal number of the dtype is empty
+    (``mpm_grid_update.static.held``: its reciprocal is inf on the device).
+    Repeated slots add.
 
     For node-phase j, normalize a_ij = w_ij M_j / sum_k(w_ik M_k).
     Relative velocity r_i = sum_j a_ij (u_j - v_i). With L_j = sum_i a_ij,
@@ -58,7 +63,7 @@ def sph_mpm_drag(particle_mass, particle_momentum, grid_mass, grid_momentum, nod
     nodes = node_index[slots]
     if np.any(nodes < 0) or np.any(nodes >= grid_mass.shape[1]):
         raise IndexError('active node outside grid')
-    occupied = phase_mask & np.isfinite(grid_mass) & (grid_mass > 0)
+    occupied = phase_mask & np.isfinite(grid_mass) & held(grid_mass)
     occupied &= np.isfinite(grid_momentum).all(axis=-1)
     link, phase = np.nonzero(occupied[slots[0], nodes])
     env = slots[0][link]

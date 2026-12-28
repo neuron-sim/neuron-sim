@@ -333,3 +333,50 @@ def test_current_slots(check, nenv, exchange):
         after = check(case, 1)
         np.testing.assert_array_equal(before.grid_mass[:-1], after.grid_mass[:-1])
         assert not np.array_equal(before.grid_mass[-1], after.grid_mass[-1])
+
+
+def _subnormal_mass():
+    """Particle 1, of 2**-130 kg, gives node 1 a subnormal mass between two normal nodes."""
+    case = line([0, .5, 1])
+    case['mass'][0, 1] = 2.**-130
+    return case
+
+
+def _subnormal_stock():
+    """Particle 1 spans nodes 1 and 2 with a fraction of 2**-135: both hold a species stock of 2**-135 kg, whose
+    reciprocal overflows; node 1 gains from node 0, node 2 neither gains nor loses."""
+    mass = np.array([[2, 2]], np.float32)
+    index = np.array([[[0, 0], [1, 2]]], np.int32)
+    neighbors = np.array([[[True, False], [True, True]]])
+    return dict(mass=mass, fraction=np.array([[1, 2.**-135]], np.float32), material=np.zeros_like(mass, np.int32),
+                valid=np.ones_like(mass, bool), node_index=index, weight=np.ones_like(index, np.float32),
+                neighbor_valid=neighbors, grid_shape=(1, 1, 3), diffusivity=2., dt=4.)
+
+
+def test_reference_subnormal_node_mass():
+    """A node of mass at or below the smallest normal float32 is empty (``mpm_grid_update.static.held``): fraction 0
+    and no exchange, so its light particle keeps its fraction; a species stock that small has no loss ratio. The
+    kernel multiplied by reciprocals that overflow; test_subnormal_node_mass and test_subnormal_stock check the
+    device (2026-12-28)."""
+    result = numpy_ref.run(**_subnormal_mass())
+    assert 0 < result.grid_mass[0, 1, 0] <= np.finfo(np.float32).tiny
+    np.testing.assert_array_equal(result.grid_fraction[0, 1], 0)
+    np.testing.assert_array_equal(result.grid_change, 0)
+    np.testing.assert_array_equal(result.particle_fraction, [[0, .5, 1]])
+    result = numpy_ref.run(**_subnormal_stock())
+    assert 0 < result.grid_species[0, 2, 0] <= np.finfo(np.float32).tiny
+    np.testing.assert_array_equal(result.grid_change[0, :, 0], [-1, 1, 0])
+    assert .4 < result.particle_fraction[0, 1] < .6
+
+
+def test_subnormal_node_mass(check):
+    """Before the rule the kernel's grid fraction there was inf or NaN."""
+    result = check(_subnormal_mass())
+    np.testing.assert_array_equal(result.grid_fraction[0, 1], 0)
+
+
+def test_subnormal_stock(check):
+    """Before the rule node 2's loss ratio was 0 times an infinite reciprocal, NaN, and particle 1 kept its
+    fraction where it gains."""
+    result = check(_subnormal_stock())
+    assert .4 < result.particle_fraction[0, 1] < .6

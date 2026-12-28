@@ -84,7 +84,7 @@ def _reference(position, velocity, mass, affine, valid, origin, spacing, grid_sh
         for key, total in world.items():
             target = env, addresses[key]
             grid[target], momentum[target] = total[0], total[1:]
-            if total[0]:
+            if total[0] > np.finfo(mass.dtype).tiny:
                 speed[target] = total[1:] / total[0]
         for source, support in supports.items():
             recovered[source] = 0
@@ -268,7 +268,9 @@ def test_stationary_and_masked_outlier(dtype):
 
 
 CASES = [('negative', 1), ('exact', 7), ('empty', 7), ('overlap', 7), ('frames', 7),
-         ('tail', 129), ('retry', 129), ('half', 1), ('no_slots', 7), ('stationary', 1), ('origins', 7)]
+         ('tail', 129), ('retry', 129), ('half', 1), ('no_slots', 7), ('stationary', 1), ('origins', 7),
+         ('subnormal', 7)]
+TINY = np.finfo(np.float32).tiny
 
 
 def _kernel_case(case, count):
@@ -316,6 +318,11 @@ def _kernel_case(case, count):
     elif case == 'stationary':
         velocity.fill(0.)
         affine.fill(0.)
+    elif case == 'subnormal':
+        # particles of 2**-60 kg or less 2**-12 cells past a half-node on every axis: the far node gets quadratic
+        # weights 0.5 (2**-12)**2 per axis, 2**-75 in all, and a subnormal mass
+        coords[:] = np.array([-3.5, -.5, 1.5], np.float32) + np.float32(2.**-12)
+        mass *= np.float32(2.**-61)
     if case != 'frames':
         inactive = ~valid | (mass <= 0)
         coords[inactive] = np.nan
@@ -424,12 +431,29 @@ def test_recenter(level, case, count, monkeypatch, tmp_path):
             continue
         result = device.finish(model, raw, data['history'], data['mass'].shape[1])
         _kernel_check(result, reference(**data), data)
+        if case == 'subnormal':
+            subnormal = (result.grid_mass > 0) & (result.grid_mass <= TINY)
+            assert subnormal.sum() == count
+            assert_array_equal(result.grid_velocity[subnormal], 0)
         if case == 'frames' and frame:
             assert result.shift.any()
         if case == 'origins' and frame:
             assert not first.shift.any() and not result.shift.any()
             assert not np.array_equal(first.node_index, result.node_index)
             np.testing.assert_array_equal(first.weight, result.weight)
+
+
+def test_reference_subnormal_node_mass():
+    """A node of mass at or below the smallest normal float32 is empty (``mpm_grid_update.static.held``): velocity 0,
+    so the particles' gather is finite and as if it held nothing. The kernel multiplied its momentum by a reciprocal
+    that overflows; the kernel case 'subnormal' checks the device (2026-12-28)."""
+    data = _kernel_case('subnormal', 7)
+    result = numpy_ref.run(**data)
+    subnormal = (result.grid_mass > 0) & (result.grid_mass <= TINY)
+    assert subnormal.sum() == 7
+    assert_array_equal(result.grid_velocity[subnormal], 0)
+    for field in (result.grid_velocity, result.particle_velocity_new, result.affine_new):
+        assert np.isfinite(field).all()
 
 
 @pytest.mark.simulator

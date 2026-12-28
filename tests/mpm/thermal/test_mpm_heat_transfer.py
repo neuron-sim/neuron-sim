@@ -221,6 +221,14 @@ def _kernel_case(scenario, nenv):
         case['mass'][:, :3] = [1, 2, 1]
         case['specific_heat'][:, :3] = [6, 1, 2]
         case['temperature'][:, :3] = [12, 4, 2]
+    elif scenario == 'subnormal':
+        # the 'capacity' line, with particle 3 of 2**-135 kg alone on node 2: a subnormal node capacity
+        case = _kernel_case('capacity', nenv)
+        case['valid'][:, 3] = True
+        case['mass'][:, 3] = 2.**-135
+        case['specific_heat'][:, 3] = 1
+        case['temperature'][:, 3] = 5
+        case['node_index'][:, 3] = 2
     elif scenario == 'gaps':
         case['mass'][:, 1] = 0
         case['specific_heat'][:, 2] = -1
@@ -303,7 +311,7 @@ def _kernel_check(actual, expected, case):
 @pytest.mark.simulator
 @pytest.mark.parametrize('level', ['level1', pytest.param('level2', marks=pytest.mark.compiled)])
 @pytest.mark.parametrize('scenario,nenv', [('capacity', 1), ('gaps', 7), ('thermostat', 7), ('insulated', 1),
-                                            ('faces', 129), ('random', 7), ('history', 129)])
+                                            ('faces', 129), ('random', 7), ('history', 129), ('subnormal', 7)])
 def test_transfer(level, scenario, nenv, monkeypatch, tmp_path):
     from neuron_sim.runtime import conv as _conv
     from neuron_sim.mpm.thermal.mpm_heat_transfer import kernel as heat
@@ -338,11 +346,27 @@ def test_transfer(level, scenario, nenv, monkeypatch, tmp_path):
         if scenario == 'capacity':
             np.testing.assert_allclose(actual.particle_temperature[0, :3], [11.5, 3.5, 4],
                                        rtol=16 * np.finfo(np.float32).eps, atol=0)
+        if scenario == 'subnormal':
+            np.testing.assert_array_equal(actual.grid_temperature[:, 2], 0)
+            np.testing.assert_array_equal(actual.particle_temperature[:, 3], 5)
         if scenario == 'history':
             assert np.any(actual.particle_temperature[-1] != previous[-1])
             assert not np.shares_memory(actual.particle_temperature, case['temperature'])
         reference_temperature = expected.particle_temperature
         history.append(actual)
+
+
+def test_reference_subnormal_node_capacity():
+    """A node whose capacity is at or below the smallest normal float32 is empty (``mpm_grid_update.static.held``):
+    temperature 0, no exchange, and its light particle keeps its temperature. Conduction from its neighbour over
+    that capacity overflowed on every device, and the kernel's reciprocal of it was inf even without conduction;
+    test_transfer's 'subnormal' scenario checks the device (2026-12-28)."""
+    result = numpy_ref.run(**_kernel_case('subnormal', 7))
+    assert (0 < result.grid_capacity[:, 2]).all() and (result.grid_capacity[:, 2] <= np.finfo(np.float32).tiny).all()
+    np.testing.assert_array_equal(result.grid_temperature[:, 2], 0)
+    np.testing.assert_array_equal(result.particle_temperature[:, 3], 5)
+    for field in result:
+        assert np.isfinite(field).all()
 
 
 @pytest.mark.simulator

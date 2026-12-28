@@ -437,3 +437,40 @@ def test_nki_non_finite_particle_leaves_only_itself_out(field, bad):
         finite = np.isfinite(reference)
         ratio = np.abs(value[finite].astype(float) - reference[finite]) / (BOUND * (1 + np.abs(reference[finite])))
         assert np.all(ratio <= 1), name
+
+
+def _subnormal_case():
+    """Particle 1, of 2**-120 kg and no conductivity, reaches node 4 through a weight 2**-20 only: a subnormal node
+    capacity (about 2**-142 J/K) with no heat change, between nodes particle 0 heats."""
+    case = _kernel_case('irregular')
+    case['mass'][:, 1] = 2.**-120
+    case['weight'][:, 1, 3] = 2.**-20
+    case['conductivity'][:, 1] = 0
+    return case
+
+
+def test_reference_subnormal_node_capacity():
+    """A node whose capacity is at or below the smallest normal float32 is empty (``mpm_grid_update.static.held``):
+    its temperature stays, and it passes no heat on. The kernel's reciprocal of that capacity was inf: the zero change
+    there became NaN, in the node temperature and in particle 1's heat (test_nki_subnormal_node_capacity,
+    2026-12-28)."""
+    case = _subnormal_case()
+    result = numpy_ref.run(**case)
+    assert (0 < result.grid_capacity[:, 4]).all() and (result.grid_capacity[:, 4] <= np.finfo(np.float32).tiny).all()
+    np.testing.assert_array_equal(result.grid_temperature_new[:, 4], case['grid_temperature'][:, 4])
+    np.testing.assert_array_equal(result.slot_heat[:, 1, 3], 0)
+    assert result.particle_heat[:, 1].any()
+    for field in result:
+        assert np.isfinite(field).all()
+
+
+@pytest.mark.simulator
+def test_nki_subnormal_node_capacity():
+    from neuron_sim.mpm.thermal.mpm_directional_heat import kernel as device
+    from tests.support.kernel_contract_checks import simulator_only
+
+    case = _subnormal_case()
+    expected = numpy_ref.run(**case)
+    with simulator_only():
+        actual = device.run(**case)
+    _kernel_check('subnormal', case, actual, expected)

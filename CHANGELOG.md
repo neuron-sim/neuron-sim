@@ -58,6 +58,19 @@ release is made.
   of 0); `mpm_multimaterial` takes two more. The reference of `mpm_porosity_evolution` also returned an undivided
   sum for an empty bulk node instead of 0. Tested on cpu and the simulator; the chip files rerun the cases, not yet
   run on a chip.
+- The same subnormal overflow, on `"simulator"` and `"trainium"`, in 33 more operators that invert a node quantity:
+  the grid mass of `mpm_grid_transfer`, `mpm_affine_transfer`, `mpm_grid_recenter`, `mpm_moving_grid`,
+  `mpm_moving_domain`, `mpm_active_grid`, `mpm_boundary_reactions` and of the couplings `mpm_cloth_exchange`,
+  `mpm_cloth_body`, `mpm_cable_exchange`, `mpm_cable_body`, `sph_mpm_body`, `sph_mpm_drag`, `mpm_pbd_exchange`,
+  `mpm_fem_coupling` (and the reference of `mpm_rigid_coupling`); the node heat capacity of `mpm_heat_transfer`,
+  `mpm_directional_heat`, `mpm_phase_enthalpy`, `mpm_thermal_boundary`, `mpm_plastic_heat`,
+  `mpm_contact_heat_network`, `mpm_radiative_boundary`, `mpm_gap_conductance`, `mpm_combined_heat_boundary`,
+  `mpm_fem_heat_exchange`, `mpm_pbd_heat`, `mpm_cable_heat`, `mpm_cloth_heat` and `mpm_rigid_heat`; the phase mass
+  and species stock of `mpm_species_transport` and `mpm_species_partition`; the slot weights of `mpm_gradient_fit`.
+  Each got an infinite or NaN velocity, temperature or impulse at a node of subnormal mass or capacity (several
+  references did too). They now apply `mpm_grid_update.static.held` on every device. No instruction is added except
+  one in `mpm_gradient_fit` (`mpm_moving_domain` takes one fewer). Tested on cpu and the simulator, each case
+  failing on the previous code; the chip files rerun the cases, not yet run on a chip.
 - `mpm_mixed_boundary` and `mpm_periodic_transfer` on `"simulator"` and `"trainium"`: a grid node with a subnormal
   mass (a stencil that just reaches the node, light particles; 1.25e-43 kg in the clipped mixed-boundary case at
   spacing 0.1) got an infinite velocity, because the kernel multiplies the momentum by a reciprocal of the mass

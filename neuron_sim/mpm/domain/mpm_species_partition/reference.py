@@ -5,6 +5,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import held
 from neuron_sim.mpm.domain.mpm_species_transport.reference import _ratio
 
 
@@ -43,7 +44,7 @@ def _parameter(value, mass):
 def _exchange(mass, species, concentration, nodes, partition_ratio, rate):
     env = np.arange(len(mass))[:, None]
     left, right = (env, nodes[0], 0), (env, nodes[1], 1)
-    interface = (mass[left] > 0) & (mass[right] > 0)
+    interface = held(mass[left]) & held(mass[right])
     drive = partition_ratio * concentration[left] - concentration[right]
     request = np.where(interface, rate * drive, 0)
     outgoing = np.zeros_like(mass)
@@ -79,7 +80,11 @@ def run(mass, fraction, material, valid, node_index, weight, neighbor_valid,
     Apportion net losses by deposited species and gains by unfilled mass.
     Unsupported particles keep their fraction. Feed particle_fraction back
     with current slots; reset selected environments by replacing their input
-    rows before the next call. No other environments are affected.
+    rows before the next call. No other environments are affected. A node phase
+    of mass at or below the smallest normal number of the dtype is empty
+    (``mpm_grid_update.static.held``): fraction 0, no interface; a stock, room
+    or edge total that small gives no ratio (its reciprocal is inf on the
+    device).
     """
     dtype = mass.dtype
     if dtype not in (np.float32, np.float64) or fraction.dtype != dtype or weight.dtype != dtype:

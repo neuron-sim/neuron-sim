@@ -236,7 +236,26 @@ def test_unique_owner(dtype):
     _compare(scene)
 
 
-CASES = ('shared', 'remap', 'tail', 'disabled', 'isolated', 'cross_cell', 'separating')
+def _subnormal(scene):
+    """Make the second particle 2**-61 kg, 2**-12 cells short of the half-node (1.5, 1.5, 1.5) on every axis: node
+    (0, 0, 0) gets quadratic weights 0.5 (2**-12)**2 per axis and a subnormal mass of 2**-136 kg."""
+    scene['position'][:, 1] = .5 - 2.**-12
+    scene['mass'][:, 1] = 2.**-61
+
+
+def test_reference_subnormal_node_mass():
+    """A node of mass at or below the smallest normal float32 is empty (``mpm_grid_update.static.held``), as in the
+    quadratic transfer the kernel takes its free velocity from: velocity 0. The reference had divided its momentum
+    by the mass; the simulator case 'subnormal' checks the device against it (2026-12-28)."""
+    scene = _scene(np.float32, 7)
+    _subnormal(scene)
+    result = run(**scene)
+    assert np.all((result.grid_mass[:, 0] > 0) & (result.grid_mass[:, 0] <= np.finfo(np.float32).tiny))
+    np.testing.assert_array_equal(result.free_velocity[:, 0], 0)
+    np.testing.assert_array_equal(result.grid_velocity[:, 0], 0)
+
+
+CASES = ('shared', 'remap', 'tail', 'disabled', 'isolated', 'cross_cell', 'separating', 'subnormal')
 
 
 def check(name, actual, expected):
@@ -315,6 +334,8 @@ def exercise(kernel, launch, case):
     elif case == 'separating':
         scene['velocity'][:, :, 1] = 4
         scene['mass'][:, 1] = 0
+    elif case == 'subnormal':
+        _subnormal(scene)
     elif case in ('isolated', 'cross_cell'):
         scene['valid'][:, 1] = False
         scene['enabled'][:, 1:] = False
@@ -334,6 +355,9 @@ def exercise(kernel, launch, case):
         assert result.angular_impulse[0, 1, 0] > 0
         change = (scene['mass'][..., None] * (result.particle_velocity - scene['velocity'])).sum(axis=1)
         check('particle_change', change, -result.body_impulse.sum(axis=1))
+    elif case == 'subnormal':
+        assert 0 < result.grid_mass[0, 0] <= np.finfo(np.float32).tiny
+        np.testing.assert_array_equal(result.free_velocity[0, 0], 0)
     elif case in ('disabled', 'separating'):
         for name in ('grid_impulse', 'body_impulse', 'angular_impulse'):
             np.testing.assert_array_equal(getattr(result, name), 0)

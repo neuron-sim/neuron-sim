@@ -5,6 +5,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.mpm.core.mpm_grid_to_particle import kernel as mpm_grid_to_particle
 from neuron_sim.primitives.prim_recip import emit_recip_or
@@ -126,7 +127,8 @@ def emit(cx):
     enabled = op('fill', weight, 0.)
     for slot in range(width):
         cx.issue('copy_if', enabled.cols(slot), masked.cols(slot), particles)
-    active = op('greater', enabled, op('fill', enabled, 0.))
+    # a slot weight at or below the smallest normal float32 takes no part: the reciprocal of the largest is inf
+    active = op('greater', enabled, op('fill', enabled, NODE_TINY))
     positive = work.select(active, enabled, 0.)
     size = work.reduce(active)
     valid = op('ge', size, 1.)
@@ -152,7 +154,9 @@ def emit(cx):
     for value in squares[1:]:
         largest = work.select(op('greater', value, largest), value, largest)
     cutoff = op('scale', work.select(op('ge', size, 3.), size, 3.), 2.**-23)
+    # and a squared singular value at or below it is unobserved, as its reciprocal is inf
     threshold = op('mul', largest, op('mul', cutoff, cutoff))
+    cx.issue('offset', threshold, threshold, NODE_TINY)
     keep = [op('greater', value, threshold) for value in squares]
     rank = op('add', op('add', keep[0], keep[1]), keep[2])
     inverse = [work.inverse(squares[axis], keep[axis]) for axis in range(3)]

@@ -16,7 +16,7 @@ from neuron_sim.coupling.deformable.sph_mpm_drag.reference import sph_mpm_drag
 
 CASES = ('mixed', 'empty', 'disabled', 'shared', 'duplicate', 'partial', 'zero_drag', 'zero_dt',
          'region', 'particles', 'phases', 'mass', 'weights', 'invalid', 'comoving', 'uncapped', 'tail',
-         'single', 'three_phase')
+         'single', 'three_phase', 'subnormal')
 
 
 def scene(case, count=None):
@@ -85,6 +85,10 @@ def scene(case, count=None):
         data.dt[:] = .001
     elif case == 'three_phase':
         data.phase_mask[::2, :, 1] = False
+    elif case == 'subnormal':
+        # node-phase (1, 0) holds 2**-130 kg with momentum consistent with a unit-scale velocity: empty
+        data.grid_mass[:, 1, 0] = 2.**-130
+        data.grid_momentum[:, 1, 0] = np.float32(2.**-130) * np.float32([.5, -.25, 1])
     return data
 
 
@@ -101,7 +105,7 @@ def specialize(data, group=1):
 def support(data):
     active = data.particle_valid & data.region & (data.particle_mass > 0) & np.isfinite(data.particle_mass)
     active &= np.isfinite(data.particle_momentum).all(-1)
-    occupied = data.phase_mask & (data.grid_mass > 0) & np.isfinite(data.grid_mass)
+    occupied = data.phase_mask & (data.grid_mass > np.finfo(data.grid_mass.dtype).tiny) & np.isfinite(data.grid_mass)
     occupied &= np.isfinite(data.grid_momentum).all(-1)
     slots = data.neighbor_valid & (data.weight > 0) & np.isfinite(data.weight) & active[..., None]
     env, particle, slot = np.nonzero(slots)
@@ -151,6 +155,9 @@ def exercise(case, kernel, data, launch):
     if case in ('zero_drag', 'zero_dt', 'comoving', 'empty', 'disabled'):
         np.testing.assert_array_equal(result.particle_impulse, 0)
         np.testing.assert_array_equal(result.grid_impulse, 0)
+    if case == 'subnormal':
+        np.testing.assert_array_equal(result.grid_impulse[:, 1, 0], 0)
+        assert np.all(np.isin(data.node_index, 1).any(axis=(1, 2)))
     if case == 'tail':
         data.particle_momentum = result.particle_momentum.copy()
         data.grid_momentum = result.grid_momentum.copy()
@@ -433,3 +440,17 @@ def test_bad_input(field, value, error):
         data[field] = value
     with pytest.raises(error):
         sph_mpm_drag(**data)
+
+
+def test_reference_subnormal_node_mass():
+    """A node-phase of mass at or below the smallest normal float32 is empty (``mpm_grid_update.static.held``): it
+    takes no share of the drag. The reference had given it a subnormal share of the reaction; the kernel had
+    multiplied its momentum by a reciprocal that overflows (inf and NaN impulses for every particle on it). The
+    simulator case 'subnormal' checks the device (2026-12-28)."""
+    data = scene('subnormal')
+    result = sph_mpm_drag(**{name: value for name, value in vars(data).items() if name != 'nenv'})
+    np.testing.assert_array_equal(result.grid_impulse[:, 1, 0], 0)
+    np.testing.assert_array_equal(result.grid_momentum[:, 1, 0], data.grid_momentum[:, 1, 0])
+    assert np.any(result.particle_impulse)
+    for field in result:
+        assert np.isfinite(field).all()

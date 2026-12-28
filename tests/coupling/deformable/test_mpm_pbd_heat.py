@@ -25,7 +25,7 @@ CASES = ('fixed_position', 'thermostat', 'detached', 'isothermal', 'shared', 'cu
 
 LIMIT = 16 * np.finfo(np.float32).eps
 KERNEL_CASES = [('shared', 1), ('truncated', 7), ('empty', 7), ('disabled', 7), ('return', 1),
-                ('moving', 7), ('tail', 129), ('quadratic', 129)]
+                ('moving', 7), ('tail', 129), ('quadratic', 129), ('subnormal', 7)]
 
 
 @pytest.fixture(params=[np.float32, np.float64])
@@ -752,6 +752,10 @@ def _configure(data, case, step):
         data['neighbor_valid'][::2, 1] = False
     elif case == 'empty':
         data['mass'].fill(0)
+    elif case == 'subnormal':
+        # particle 4, of 2**-136 kg, alone on node 7: a subnormal node capacity that points 1 and 2 sample
+        data['mass'][:, 4] = 2.**-136
+        data['specific_heat'][:, 4] = 1
     elif case == 'disabled':
         data['pbd_valid'][:, 1] = False
         data['resistance'].fill(0)
@@ -863,6 +867,20 @@ def test_heat(level, case, count, tmp_path, monkeypatch):
             unavailable = (step == 0) | ((step == 1) & ~data['valid'][:, 2])
             np.testing.assert_array_equal(actual.no_response[:, 2], unavailable)
         previous = actual
+
+
+def test_reference_subnormal_node_capacity():
+    """A node whose capacity is at or below the smallest normal float32 is empty (``mpm_grid_update.static.held``):
+    points skip it, and its particle keeps its temperature. The kernel's reciprocal of that capacity was inf, and so
+    were the temperatures sampled there; test_heat's 'subnormal' case checks the device (2026-12-28)."""
+    data = _kernel_case(7)
+    _configure(data, 'subnormal', 0)
+    result = numpy_ref.run(**data)
+    assert (0 < result.grid_capacity[:, 7]).all() and (result.grid_capacity[:, 7] <= np.finfo(np.float32).tiny).all()
+    np.testing.assert_array_equal(result.particle_heat[:, 4], 0)
+    np.testing.assert_array_equal(result.temperature[:, 4], data['temperature'][:, 4])
+    for name, field in zip(result._fields, result, strict=True):
+        assert np.isfinite(field).all(), name
 
 
 @pytest.mark.simulator

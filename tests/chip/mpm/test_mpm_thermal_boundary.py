@@ -1,4 +1,8 @@
-"""The simulator kernel cases of mpm_thermal_boundary, launched on the NeuronCore."""
+"""The simulator kernel cases of mpm_thermal_boundary, launched on the NeuronCore.
+
+test_step's 'subnormal' case included: a capacity at or below the smallest normal float32 is empty
+(mpm_grid_update.static.held).
+"""
 
 import pytest
 

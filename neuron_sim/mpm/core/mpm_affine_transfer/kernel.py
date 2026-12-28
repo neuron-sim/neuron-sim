@@ -8,6 +8,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import NODE_TINY
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.mpm.core.mpm_particle_to_grid import Grid
 from neuron_sim.primitives.prim_recip import emit_recip_or
@@ -51,15 +52,15 @@ def _expand(cx, column):
     return result
 
 
-def _positive(cx, value):
-    zero = cx.binary('fill', value, 0.)
+def _positive(cx, value, floor=0.):
+    zero = cx.binary('fill', value, floor)
     positive = cx.binary('greater', value, zero)
     cx.release(zero)
     return positive
 
 
-def _inverse(cx, value):
-    positive = _positive(cx, value)
+def _inverse(cx, value, floor=0.):
+    positive = _positive(cx, value, floor)
     result = emit_recip_or(cx, value, positive, 0., seed=lambda ctx, arg: ctx.binary('recip_exact', arg), steps=0)
     cx.release(positive)
     return result
@@ -149,7 +150,8 @@ def _deposit(cx, weight, offsets, steps):
             cx.release(selected)
     for tile in (match, *contributions):
         cx.release(tile)
-    inverse = _inverse(cx, grid_mass)
+    # a node at or below the smallest normal float32 is empty (mpm_grid_update.static.held): its reciprocal is inf
+    inverse = _inverse(cx, grid_mass, NODE_TINY)
     for axis in range(3):
         cx.issue('mul', velocity.cols(axis), momentum.cols(axis), inverse)
     cx.release(inverse)
@@ -166,7 +168,7 @@ def _samples(cx, weight):
         for target, source in zip(values, sources, strict=True):
             _special(cx, 'read_node', target, source.rows(node, 1), match)
     cx.release(match)
-    supported = _positive(cx, values[0])
+    supported = _positive(cx, values[0], NODE_TINY)
     cx.release(values[0])
     cx.issue('mul', weight, weight, supported)
     cx.release(supported)

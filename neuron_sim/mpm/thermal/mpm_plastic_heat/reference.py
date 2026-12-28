@@ -5,6 +5,8 @@ from typing import NamedTuple
 
 import numpy as np
 
+from neuron_sim.mpm.core.mpm_grid_update.static import held
+
 
 class PlasticHeat(NamedTuple):
     dissipation: np.ndarray
@@ -33,6 +35,9 @@ def run(plastic_strain_old, plastic_strain, stress, volume, heat_fraction, mass,
     Unsupported particles keep their own generated heat. Disabled particles and
     nonpositive mass, specific heat or volume retain energy and report zero temperature.
     Invalid active data rolls back its environment, retaining only input energy.
+    A node whose capacity is at or below the smallest normal number of the dtype
+    is empty (``mpm_grid_update.static.held``: its reciprocal is inf on the
+    device): temperature 0, and its share of the heat stays undelivered.
     """
     dtype = mass.dtype
     tensors = (plastic_strain_old, plastic_strain, stress)
@@ -89,8 +94,9 @@ def run(plastic_strain_old, plastic_strain, stress, volume, heat_fraction, mass,
     np.add.at(heat, nodes, share * generated[particles])
     np.add.at(energy, nodes, share * internal_energy[particles])
     energy += heat
-    temperature = np.divide(energy, grid_capacity, out=np.zeros_like(energy), where=grid_capacity > 0)
-    rise = np.divide(heat, grid_capacity, out=np.zeros_like(heat), where=grid_capacity > 0)
+    occupied = held(grid_capacity)
+    temperature = np.divide(energy, grid_capacity, out=np.zeros_like(energy), where=occupied)
+    rise = np.divide(heat, grid_capacity, out=np.zeros_like(heat), where=occupied)
     slot_heat = np.zeros_like(weight)
     slot_heat[env, particle, slot] = amount * rise[nodes]
     received = np.where(total > 0, slot_heat.sum(axis=-1), generated)
