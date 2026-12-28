@@ -51,6 +51,14 @@ the file's own actuators on those joints are removed. A position servo applies `
 qdot`, a velocity servo `kv * (target - qdot)`, a motor the force asked for. `joints` and `force_range`
 alone raise `SceneError`.
 
+The `kv` term is a damping force. MuJoCo's Euler step integrates it explicitly, which diverges once `kv * dt`
+exceeds about twice a joint's inertia (the hand's finger joints, about 2e-4 kg m^2, with `kv=5` and `dt=0.002`).
+So a scene made with `ns.Scene()` and no `integrator=` is built with `implicitfast` as soon as `add_robot`
+gives a position servo `kv > 0` or a velocity servo. It keeps the integrator it has when the scene came from a
+source, when `integrator=` or `ns.rigid.Options(integrator=...)` chose one, or when the scene has a deformable
+body (their links to rigid bodies need Euler). When the implicitfast step cannot run the model (fluid forces, a
+delayed actuator), the build keeps Euler and warns.
+
 The entity handle drives them:
 
 - `arm.control_dofs_position(target, dofs=None, env_ids=None)`: position targets through the position
