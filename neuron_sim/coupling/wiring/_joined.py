@@ -102,7 +102,9 @@ def inverse_mass(sim, snapshot):
     """(env, cable, node) nodal inverse masses of the bound frame on the grid of ``snapshot``; zero where the
     bound frame holds no node of the same identity."""
     solver = sim.solver('cable')
-    controls = getattr(sim._data, attach.field(sim, 'cable', 'controls'))
+    name = attach.field(sim, 'cable', 'controls')
+    # on trainium the bound frame is in the resident batch: copied from the device, as the cable's ``load`` does
+    controls = sim.read(name)[name] if sim._adapter else getattr(sim._data, name)
     out = np.zeros(snapshot['node_id'].shape, controls.dtype)
     return solver.remap(controls[..., 0], solver.bound_ids(), snapshot['node_id'], out)
 

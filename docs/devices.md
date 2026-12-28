@@ -91,7 +91,10 @@ refused when they are attached, with a message that names them. Among them:
 - **fem**: material history, and terms that need the host FEM advance;
 - **cloth**: the options that run in the wired cloth step, and terms that need extra cloth state;
 - **cable**: the advance variants (simulator only) and terms that need added state;
-- **coupling**: every term, temperature, variant and slider of a link;
+- **coupling**: every term, temperature, variant and slider of a link with a coupling step, and the terms of
+  joined links that need cloth load or thermal fields or cable node temperatures, `pbd_fem_interface` and
+  `rigid_fem_cable_joint` (the other terms of joined links run on trainium; see
+  [Coupling](topics/coupling.md#devices));
 - **sensors**: the sensor terms of the sample-and-hold schedule;
 - **render**: the lighting inserts, the texture lookup variants, clipping, multisampling, shadow maps other
   than the ray-traced default, and the `environment_light` term.
@@ -137,8 +140,9 @@ A few operators have a single path:
 
 - the rigid term `resident_mocap_sequence` runs on `"simulator"` only;
 - the `load_steps` setting of `ns.solver.Options` (TGS) runs on `"trainium"` only;
-- the terms of links joined with a cable need the cable topic (simulator and trainium) and are refused on
-  trainium, so they run on `"simulator"` only;
+- the terms of links joined with a cable need the cable topic (simulator and trainium); those that need the
+  cable node temperatures or the cloth load and thermal fields are refused on trainium, so they run on
+  `"simulator"` only;
 - the sensor `writeback` kernels of `ns.sensors.Options` and the per-environment `materials` of
   `ns.render.Options` run on the kernel devices only (`writeback` on simulator and trainium, `materials` on
   trainium).

@@ -1143,6 +1143,44 @@ def _joined_state(sim, terms, names):
     return (step_extension.carried('coupling_joined', specs), *stages), initial
 
 
+# Why a joined-link term cannot run on device "trainium". Every other joined-link term runs there as on the
+# simulator: before or after each step on the host, reading and writing the state of the joined topics through
+# their handles (which copy it from and into the resident batch, as each topic's own after terms do) and launching
+# its kernels on the NeuronCore. The refusals below are what the trainium programs lack, by the state a term needs
+# (its _JOINED_CHECKS), by a stage inside the step (_JOINED_STAGES) or by name.
+_TRAINIUM_STATE = {
+    _joined.check_cloth_force: 'needs the cloth added node forces (cloth_applied_force), which only the cloth load '
+                               'terms keep; those run on the cpu and simulator devices, and the trainium cloth '
+                               'program has a fixed layout without them',
+    _joined.check_cloth_temperature: 'needs the cloth temperatures (cloth_temperature), which only the cloth thermal '
+                                     'terms keep; those run on the cpu and simulator devices, and the trainium cloth '
+                                     'program has a fixed layout without them',
+    _joined.check_cable_temperature: 'needs the cable node temperatures (cable_node_temperature), added state that '
+                                     'the resident cable program does not keep',
+}
+_TRAINIUM_STAGE = ('runs a stage inside the step on the host (it keeps the FEM positions of the start of the step); '
+                   'the trainium step program runs only stages that have a kernel, and this one has none')
+_TRAINIUM_NAMED = {
+    'rigid_fem_cable_joint': 'takes the bodies as the coming step starts from a forward pass on a copy of the state, '
+                             'and the resident trainium batch cannot be copied (kernels write into its published '
+                             'tensors), as for the rigid load terms',
+}
+
+
+def _trainium_refusals(names):
+    """``{term: reason}`` for the joined-link terms ``names`` that cannot run on device ``"trainium"``, in order;
+    a term that runs there is left out."""
+    refused = {}
+    for name in names:
+        reasons = [_TRAINIUM_NAMED[name]] if name in _TRAINIUM_NAMED else []
+        if name in _JOINED_STAGES:
+            reasons.append(_TRAINIUM_STAGE)
+        reasons += [_TRAINIUM_STATE[check] for check in _JOINED_CHECKS.get(name, ()) if check in _TRAINIUM_STATE]
+        if reasons:
+            refused[name] = ' and '.join(dict.fromkeys(reasons))
+    return refused
+
+
 # terms of joined links whose constants are checked against the state of the attached topics: name -> check
 # (sim, name, **constants) -> None, run with the checks above
 _JOINED_CONSTANT_CHECKS = {'mpm_pbd_attachment': mpm_pbd_attachment.check}
@@ -1645,8 +1683,11 @@ class Options:
                  tie points on the bodies, and inverse masses and inertias given for the model's bodies are
                  carried to the record ones each step.
 
-    Terms, temperatures, variants and sliders run on the cpu and simulator devices; on trainium they
-    are refused. Beyond these options, ``sim.tool`` runs cloth_attachment_binding, cloth_coupling_shard,
+    Terms, temperatures, variants and sliders of a link with a coupling step run on the cpu and simulator
+    devices; on trainium they are refused. The terms of joined links run on every device, on trainium with the
+    joined topics' state copied from and into the resident batch, except those ``_trainium_refusals`` names
+    (the ones that need cloth load or thermal fields or cable node temperatures, pbd_fem_interface and
+    rigid_fem_cable_joint); the refusal gives the reason. Beyond these options, ``sim.tool`` runs cloth_attachment_binding, cloth_coupling_shard,
     fem_coupling_shard, mpm_coupling_shard, mpm_rigid_restore, pbd_coupling_shard, pbd_rigid_restore,
     sph_coupling_shard, sph_wall_binding and scene_fem_rigid_links, and ``sim.query`` runs
     fluid_reaction_sources (see the module docstring). The operators of ``OPERATORS`` marked standalone
@@ -1718,8 +1759,9 @@ class Options:
             cloth (``cloth_temperature``, ``cloth_applied_force``) or the MPM frame (``temperature``); the
             table ``_JOINED_CHECKS`` names the terms. Also a ValueError.
         NotImplementedError
-            On device ``"trainium"``, terms of joining links or extra state, terms or variants of the
-            stepped link; a joining term that writes MPM particle fields with the MPM fiber advance.
+            On device ``"trainium"``, extra state, terms or variants of the stepped link, and the terms of
+            joining links that the trainium programs cannot run (``_trainium_refusals``, which says why); a
+            joining term that writes MPM particle fields with the MPM fiber advance.
         UnsupportedSettingError
             Once every topic is declared: the sph-rigid link on device ``"trainium"`` next to
             per-environment body records (any ``ns.randomize.Options``, which declares them even with material
@@ -1749,11 +1791,11 @@ class Options:
             raise OptionsError(f'coupling Options.terms: {", ".join(stray)} run on links that join attached topics; '
                                'give '
                                'those links without arrays and attach their topics')
-        if shared and sim._device == 'trn':
-            raise NotImplementedError(f'coupling Options.terms: {", ".join(shared)} write the state of the joined '
-                                      'topics '
-                                      'on the host before or after every step; on device "trainium" their resident '
-                                      'programs do not take host writes of that state')
+        refused = _trainium_refusals(shared) if sim._device == 'trn' else {}
+        if refused:
+            raise NotImplementedError('coupling Options.terms: '
+                                      + '; '.join(f'{name} {reason}' for name, reason in refused.items())
+                                      + '. Such terms run on devices "cpu" and "simulator"')
         writers = [name for name in shared if name in _MPM_FRAME_WRITERS]
         if writers:
             from neuron_sim.mpm.core import mpm_step_state
