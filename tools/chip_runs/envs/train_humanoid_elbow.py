@@ -56,7 +56,7 @@ def action(obs, weights):
     return ctrl
 
 
-def checked_step(sim, step):
+def checked_step(sim, step, n=1):
     """Capture Sim accounting inside GymBatch.step, before observation downloads."""
     runtime = type(_device._runtime()[1])
     execute = runtime.execute
@@ -70,7 +70,7 @@ def checked_step(sim, step):
 
     with patch.object(runtime, 'execute', timed):
         start = perf_counter()
-        step()
+        step(n)
         wall = perf_counter() - start
     plan = launcher.last_run()
     sample = dict(plan=plan, accounting=sim.accounting(), execute_seconds=times,
@@ -92,8 +92,8 @@ def rollout(env, initial, weights):
     launches, observations, rewards, controls = [], [obs.tolist()], [], []
     step = env.sim.step
 
-    def measured():
-        launches.append(checked_step(env.sim, step))
+    def measured(n=1):
+        launches.append(checked_step(env.sim, step, n))
 
     with patch.object(env.sim, 'step', measured):
         for index in range(1, HORIZON + 1):
