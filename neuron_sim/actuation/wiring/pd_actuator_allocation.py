@@ -49,10 +49,10 @@ def apply(m, d, state, *, weight=1, force_min=None, force_max=None, device='refe
     ranges = np.asarray(m.actuator_forcerange, dtype=dtype)
     lower = np.where(limited, ranges[:, 0], -np.inf).astype(dtype) if force_min is None else force_min
     upper = np.where(limited, ranges[:, 1], np.inf).astype(dtype) if force_max is None else force_max
-    load = pd_law.actuator_load(m, d, available)
+    load = pd_law.actuator_load(m, d, available, device)
     target, force, _, unmet, delta_qvel = ops.run('pd_actuator_allocation',
         pd_law.inertia(m, d), moment, d.qpos, d.qvel, state['target_qpos'], state['target_qvel'], state['kp'],
         state['kd'], pd_law.timestep(m, d), available=available, weight=weight, force_min=lower,
         force_max=upper, qfrc_applied=load, device=device)
-    return (pd_law.replace_forces(m, d, available, force),
+    return (pd_law.replace_forces(m, d, available, force, device),
             {'target': target, 'unmet': unmet, 'delta_qvel': delta_qvel})

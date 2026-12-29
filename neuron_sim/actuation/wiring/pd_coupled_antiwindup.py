@@ -20,7 +20,7 @@ and its integral holds. State
 import numpy as np
 
 from neuron_sim import ops
-from neuron_sim.actuation.wiring import pd_law
+from neuron_sim.actuation.wiring import chain, pd_law
 
 READS = ('M', 'qpos', 'qfrc_applied')
 WRITES = ('actuator_force', 'qfrc_actuator')
@@ -39,6 +39,15 @@ def state(constants):
 
 def check(model, constants):
     pd_law.joint_space(model, 'pd_coupled_antiwindup')
+    # what the reference refuses at the step, refused here for every device (the kernel does not check them)
+    name = 'pd_coupled_antiwindup'
+    chain.values(name, 'backcalc', constants['backcalc'], nonnegative=True)
+    chain.values(name, 'weight', constants.get('weight', 1), positive=True)
+    if 'force_min' in constants or 'force_max' in constants:
+        limited = np.asarray(model.actuator_forcelimited, dtype=bool)
+        ranges = np.asarray(model.actuator_forcerange, dtype=np.float64)
+        chain.bracket(name, 'force_min', constants.get('force_min', np.where(limited, ranges[:, 0], -np.inf)),
+                      'force_max', constants.get('force_max', np.where(limited, ranges[:, 1], np.inf)), feasible=True)
 
 
 def apply(m, d, state, *, backcalc, weight=1, force_min=None, force_max=None, device='reference'):
@@ -54,7 +63,7 @@ def apply(m, d, state, *, backcalc, weight=1, force_min=None, force_max=None, de
         pd_law.inertia(m, d), d.actuator_moment[:, slots], d.qpos, d.qvel, state['target_qpos'],
         state['target_qvel'], state['kp'], state['kd'], pd_law.timestep(m, d), state['integral'], state['ki'],
         backcalc, force_min=lower, force_max=upper, available=available, weight=weight,
-        qfrc_applied=pd_law.actuator_load(m, d, available), device=device)
-    return (pd_law.replace_forces(m, d, available, result.actuator_force),
+        qfrc_applied=pd_law.actuator_load(m, d, available, device), device=device)
+    return (pd_law.replace_forces(m, d, available, result.actuator_force, device),
             {'integral': result.next_integral, 'target': result.target, 'unmet': result.unmet,
              'delta_qvel': result.delta_qvel})

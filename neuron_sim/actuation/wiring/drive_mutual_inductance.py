@@ -15,6 +15,7 @@ import functools
 import numpy as np
 
 from neuron_sim import ops
+from neuron_sim.actuation.wiring import chain
 from neuron_sim.actuation.wiring.motor_current import timestep
 
 STAGE = 'force'
@@ -37,6 +38,13 @@ def check(model, constants):
         raise OptionsError('actuation Options.inserts: drive_mutual_inductance needs windings as a (groups, width) '
                            'array of '
                            'distinct actuator indices')
+    # what the reference refuses at the step, refused here for every device (the kernel does not check them)
+    name, width = 'drive_mutual_inductance', windings.shape[1]
+    chain.values(name, 'resistance', constants['resistance'], nonnegative=True)
+    chain.values(name, 'current_limit', constants.get('current_limit', np.inf), nonnegative=True, infinite=('+',))
+    if np.shape(constants['inductance'])[-2:] != (width, width):
+        chain.refuse(name, f'constant inductance must end in square ({width}, {width}) blocks, got shape '
+                           f'{np.shape(constants["inductance"])}')
 
 
 @functools.cache

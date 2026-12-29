@@ -16,7 +16,7 @@ import types
 import numpy as np
 
 from neuron_sim import ops
-from neuron_sim.actuation.wiring import pd_law
+from neuron_sim.actuation.wiring import chain, pd_law
 
 READS = ('M', 'qpos', 'qfrc_applied')
 WRITES = ('qfrc_actuator',)
@@ -34,6 +34,14 @@ def state(constants):
 
 def check(model, constants):
     pd_law.joint_space(model, 'implicit_pd_antiwindup')
+    # what the reference refuses at the step, refused here for every device (the kernel does not check them)
+    name = 'implicit_pd_antiwindup'
+    chain.values(name, 'backcalc', constants.get('backcalc', 0), nonnegative=True)
+    chain.bracket(name, 'force_min', constants.get('force_min', -np.inf), 'force_max', constants.get('force_max', np.inf))
+    chain.bracket(name, 'integral_min', chain.values(name, 'integral_min', constants['integral_min']), 'integral_max',
+                  chain.values(name, 'integral_max', constants['integral_max']), zero=True)
+    if 'conditional' in constants:
+        chain.boolean(name, 'conditional', constants['conditional'])
 
 
 @functools.cache

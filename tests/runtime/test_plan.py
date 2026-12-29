@@ -311,3 +311,15 @@ def test_compiled_supported_sensors_dependencies():
     assert {name for name in names(schedule) if name.startswith("sensor_")} == set(FAMILY_TYPES) - {"sensor_contact"}
     assert names(schedule).index("subtree_vel") < names(schedule).index("sensor_vel_scalar")
     assert names(schedule).index("rne_postconstraint") < names(schedule).index("sensor_acc_frame")
+
+
+def test_host_trainium_needs_the_host_form():
+    """``host_trainium`` runs the host form inside the trainium step; without ``host`` there is no host form to run
+    on the simulator either, so the pair is refused when the implementation is made."""
+    from neuron_sim.types import Binding
+
+    binding = Binding('host_stage_probe', ('qvel',), ('qfrc_applied',))
+    with pytest.raises(ValueError, match='host_trainium=True. needs host=True'):
+        plan.Implementation(binding, lambda m, d: d, lambda m, G=1: None, host_trainium=True)
+    implementation = plan.Implementation(binding, lambda m, d: d, lambda m, G=1: None, host=True, host_trainium=True)
+    assert implementation.host and implementation.host_trainium

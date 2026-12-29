@@ -83,10 +83,6 @@ refused when they are attached, with a message that names them. Among them:
   (`decision`, `wake`, `joints`, `source="noslip"`). These run inside the step, and the trainium step has no host
   stage. The `Sleep` before terms (`supports`, `contacts`, `targets`, `gravity`) run on trainium;
 - **constraint**: the loop methods of a maximal-coordinate graph other than the default sweep;
-- **actuation**: the drive laws of the drive chain, the inserts and every `pd_law` except `implicit_pd_ball`
-  (`chambers` runs on every device);
-- **mpm**: none: a selected stage runs the host MPM advance between the resident segments, and its stages launch
-  their kernels on the core;
 - **sph**: the step variants, such as `viscosity_model="implicit"` and `pressure="dual"`;
 - **pbd**: the `advance` variants;
 - **fem**: material history, and terms that need the host FEM advance;
@@ -100,9 +96,10 @@ refused when they are attached, with a message that names them. Among them:
   links run on trainium; see [Coupling](topics/coupling.md#devices));
 - **sensors**: the sensor terms of the sample-and-hold schedule;
 - **render**: shadow maps other than the ray-traced default, `spotlight="shadow_map"`, clipping next to
-  shadows, and the `projector_light` term. The lighting inserts, the texture lookup variants, clipping,
-  multisampling and the `environment_light` term run: their pass runs on the host between the resident passes,
-  and its operators launch their kernels on the core.
+  shadows, and the `projector_light` term.
+
+The actuation drive chain and PD laws, the MPM advance stages and the render passes with a host insert or variant
+are not refused: they run as host stages of the trainium step (below).
 
 The `Options` docstring of each topic lists the fields that run on the host. The topic pages say the same per
 topic.
@@ -112,6 +109,26 @@ topic.
 Every contact routine that a model can use has a kernel, and no contact pair is refused by device.
 `ns.contact.pair_devices()` gives, for each pair of geom shapes, the devices on which its routine is
 verified; an empty tuple marks a pair with no routine on any device. See [Contact](topics/contact.md).
+
+### Host stages in the trainium step
+
+On `"trainium"` the step is a sequence of launches with the host between them, so a host composition runs there at
+its place in the step, as it does between the kernels on `"simulator"`:
+
+- **actuation**: the drive chain of `ns.actuation.Options` (the drive laws and the inserts) and every `pd_law`
+  except `implicit_pd_ball` (which has a kernel; `chambers` runs on every device);
+- **mpm**: the advance with a selected stage (`ns.mpm.Options`);
+- **render**: a pass whose statics select a lighting insert, a texture lookup variant, clipping, multisampling or
+  the `environment_light` term (`RenderChain.host`).
+
+The actuation and MPM stages are step extensions with `plan.Implementation(host=True, host_trainium=True)`: their
+ports are copied from the resident batch as the step has left them so far, `run` computes on the host, and the
+fields it writes are copied back into the resident batch before the next launch. A render host pass reads a host
+copy of the batch with the current frame's images, and its images go back into the frame for the following passes.
+In all three the operators the host code calls launch their kernels on the NeuronCore, and `sim.last_run()` marks
+the stage with `execution="host"`. This path has run with every launch in the NKI simulator
+(`tests/support/simulated_trainium.py`), not yet on a chip. See [Actuation](topics/actuation.md#devices),
+[MPM](topics/mpm.md#devices) and [Rendering](guide/rendering.md).
 
 ### Coupling links on trainium
 

@@ -70,7 +70,7 @@ def apply(m, d, state, *, gain, tau, device='reference', **limits):
         d.actuator_velocity[:, slots], state['target_length'], state['target_velocity'], state['kp'], state['kd'],
         pd_law.timestep(m, d), available=state['available'] & enabled[..., None], derating=state['derating'],
         gain=gain, act=state['act'], active=state['active'], previous_force=state['force'], tau=tau,
-        qfrc_applied=pd_law.actuator_load(m, d, enabled), device=device, **limits)
-    return (pd_law.replace_forces(m, d, enabled, result.actuator_force),
+        qfrc_applied=pd_law.actuator_load(m, d, enabled, device), device=device, **limits)
+    return (pd_law.replace_forces(m, d, enabled, result.actuator_force, device),
             {'act': result.act, 'active': result.active, 'initial_act': result.initial_act,
              'force': result.actuator_force, 'unlimited_force': result.unlimited_force})

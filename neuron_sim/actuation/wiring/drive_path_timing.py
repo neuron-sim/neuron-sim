@@ -21,6 +21,7 @@ import functools
 import numpy as np
 
 from neuron_sim import ops
+from neuron_sim.actuation.wiring import chain
 from neuron_sim.primitives.support import reference as _support
 
 STAGE = 'ctrl'
@@ -50,6 +51,12 @@ def check(model, constants):
                            'with distinct actuators')
     if constants.get('command', 'qfrc_inverse') not in COMMANDS:
         raise OptionsError(f"actuation Options.inserts: drive_path_timing command is one of {', '.join(COMMANDS)}")
+    # what the reference refuses at the step, refused here for every device (the kernel does not check them)
+    name = 'drive_path_timing'
+    for low, high in (('velocity_min', 'velocity_max'), ('force_min', 'force_max')):
+        chain.bracket(name, low, chain.values(name, low, constants[low]), high, chain.values(name, high, constants[high]))
+    if 'enabled' in constants:
+        chain.boolean(name, 'enabled', constants['enabled'])
 
 
 @functools.cache

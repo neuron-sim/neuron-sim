@@ -78,7 +78,7 @@ def transmit(m, d, force, *, angle, lift, slope, drive_efficiency=1, regen_effic
     out = np.asarray(m.actuator_outadr)[cams]
     moment = d.actuator_moment.copy()
     moment[:, out] = 0
-    force, qfrc = chain.actuation_transmit(m, d, force, moment)
+    force, qfrc = chain.actuation_transmit(m, d, force, moment, device=device)
     shaft = (d.qpos[:, position], d.qvel[:, dof], d.qacc[:, dof])
     _, torque = _shaft_torque(_cam(device), shaft, force[:, out], angle, lift, slope,
                               drive_efficiency, regen_efficiency)
@@ -100,7 +100,7 @@ def apply(m, d, ctrl, force, state, *, angle, lift, slope, drive_efficiency=1, r
     length[:, out] = geometry.actuator_length
     velocity[:, out] = geometry.actuator_velocity
     moment[:, out] = 0
-    result = ops.run('actuation', m, d.replace(ctrl=ctrl, actuator_length=length, actuator_velocity=velocity,
+    result = chain.actuation_segment(m, d.replace(ctrl=ctrl, actuator_length=length, actuator_velocity=velocity,
                                                actuator_moment=moment), device=device)
     loaded, torque = _shaft_torque(cam, shaft, result.actuator_force[:, out], angle, lift, slope, drive_efficiency,
                                    regen_efficiency)

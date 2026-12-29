@@ -12,8 +12,10 @@ joint force of the submitted endpoint wrenches to ``qfrc_actuator``. Optional co
 ``_valid``.
 """
 
+import numpy as np
+
 from neuron_sim import ops
-from neuron_sim.actuation.wiring import pd_law
+from neuron_sim.actuation.wiring import chain, pd_law
 
 READS = ('xpos', 'xquat', 'cdof', 'subtree_com')
 WRITES = ('qfrc_actuator',)
@@ -32,6 +34,14 @@ def state(constants):
 
 def check(model, constants):
     pd_law.check_bodies(model, 'pd_bimanual', constants['bodies'], 2)
+    # what the reference refuses at the step, refused here for every device (the kernel does not check them)
+    name = 'pd_bimanual'
+    chain.values(name, 'weight', constants.get('weight', 1), nonnegative=True)
+    chain.values(name, 'offset', constants.get('offset', 0))
+    if not np.isin(np.asarray(constants.get('endpoint_enabled', 1)), [0, 1]).all():
+        chain.refuse(name, 'constant endpoint_enabled must be a binary mask (0 or 1)')
+    chain.bracket(name, 'force_min', constants.get('force_min', -np.inf), 'force_max', constants.get('force_max', np.inf),
+                  feasible=True)
 
 
 def apply(m, d, state, *, bodies, device='reference', **optional):

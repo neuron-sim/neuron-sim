@@ -98,3 +98,50 @@ def test_carried_state_on_the_simulator():
     attach.write_state(sim, test_history=start * 2)
     sim.step()
     assert_array_equal(step_extension.read_state(sim)['test_history'], start * 2)
+
+
+def wide_counter():
+    """A host stage (``Implementation.host_trainium``) that adds one to a ``uint64`` field and to a real field.
+
+    The ``uint64`` field is stored on the device as two 32-bit words; started just below 2**32 its count crosses
+    into the high word within three steps."""
+    binding = Binding('test_wide_counter', ('test_ticks', 'test_count'), ('test_ticks', 'test_count'))
+
+    def run(model, data):
+        return data.replace(test_ticks=data.test_ticks + np.uint64(1), test_count=data.test_count + 1)
+
+    def build(model, G=1):
+        raise NotImplementedError('test_wide_counter has no kernel')
+
+    specs = (FieldSpec('test_ticks', (), 'uint64', 'advance', 'test_ticks'),
+             FieldSpec('test_count', (), 'real', 'advance', 'test_count'))
+    return plan.StepExtension(binding, 'advance', specs,
+                              implementation=plan.Implementation(binding, run, build, host=True, host_trainium=True))
+
+
+@pytest.mark.simulator
+def test_host_stage_on_trainium_carries_uint64_state():
+    """On trainium a host stage reads its ports from the resident batch (a ``uint64`` field from its two words),
+    runs on the host and writes them back: three steps count three, across the 32-bit boundary, as on the
+    simulator, and each step records the stage as ``execution="host"``."""
+    from tests.support.simulated_trainium import trainium
+
+    start = np.full(NENV, 2 ** 32 - 2, np.uint64)
+    expected = {'test_ticks': start + np.uint64(3), 'test_count': np.full(NENV, 3, np.float32)}
+    sim = Sim(ns.asset(MODEL), NENV, 'sim')
+    step_extension.enable(sim, wide_counter(), test_ticks=start)
+    sim.step(3)
+    state = step_extension.read_state(sim)
+    for name, value in expected.items():
+        assert_array_equal(state[name], value)
+    with trainium():
+        sim = Sim(ns.asset(MODEL), NENV, 'trn')
+        step_extension.enable(sim, wide_counter(), test_ticks=start)
+        sim.step(3)
+        state = step_extension.read_state(sim)
+        records = [record for record in launcher.last_run()['steps'] if record['segment'] == 'test_wide_counter']
+    for name, value in expected.items():
+        assert state[name].dtype == value.dtype
+        assert_array_equal(state[name], value)
+    assert [(record['execution'], record['kernel']) for record in records] == [
+        ('host', ops.label('test_wide_counter', 'host'))] * 3

@@ -52,6 +52,18 @@ def check(model, constants):
     missing = [name for name in needed if name not in constants]
     if missing:
         raise OptionsError(f'actuation Options.drive: drive_fractional_delay needs {", ".join(missing)} for its drives')
+    # what the reference refuses at the step, refused here for every device (the kernel does not check them)
+    name, nu = 'drive_fractional_delay', model.nu
+    chain.values(name, 'delay', constants['delay'], nonnegative=True)
+    drives = {False: ('tau_rise', 'tau_release'), True: ('omega', 'damping')}
+    for order, used in ((False, ~second), (True, second)):
+        if not used.any():
+            continue
+        # only the drives of that order read these constants, so only their entries are checked
+        for key in ('gain', 'bias', *drives[order]):
+            value = np.broadcast_to(chain.constant(name, key, constants.get(key, 1), (nu,), env=False), (nu,))
+            chain.values(name, key, value[used], positive=key == 'omega',
+                         nonnegative=key in ('tau_rise', 'tau_release', 'damping'))
 
 
 def apply(m, d, ctrl, force, state, *, capacity, delay, second_order, gain, bias, linear=True, enabled=True,
@@ -76,13 +88,13 @@ def apply(m, d, ctrl, force, state, *, capacity, delay, second_order, gain, bias
     ring = result.history if device == 'reference' else History(
         result.history_time, result.history_ctrl, result.cursor, result.length)
     committed, load = chain.actuation_transmit(m, d, result.actuator_force, chain.masked_moment(d, enabled),
-                                           forcerange=True)
+                                           forcerange=True, device=device)
     committed = np.where(chain.channel_mask(d, enabled), committed, 0)
     return ({'act': act, 'actuator_force': committed, 'qfrc_actuator': load},
             {'time': ring.time, 'ctrl': ring.ctrl, 'cursor': ring.cursor, 'length': ring.length,
              'act_dot': result.act_dot, 'delayed': result.delayed_ctrl})
 
 
-def transmit(m, d, force, *, enabled=True, **constants):
+def transmit(m, d, force, *, enabled=True, device='reference', **constants):
     """The standard transmission of a force an insert returns; disabled drives add no joint load."""
-    return chain.actuation_transmit(m, d, force, chain.masked_moment(d, enabled))
+    return chain.actuation_transmit(m, d, force, chain.masked_moment(d, enabled), device=device)

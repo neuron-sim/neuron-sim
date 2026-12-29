@@ -79,11 +79,11 @@ def apply(m, d, state, *, capacity, period, phase, delay, substep_ticks, device=
         Samples(state['measured_time'], state['measured_length'], state['measured_velocity']),
         state['kp'], state['kd'], period, phase, delay, substep_ticks, pd_law.timestep(m, d) / substep_ticks,
         state=previous, reset_ids=np.flatnonzero(~state['started'][:, 0]), enabled=enabled,
-        qfrc_applied=pd_law.actuator_load(m, d, enabled), device=device, **bounds)
+        qfrc_applied=pd_law.actuator_load(m, d, enabled, device), device=device, **bounds)
     held = result.state
     changed = {'clock': held.time, 'next_sample': held.next_sample, 'sample_count': result.sample_count,
                'unlimited_force': result.unlimited_force, 'started': np.ones_like(state['started'])}
     for stream, samples in (('target', held.target), ('measured', held.feedback)):
         for field in ('time', 'length', 'velocity'):
             changed[f'held_{stream}_{field}'] = getattr(samples, field)
-    return pd_law.replace_forces(m, d, enabled, result.actuator_force), changed
+    return pd_law.replace_forces(m, d, enabled, result.actuator_force, device), changed

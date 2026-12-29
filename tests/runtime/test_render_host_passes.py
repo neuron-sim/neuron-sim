@@ -31,7 +31,9 @@ def declared(device, **options):
     (dict(lighting=True, samples=2), ('render_light_step',)),
     (dict(lighting=True, spotlight='shadow_map'), ('render_light_step',)),
     (dict(lighting=True, clip=CLIP, samples=2), ('raster', 'render_light_step')),
-    (dict(texture=coordinates(), texture_lookup='atlas', texture_tables=TABLES), ('render_texture_step',)),
+    # attach on the simulator builds the texture kernel for one tile to check the table fits (capacity.check)
+    pytest.param(dict(texture=coordinates(), texture_lookup='atlas', texture_tables=TABLES), ('render_texture_step',),
+                 marks=pytest.mark.simulator),
 ])
 def test_host_passes_on_the_simulator(options, passes):
     chain, _ = declared('sim', **options)

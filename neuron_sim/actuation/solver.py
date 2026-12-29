@@ -10,7 +10,7 @@ state. ``OPERATORS`` says which operators of the topic run inside the step (and 
 that switches each on), which are tools called with ``sim.tool(name, **kw)``, and which are only
 called by name through ``ns.ops``.
 
-Further drives and in-step operators (the drive chain, ``wiring/chain.py``; devices cpu and simulator).
+Further drives and in-step operators (the drive chain, ``wiring/chain.py``; every device).
 Every drive law below has required constants, so it is selected only as ``drive=ops.Use(name, **constants)``;
 ``Options`` lists the constants of each law. ``"resident_act_derivative_pack"`` is a plain name.
 
@@ -88,8 +88,8 @@ inserts: "series_elastic_drive"       motor rotor coupled to the load through a 
 inserts: "variable_ratio_drive"       variable-ratio transmission with a rate-limited ratio setter (force stage).
 inserts: "pneumatic_drive"            single-chamber pneumatic cylinder with supply and exhaust valves (force stage).
 
-Implicit PD laws in place of the implicit PD step, with ``implicit_pd`` (``wiring/pd_law.py``; devices
-reference and simulator; ``implicit_pd_ball`` on every device). A law with required constants
+Implicit PD laws in place of the implicit PD step, with ``implicit_pd`` (``wiring/pd_law.py``; every
+device). A law with required constants
 (``pd_law: "<name>"`` below) is selected only as ``pd_law=ops.Use(name, **constants)``; ``Options`` lists the
 constants of each law. The ten laws without required constants (``pd_law="<name>"`` below) may also be given
 by bare name.
@@ -849,7 +849,7 @@ class Options:
                  ``"resident_act_derivative_pack"``: actuation with activation derivatives packed by
                  address (same forces; its own kernel on the simulator and the device).
                  ``ops.Use("drive_lag", tau_rise=, tau_release=, gain=, bias=)``: a drive law of the
-                 drive chain replaces actuation (devices cpu and simulator). Every drive law has
+                 drive chain replaces actuation (every device). Every drive law has
                  required constants, so a bare name such as ``"drive_lag"`` raises ``ValueError``.
                  Further drive laws, a name with its constants in ``ops.Use``: activation laws that
                  write ``act`` (one activation slot per actuator) ``"actuator_second_order"`` (omega,
@@ -869,8 +869,7 @@ class Options:
     implicit_pd  an ``ImplicitPD``: implicit feedback after ordinary actuation, before acceleration.
     pd_law       with ``implicit_pd``: another law in place of the implicit PD step,
                  ``ops.Use(name, **constants)``; a bare name only for a law without required constants
-                 (else ``ValueError``) (devices cpu and simulator, and trainium for ``"implicit_pd_ball"``;
-                 no envelope tables). Its inputs
+                 (else ``ValueError``) (every device; no envelope tables). Its inputs
                  are state fields ``<law>_<field>``, set in ``ImplicitPD(initial=...)`` and with
                  ``Solver.write``. Joint-space laws (hinge and slide joints only) see ordinary actuation
                  and ``qfrc_applied`` as a held load and add their force to ``qfrc_actuator``:
@@ -979,7 +978,7 @@ class Options:
     inserts      a tuple of in-step operators of the drive chain, each ``ops.Use(name, **constants)``,
                  for example ``inserts=(ops.Use("drive_slew", rise=..., fall=..., lower=..., upper=...),)``;
                  one insert given alone is taken as a 1-tuple. They run in
-                 the order given within their stage (devices cpu and simulator). Every insert except
+                 the order given within their stage (every device). Every insert except
                  ``"action_interpolation"`` has required constants, so a bare name raises ``ValueError``:
                  ``"drive_slew"`` (rise, fall, lower, upper) conditions ctrl before the law;
                  ``"drive_thermal"`` (lower, upper, ambient, capacity, conductance, loss_coeff, onset,
@@ -1200,10 +1199,6 @@ class Options:
 
         Raises
         ------
-        NotImplementedError
-            A drive law, insert chain or ``pd_law`` on device ``"trainium"`` that runs on the host only
-            (devices ``"cpu"`` and ``"simulator"``). ``chambers`` and ``pd_law="implicit_pd_ball"`` (a law
-            with a device build) run on every device.
         TypeError
             ``implicit_pd.initial`` also gives ``mass_response``.
         ValueError
@@ -1220,10 +1215,8 @@ class Options:
         law = self._law()
         inserts = self._inserts()
         if law is not None or inserts:
-            if sim._device == "trn":
-                names = ", ".join(name for name, _, _ in ((law,) if law else ()) + inserts)
-                raise NotImplementedError(f"actuation: {names} run on the host (devices cpu and simulator); "
-                                          "the trainium step program does not include them")
+            # the chain runs on the host at its place in the step on every device; on trainium it reads the
+            # resident batch and writes its outputs back before the next segment (Implementation.host_trainium)
             return Attachment(solver, extensions=(wire_chain.extension(sim._model, law, inserts, nenv=sim.nenv,
                                                                          dtype=sim.dtype, device=sim._device),),
                               initial=dict(self.initial))
@@ -1248,10 +1241,6 @@ class Options:
                 if prepare is not None:
                     raise OptionsError("actuation Options.implicit_pd: pd_speed, pd_drive and pd_brake belong to the "
                                        f"implicit PD step; pd_law {pd_law[0]!r} does not use them")
-                if sim._device == "trn" and not wire_pd_law.has_device_build(pd_law[1]):
-                    raise NotImplementedError(f"actuation Options.pd_law: pd_law {pd_law[0]} runs on the host "
-                                              "(devices cpu "
-                                              "and simulator); the trainium step program does not include it")
                 return Attachment(solver, extensions=(wire_pd_law.extension(sim._model, pd_law, sim._device,
                                                                                    nenv=sim.nenv, dtype=sim.dtype),),
                                   initial={"mass_response": pd.mass_response, **pd.initial})

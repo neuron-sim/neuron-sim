@@ -136,9 +136,11 @@ is a way. The topic and guide pages give more detail.
   the model keyframes of the scene source are dropped, with a warning. `keyframe=` of `sim.reset` and of
   `ns.GymBatch.reset` is an index into the model's keyframes, so it does not reach a robot file's keyframes:
   pass `qpos=` built from `robot.keyframe(name)` instead.
-- The drive laws, the inserts and every PD law except `implicit_pd_ball` of `ns.actuation.Options` are
-  refused on trainium (`chambers` and `implicit_pd_ball` run on every device). The tools
-  `general_actuator_restart` and `implicit_pd_restart` refuse trainium too.
+- On trainium the drive laws, the inserts and the PD laws other than `implicit_pd_ball` of
+  `ns.actuation.Options` run on the host between the step's launches. They copy their fields from the resident
+  batch and back in every step, and launch their kernels on the NeuronCore. This path has run only with every
+  launch in the NKI simulator, not yet on a chip. The tools `general_actuator_restart` and
+  `implicit_pd_restart` refuse trainium: they read and write a host batch.
 - An explicit actuator channel delays by at most 64 steps; an MLP drive has 1 to 32 hidden units.
 - Inverse kinematics moves hinge and slide joints only; a ball or free dof raises `ns.errors.ControlError`.
 - Inverse kinematics on trainium needs one environment per partition (`ns.envs_per_partition` 1). The state

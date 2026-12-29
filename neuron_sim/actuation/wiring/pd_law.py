@@ -35,10 +35,11 @@ The binding reads ``qfrc_actuator`` (the joint loads of ordinary actuation) besi
 sees those loads and adds to them. It also reads ``qfrc_gravcomp``: ``replace_forces`` and
 ``actuator_load`` send forces through the standard transmission, which adds gravity compensation.
 
-A law without ``build`` runs on the host, on devices ``"reference"`` and ``"simulator"`` (there the step
-calls it between the simulator's kernels); ``Options.attach`` refuses it on ``"trainium"``. On
-``"simulator"`` its ``apply`` runs the law's operator kernel (``ops.run(..., device=device)``, or the build and
-launch of a port-only operator), never the NumPy reference. A law with ``build`` (``implicit_pd_ball``) runs on
+A law without ``build`` runs on the host on every device, at its place in the step: between the simulator's
+kernels, or on ``"trainium"`` between the step's launches, its reads copied from the resident batch and its
+writes copied back (``plan.Implementation.host_trainium``). On ``"simulator"`` and ``"trainium"`` its ``apply``
+runs the law's operator kernel (``ops.run(..., device=device)``, or the build and launch of a port-only
+operator), never the NumPy reference. A law with ``build`` (``implicit_pd_ball``) runs on
 every device.
 
 One environment whose state has diverged does not stop the others, as with the standard implicit PD
@@ -52,14 +53,13 @@ error is raised as it was; a step whose law accepts the batch is not changed. Th
 ``build`` too on device ``"reference"``, where its ``apply`` runs (its NumPy reference may refuse a
 non-finite inertia block for the whole batch). Its device kernel on ``"simulator"`` and ``"trainium"``
 has no such check: a non-finite value only reaches that environment's own row. The same holds for a law whose
-``apply`` takes the device and runs its operator's kernel on ``"simulator"``.
+``apply`` takes the device and runs its operator's kernel on ``"simulator"`` or ``"trainium"``.
 """
 
 import inspect
 
 import numpy as np
 
-from neuron_sim import ops
 from neuron_sim.actuation.core.actuation.static import tables as _actuation_tables
 from neuron_sim.actuation.wiring import chain as _chain
 from neuron_sim.actuation.pd.implicit_pd_loaded_step.static import BINDING as IMPLICIT_PD
@@ -181,18 +181,18 @@ def switched_on(m):
     return ~_actuation_tables(m)['disabled']
 
 
-def actuator_load(m, d, used):
+def actuator_load(m, d, used, device='reference'):
     """``qfrc_applied`` plus the joint loads of the actuators a law does not drive (``used`` false).
 
     It is the load the step would commit if the driven actuators gave zero force (``replace_forces``
     with zeros): the other actuators' forces through the standard transmission, with tendon and joint
-    force limits and gravity compensation.
+    force limits and gravity compensation. ``device`` is the Sim's (see ``replace_forces``).
     """
     zeros = np.zeros_like(d.actuator_force[:, outputs(m)])
-    return d.qfrc_applied + replace_forces(m, d, used, zeros)['qfrc_actuator']
+    return d.qfrc_applied + replace_forces(m, d, used, zeros, device)['qfrc_actuator']
 
 
-def replace_forces(m, d, used, force):
+def replace_forces(m, d, used, force, device='reference'):
     """``actuator_force`` with ``force`` on the driven actuators, ``qfrc_actuator`` recomputed to match.
 
     The new forces go through the standard transmission (``actuation``): tendon force limits, then
@@ -205,21 +205,23 @@ def replace_forces(m, d, used, force):
     a cam or slider-crank actuator (whose load does not go through ``actuator_moment``):
     ``actuation.Options`` allows one drive per step, so ``drive`` and ``implicit_pd`` together are
     refused, and ``Sim.attach`` takes one ``Options`` per topic.
+
+    ``device`` is the Sim's: both transmissions run the ``transmit`` kernel of ``actuation`` on ``"sim"`` and
+    ``"trn"`` (``chain.actuation_transmit``), its NumPy reference on ``"reference"``.
     """
     slots = outputs(m)
     # ordinary actuation gives no force to actuators of disabled groups; a law gives none either
     force = np.where(switched_on(m), force, 0)
     actuator_force = d.actuator_force.copy()
     actuator_force[:, slots] = np.where(used, force, d.actuator_force[:, slots])
-    transmit = ops.reference('actuation', 'transmit')
-    _, ordinary = transmit(m, d, d.actuator_force)
-    actuator_force, load = transmit(m, d, actuator_force)
+    _, ordinary = _chain.actuation_transmit(m, d, d.actuator_force, device=device)
+    actuator_force, load = _chain.actuation_transmit(m, d, actuator_force, device=device)
     return {'actuator_force': actuator_force, 'qfrc_actuator': (d.qfrc_actuator - ordinary) + load}
 
 
 def _unsupported(model, G=1):
-    raise NotImplementedError('actuation Options.pd_law: implicit PD laws run on the host (devices cpu and simulator); '
-                              'the trainium step program does not include them')
+    raise NotImplementedError('actuation Options.pd_law: this implicit PD law runs on the host between the step\'s '
+                              'kernels; it has no kernel of its own')
 
 
 def has_device_build(module):
@@ -291,7 +293,7 @@ def extension(model, law, device='reference', *, nenv=None, dtype=None):
 
         implementation = plan.Implementation(binding, run, build)
     else:
-        implementation = plan.Implementation(binding, run, _unsupported, host=True)
+        implementation = plan.Implementation(binding, run, _unsupported, host=True, host_trainium=True)
     return step_extension.StepExtension(binding, 'post_actuation', tuple(specs), implementation=implementation)
 
 
