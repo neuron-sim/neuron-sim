@@ -35,10 +35,17 @@ def _chip(owner):
 
     def launch(leaf, *args):
         data = _device.DeviceData(len(args[0]), np.float32, {}, {}, {})
-        for name, array in zip(leaf.reads, args, strict=True):
+        # the compiled program names its inputs by ``input_names`` (a leaf's ``reads`` are arg0, arg1, ...), as
+        # ``device._compile`` binds them
+        names = leaf.reads if leaf.input_names is None else leaf.input_names
+        for name, array in zip(names, args, strict=True):
             data.fields[name] = (array.shape[1:], array.dtype)
             data.tensors[name] = [_device._upload_batch(array, name, None)]
         for name in leaf.writes:
+            if name in data.tensors:
+                # an input the leaf also writes (``old_labels``): device._launch writes it into a spare tensor
+                # and swaps, as for a resident field
+                continue
             rows, width, integer = leaf.cloth_outputs[name]
             data.fields[name] = ((1, rows, width), np.dtype(np.int32 if integer else np.float32))
             data.tensors[name] = [None]

@@ -463,7 +463,7 @@ def _lower(cx, count, unroll):
                 for number, slot in inputs:
                     nisa.dma_copy(dst=slots[slot], src=args[number])
                 for slot, value in loads:
-                    nisa.dma_copy(dst=slots[slot], src=nl.shared_constant(value))
+                    nisa.dma_copy(dst=slots[slot], src=_conv.shared_constant(value))
                 for slot, shape in views:
                     slots[slot] = slots[slot].reshape(shape)
                 if kind == 'geometry':

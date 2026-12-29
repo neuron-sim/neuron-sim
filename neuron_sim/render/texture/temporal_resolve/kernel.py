@@ -286,7 +286,7 @@ def build(m: FrameSpec, G=1):
         for num, arg in enumerate(args):
             nisa.dma_copy(dst=slots[num], src=arg)
         for num, table in enumerate(constants):
-            nisa.dma_copy(dst=slots[len(args) + num], src=nl.shared_constant(table))
+            nisa.dma_copy(dst=slots[len(args) + num], src=_conv.shared_constant(table))
         _execute(slots, ops)
         outputs = tuple(nl.ndarray(shapes[num], dtypes[num], buffer=nl.shared_hbm) for num in targets)
         for num, slot in enumerate(targets):

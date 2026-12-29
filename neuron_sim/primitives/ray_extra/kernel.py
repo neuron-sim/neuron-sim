@@ -276,7 +276,7 @@ def execute_ops(slots, ops):
             nisa.tensor_tensor(dst=_conv._view(slots, dst), data1=_conv._view(slots, left),
                                data2=_conv._view(slots, right), op=func, engine=nisa.vector_engine)
         elif op == 'table':
-            nisa.dma_copy(dst=slots[dst][:left, 0, 0, :], src=nl.shared_constant(right))
+            nisa.dma_copy(dst=slots[dst][:left, 0, 0, :], src=_conv.shared_constant(right))
         elif op == 'iota':
             nisa.iota(dst=slots[dst][:, 0, 0, :], pattern=[[1, left]], offset=0, channel_multiplier=0)
         elif op == 'onehot':

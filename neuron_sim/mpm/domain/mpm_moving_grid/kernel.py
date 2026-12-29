@@ -345,7 +345,7 @@ def build(m, G=1):
         for num, source in enumerate((position, mass, velocity, affine, valid, frame, frame_out, dt)):
             nisa.dma_copy(dst=slots[num], src=source)
         for slot, values in constants:
-            nisa.dma_copy(dst=slots[slot], src=nl.shared_constant(values))
+            nisa.dma_copy(dst=slots[slot], src=_conv.shared_constant(values))
         execute_ops(slots, ops)
         outputs = []
         for slot in results:

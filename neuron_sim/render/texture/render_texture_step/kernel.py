@@ -159,7 +159,7 @@ def _build(model, group):
     def kernel(raster_geomid, raster_uv, raster_rgb):
         slots = [nl.ndarray(shapes[index], dtypes[index], buffer=nl.sbuf) for index in range(len(shapes))]
         for index in range(len(tables)):
-            nisa.dma_copy(dst=slots[index], src=nl.shared_constant(tables[index]))
+            nisa.dma_copy(dst=slots[index], src=_conv.shared_constant(tables[index]))
         result = nl.ndarray(frames[2], nl.float32, buffer=nl.shared_hbm)
         sources = (raster_geomid, raster_uv, raster_rgb)
         for start, stop, targets, dest, ops in blocks:

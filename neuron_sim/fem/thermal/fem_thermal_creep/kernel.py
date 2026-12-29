@@ -9,6 +9,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.runtime import conv as _conv
 from neuron_sim.fem.core import fem_deformation_gradient
 from neuron_sim.fem.material.fem_element_force import kernel as fem_element_force
 from neuron_sim.runtime.conv import Context, Kernel, execute_ops, gather_static
@@ -291,8 +292,8 @@ def build(reference, tets, faces, table_shape, substeps, G=1):
         slots = [nl.ndarray(shape, dtype=dtypes[index], buffer=nl.sbuf) for index, shape in enumerate(shapes)]
         for index in range(num_inputs):
             nisa.dma_copy(dst=slots[index], src=sources[index])
-        nisa.dma_copy(dst=slots[num_inputs], src=nl.shared_constant(positions))
-        nisa.dma_copy(dst=slots[num_inputs + 1], src=nl.shared_constant(constants))
+        nisa.dma_copy(dst=slots[num_inputs], src=_conv.shared_constant(positions))
+        nisa.dma_copy(dst=slots[num_inputs + 1], src=_conv.shared_constant(constants))
         execute_ops(slots, ops)
         results = []
         for index in outputs:

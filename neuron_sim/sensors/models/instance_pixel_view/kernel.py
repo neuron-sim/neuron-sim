@@ -213,7 +213,7 @@ def build(m: Spec, G=1) -> _conv.Kernel:
         args = (raster_geomid, raster_depth, label_to_instance, instance_id)
         for index in range(4):
             nisa.dma_copy(dst=slots[index], src=args[index])
-        nisa.dma_copy(dst=slots[coord_slot], src=nl.shared_constant(positions))
+        nisa.dma_copy(dst=slots[coord_slot], src=_conv.shared_constant(positions))
         _execute(slots, ops)
         result = [nl.ndarray(shapes[index], dtype=dtypes[index], buffer=nl.shared_hbm) for index in range(4, 11)]
         for index in range(7):

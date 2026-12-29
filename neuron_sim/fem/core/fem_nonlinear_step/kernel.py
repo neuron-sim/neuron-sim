@@ -302,7 +302,7 @@ def build(reference, tets, iterations, G=1):
     def kernel(position, velocity, lame_lambda, lame_mu, mass, external_force, valid, fixed, dt):
         slots = [nl.ndarray(shape, dtype=dtypes[index], buffer=nl.sbuf) for index, shape in enumerate(shapes)]
         inputs = (position, velocity, lame_lambda, lame_mu, mass, external_force, valid, fixed, dt,
-                  nl.shared_constant(constants))
+                  _conv.shared_constant(constants))
         for index, field in enumerate(inputs):
             nisa.dma_copy(dst=slots[index], src=field)
         _execute(slots, ops)

@@ -9,6 +9,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.runtime import conv as _conv
 from neuron_sim.fem.core import fem_deformation_gradient
 from neuron_sim.fem.material.fem_element_force import kernel as fem_element_force
 from neuron_sim.fem.core.fem_green_strain import kernel as fem_green_strain
@@ -181,7 +182,7 @@ def build(reference, tets, G=1):
         for index, field in enumerate((current, history, lame_lambda, lame_mu, branch_lambda, branch_mu,
                                        tau, dt, valid, reset)):
             nisa.dma_copy(dst=slots[index], src=field)
-        nisa.dma_copy(dst=slots[10], src=nl.shared_constant(constants))
+        nisa.dma_copy(dst=slots[10], src=_conv.shared_constant(constants))
         execute_ops(slots, ops)
         results = []
         for index in outputs:

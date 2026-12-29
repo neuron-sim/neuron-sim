@@ -221,7 +221,7 @@ def build(m, G=1):
         for num, source in enumerate(args):
             nisa.dma_copy(dst=slots[num], src=source)
         for slot, value in tables:
-            nisa.dma_copy(dst=slots[slot], src=nl.shared_constant(value))
+            nisa.dma_copy(dst=slots[slot], src=_conv.shared_constant(value))
         _execute(slots, ops)
         outputs = []
         for slot in results:

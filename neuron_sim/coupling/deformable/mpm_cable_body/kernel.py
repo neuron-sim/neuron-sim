@@ -311,7 +311,7 @@ def build(m, G=1):
                   sample_valid, fixed, body_fixed)
         for index, source in enumerate(inputs):
             nisa.dma_copy(dst=slots[index], src=source)
-        nisa.dma_copy(dst=slots[grid_slot], src=nl.shared_constant(constant))
+        nisa.dma_copy(dst=slots[grid_slot], src=_conv.shared_constant(constant))
         _conv.execute_ops(slots, ops)
         results = []
         for index in outputs:

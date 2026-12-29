@@ -126,7 +126,7 @@ def execute_ops(slots, ops):
         elif op == "intersect":
             fixed, moving = left
             width = right.shape[1]
-            nisa.dma_copy(dst=slots[moving][:10, 0, 0, :], src=nl.shared_constant(right))
+            nisa.dma_copy(dst=slots[moving][:10, 0, 0, :], src=_conv.shared_constant(right))
             for group in range(slots[fixed].shape[1]):
                 result = nl.ndarray((128, width), nl.float32, buffer=nl.psum)
                 nisa.nc_matmul(dst=result, stationary=slots[fixed][:10, group, 0, :],

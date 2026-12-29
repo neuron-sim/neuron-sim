@@ -283,7 +283,7 @@ def _stream_ops(slots, ops, inputs, outputs):
         elif op == 'store':
             nisa.dma_copy(dst=outputs[left][:, :, right:right+dest[2]-dest[1], :], src=_conv._view(slots, dest))
         elif op == 'constant':
-            nisa.dma_copy(dst=_conv._view(slots, dest), src=nl.shared_constant(left))
+            nisa.dma_copy(dst=_conv._view(slots, dest), src=_conv.shared_constant(left))
         elif op in ('minimum', 'sum'):
             nisa.tensor_reduce(dst=_conv._view(slots, dest), data=_conv._view(slots, left), axis=(2, 3),
                                op=nl.min if op == 'minimum' else nl.add, engine=nisa.vector_engine)

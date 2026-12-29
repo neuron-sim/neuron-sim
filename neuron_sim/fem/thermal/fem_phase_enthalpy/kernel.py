@@ -9,6 +9,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.runtime import conv as _conv
 from neuron_sim.runtime.conv import Context, Kernel, execute_ops, gather_static
 from neuron_sim.primitives.prim_recip import emit_recip_or
 from neuron_sim.types import Binding
@@ -278,8 +279,8 @@ def build(reference, tets, G=1):
                   source, fixed, flux, conv, air, dt)
         for index, value in enumerate(inputs):
             nisa.dma_copy(dst=slots[index], src=value)
-        nisa.dma_copy(dst=slots[basis_id], src=nl.shared_constant(coefficients))
-        nisa.dma_copy(dst=slots[area_id], src=nl.shared_constant(areas))
+        nisa.dma_copy(dst=slots[basis_id], src=_conv.shared_constant(coefficients))
+        nisa.dma_copy(dst=slots[area_id], src=_conv.shared_constant(areas))
         execute_ops(slots, ops)
         result = []
         for index in outputs:

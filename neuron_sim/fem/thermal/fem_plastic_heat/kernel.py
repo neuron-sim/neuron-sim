@@ -9,6 +9,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.runtime import conv as _conv
 from neuron_sim.runtime.conv import Context, Kernel, execute_ops
 from neuron_sim.primitives.vector_math.kernel import _release
 from neuron_sim.primitives.prim_recip import emit_recip_or
@@ -160,7 +161,7 @@ def build(reference, tets, G=1):
     def kernel(old, new, strength, slope, fraction, capacity, temperature, valid, fixed):
         slots = [nl.ndarray(shape, dtype=dtypes[index], buffer=nl.sbuf) for index, shape in enumerate(shapes)]
         fields = (old, new, strength, slope, fraction, capacity, temperature, valid, fixed,
-                  nl.shared_constant(constants))
+                  _conv.shared_constant(constants))
         for index, field in enumerate(fields):
             nisa.dma_copy(dst=slots[index], src=field)
         execute_ops(slots, ops)

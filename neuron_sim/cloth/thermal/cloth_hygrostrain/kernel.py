@@ -8,6 +8,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.runtime import conv as _conv
 from neuron_sim.runtime.conv import Context, Kernel, execute_ops, gather_static
 from neuron_sim.primitives.vector_math.kernel import _join, _products, _release, emit_dot3
 from neuron_sim.cloth.thermal.cloth_thermal_relaxation.kernel import _forces, _material, _reference, _repeat
@@ -169,7 +170,7 @@ def build(reference, faces, vertices, G=1):
         slots = [nl.ndarray(shape, dtype=nl.float32, buffer=nl.sbuf) for shape in shapes]
         for index, field in enumerate((position, moisture, alpha_warp, alpha_weft, warp, weft, shear, fixed, enabled)):
             nisa.dma_copy(dst=slots[index], src=field)
-        nisa.dma_copy(dst=slots[9], src=nl.shared_constant(values))
+        nisa.dma_copy(dst=slots[9], src=_conv.shared_constant(values))
         execute_ops(slots, ops)
         result = []
         for index in outputs:

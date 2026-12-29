@@ -159,9 +159,9 @@ def execute_ops(slots, ops):
         kind, dest, value, _ = instruction
         if kind == 'hull_constant':
             target = slots[dest[0]]
-            nisa.dma_copy(dst=target, src=nl.shared_constant(np.broadcast_to(value, target.shape).copy()))
+            nisa.dma_copy(dst=target, src=_conv.shared_constant(np.broadcast_to(value, target.shape).copy()))
         elif kind == 'selector':
-            nisa.dma_copy(dst=slots[dest[0]][:value.shape[0], 0, 0, :], src=nl.shared_constant(value))
+            nisa.dma_copy(dst=slots[dest[0]][:value.shape[0], 0, 0, :], src=_conv.shared_constant(value))
         elif kind == 'project':
             plane.execute_ops(slots, (instruction,))
         else:

@@ -133,7 +133,7 @@ def family_kernel(model, binding, cx, inputs, start, count, execute, coeff=None,
         for index in range(ninputs):
             nisa.dma_copy(dst=slots[index], src=args[index])
         if coeff is not None:
-            nisa.dma_copy(dst=slots[coeff.slot], src=nl.shared_constant(values))
+            nisa.dma_copy(dst=slots[coeff.slot], src=_conv.shared_constant(values))
         execute(slots, ops)
         results = []
         for index, slot in enumerate(destinations):

@@ -276,7 +276,7 @@ def emit(cx, model, constants, *, writers=None):
 def execute_ops(slots, ops):
     for name, dest, left, right in ops:
         if name == 'load':
-            nisa.dma_copy(dst=slots[dest], src=nl.shared_constant(left))
+            nisa.dma_copy(dst=slots[dest], src=_conv.shared_constant(left))
         elif name == 'family':
             dest(slots, left)
         elif name == 'reshape_jac':

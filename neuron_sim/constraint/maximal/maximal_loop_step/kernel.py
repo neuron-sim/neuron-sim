@@ -193,7 +193,7 @@ def build(m, G=1):
         for index, source in enumerate(args[:len(inputs)]):
             nisa.dma_copy(dst=slots[index], src=source)
         for index, values in constants:
-            nisa.dma_copy(dst=slots[index], src=nl.shared_constant(values))
+            nisa.dma_copy(dst=slots[index], src=_conv.shared_constant(values))
         _chol.execute_ops(slots, ops)
         result = []
         for index in targets:

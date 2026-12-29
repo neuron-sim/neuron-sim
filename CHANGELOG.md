@@ -189,6 +189,11 @@ release is made.
 
 ### Fixed
 
+- On `"trainium"` the cloth program and the cloth couplings compile again, with the same bits as the simulator:
+  the cloth gather read its source as (rows, width), which neuronx-cc 2.29 refuses for more than 22 rows
+  (`ISA validation failed: PoolBufferLoad`), and kernels embedded read-only constant tables, which the trn2 trace
+  of NKI 0.8.1 refuses (`TypeError: shared_constant(): incompatible function arguments`); every kernel now embeds
+  its constants as a writable copy.
 - The streamed MPM step (`mpm_stream_rows`) did not compile for trn2: its block loops ran inside one
   `nl.no_reorder()` region, where neuronx-cc refuses a runtime loop. Each straight run between the loops and each
   block is now its own ordered region; the simulator results are the same bits.

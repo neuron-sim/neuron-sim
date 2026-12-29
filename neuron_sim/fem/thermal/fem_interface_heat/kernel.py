@@ -8,6 +8,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.runtime import conv as _conv
 from neuron_sim.runtime.conv import Context, Kernel, execute_ops, gather_static
 from neuron_sim.primitives.vector_math.kernel import _release, emit_cross, emit_dot3
 from neuron_sim.primitives.prim_recip import emit_div
@@ -251,7 +252,7 @@ def build(side_a, side_b, G=1):
         for index, field in enumerate(fields):
             nisa.dma_copy(dst=slots[index], src=field)
         for index, value in enumerate(values):
-            nisa.dma_copy(dst=slots[len(fields) + index], src=nl.shared_constant(value))
+            nisa.dma_copy(dst=slots[len(fields) + index], src=_conv.shared_constant(value))
         execute_ops(slots, ops)
         results = []
         for index in outputs:

@@ -8,6 +8,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.runtime import conv as _conv
 from neuron_sim.primitives.chol import kernel as _chol
 from neuron_sim.runtime.conv import Context, Kernel
 from neuron_sim.primitives.vector_math.kernel import _release
@@ -241,8 +242,8 @@ def build(reference, tets, G=1):
         args = (velocity, force, density, lam, mu, alpha, beta, dt, fixed, prescribed, valid)
         for index in range(inputs):
             nisa.dma_copy(dst=slots[index], src=args[index])
-        nisa.dma_copy(dst=slots[inputs], src=nl.shared_constant(constants))
-        nisa.dma_copy(dst=slots[inputs + 1], src=nl.shared_constant(weights))
+        nisa.dma_copy(dst=slots[inputs], src=_conv.shared_constant(constants))
+        nisa.dma_copy(dst=slots[inputs + 1], src=_conv.shared_constant(weights))
         _chol.execute_ops(slots, ops)
         results = []
         for index in outputs:

@@ -125,7 +125,7 @@ def _build(model, group):
         for index in range(count):
             nisa.dma_copy(dst=slots[index], src=inputs[index].reshape(shapes[index]))
         for index in range(len(values)):
-            nisa.dma_copy(dst=slots[count + index], src=nl.shared_constant(values[index]))
+            nisa.dma_copy(dst=slots[count + index], src=_conv.shared_constant(values[index]))
         _conv.execute_ops(slots, ops)
         results = []
         for offset, index in enumerate(outputs):
@@ -312,7 +312,7 @@ def _build_wide(model):
         for index in range(count):
             nisa.dma_copy(dst=slots[index], src=inputs[index].reshape(shapes[index]))
         for index in range(len(values)):
-            nisa.dma_copy(dst=slots[count + index], src=nl.shared_constant(values[index]))
+            nisa.dma_copy(dst=slots[count + index], src=_conv.shared_constant(values[index]))
         _exchange.execute_ops(slots, ops)
         results = []
         for index in outputs:

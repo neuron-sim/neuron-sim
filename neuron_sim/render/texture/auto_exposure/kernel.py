@@ -238,7 +238,7 @@ def build(m: Spec, G=1) -> _conv.Kernel:
         for index in range(5):
             nisa.dma_copy(dst=slots[index], src=inputs[index])
         for slot, values in tables:
-            nisa.dma_copy(dst=slots[slot], src=nl.shared_constant(values))
+            nisa.dma_copy(dst=slots[slot], src=_conv.shared_constant(values))
         _execute(slots, ops)
         outputs = [nl.ndarray(shapes[index], dtype=dtypes[index], buffer=nl.shared_hbm) for index in range(5, 8)]
         for index in range(3):

@@ -394,7 +394,7 @@ def build(m, G=1):
                   source, target, weight, offset)
         for index, field in enumerate(inputs):
             nisa.dma_copy(dst=slots[index], src=field)
-        nisa.dma_copy(dst=slots[13], src=nl.shared_constant(coordinates))
+        nisa.dma_copy(dst=slots[13], src=_conv.shared_constant(coordinates))
         _execute(slots, ops)
         results = []
         for index in outputs:

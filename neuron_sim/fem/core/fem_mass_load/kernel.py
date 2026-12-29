@@ -189,7 +189,7 @@ def build(reference, tets, G=1):
     @nki.jit
     def kernel(density, acceleration, valid, fixed):
         slots = [nl.ndarray(shapes[index], dtype=dtypes[index], buffer=nl.sbuf) for index in range(len(shapes))]
-        for index, field in enumerate((density, acceleration, valid, fixed, nl.shared_constant(coordinates))):
+        for index, field in enumerate((density, acceleration, valid, fixed, conv.shared_constant(coordinates))):
             nisa.dma_copy(dst=slots[index], src=field)
         conv.execute_ops(slots, ops)
         results = []

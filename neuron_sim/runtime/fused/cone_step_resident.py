@@ -50,7 +50,7 @@ def _owners(rows):
         tile = nl.ndarray(shape, dtype=nl.int32, buffer=nl.sbuf)
         outputs = []
         for index in range(2):
-            nisa.dma_copy(dst=tile, src=nl.shared_constant(tables[index]))
+            nisa.dma_copy(dst=tile, src=_conv.shared_constant(tables[index]))
             result = nl.ndarray(shape, dtype=nl.int32, buffer=nl.shared_hbm)
             nisa.dma_copy(dst=result, src=tile)
             outputs.append(result)

@@ -9,6 +9,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.runtime import conv as _conv
 from neuron_sim.runtime.conv import Context, Kernel, execute_ops, gather_static
 from neuron_sim.primitives.vector_math.kernel import _release
 from neuron_sim.primitives.prim_recip import emit_recip_or
@@ -209,7 +210,7 @@ def build(reference, faces, nodes, timestep, iterations, G=1):
         slots = [nl.ndarray(shape, dtype=nl.float32, buffer=nl.sbuf) for shape in shapes]
         for index, field in enumerate((predicted_position, predicted_velocity, inv_mass, lower, upper)):
             nisa.dma_copy(dst=slots[index], src=field)
-        nisa.dma_copy(dst=slots[5], src=nl.shared_constant(constants))
+        nisa.dma_copy(dst=slots[5], src=_conv.shared_constant(constants))
         execute_ops(slots, ops)
         results = []
         for index in indices:

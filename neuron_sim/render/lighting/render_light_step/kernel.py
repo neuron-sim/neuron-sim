@@ -130,7 +130,7 @@ def _build(model, group):
         if lit:
             for index in range(4):
                 nisa.dma_copy(dst=slots[index], src=args[index])
-            table = nl.shared_constant(ray_data)
+            table = _conv.shared_constant(ray_data)
         if rows:
             result = nl.ndarray((128, group, rows, 3), nl.float32, buffer=nl.shared_hbm)
             for start, end, ops in blocks:

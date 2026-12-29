@@ -299,7 +299,7 @@ def build(m: BlendSpec, G=1) -> _conv.Kernel:
         for index, field in enumerate(inputs):
             nisa.dma_copy(dst=slots[index], src=field)
         if byte:
-            nisa.dma_copy(dst=slots[lut_slot], src=nl.shared_constant(table))
+            nisa.dma_copy(dst=slots[lut_slot], src=_conv.shared_constant(table))
         mip._execute(slots, ops)
         result = []
         for slot in outputs:

@@ -132,7 +132,7 @@ def _leaf(model, group, modules, snapshot):
         for number, index in enumerate(sources):
             nisa.dma_copy(dst=slots[index], src=args[number])
         for index, value in coefficients:
-            nisa.dma_copy(dst=slots[index], src=nl.shared_constant(value))
+            nisa.dma_copy(dst=slots[index], src=_conv.shared_constant(value))
         sensor_contact.execute_ops(slots, post)
         for index, shape in aliases:
             slots[index] = slots[index].reshape(shape)

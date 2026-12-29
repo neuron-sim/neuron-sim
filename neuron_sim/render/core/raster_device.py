@@ -54,7 +54,7 @@ def build(model, leaf, counters):
             nisa.dma_copy(dst=out_counts[:, :column], src=counts[:, :column])
         if column + 1 < counters:
             nisa.dma_copy(dst=out_counts[:, column+1:], src=counts[:, column+1:])
-        constants = [nl.shared_constant(value) for value in tables]
+        constants = [_conv.shared_constant(value) for value in tables]
 
         def render(batch):
             start = batch * frames
@@ -77,7 +77,7 @@ def build(model, leaf, counters):
                 packed = []
                 for index, source in enumerate((geom_pos, geom_mat, cam_pos, cam_mat, light)):
                     if source is None:
-                        packed.append(nl.shared_constant(padding[index]))
+                        packed.append(_conv.shared_constant(padding[index]))
                     else:
                         shape = shapes[8 if index == 4 else index]
                         dest = nl.ndarray(shape, nl.float32, buffer=nl.shared_hbm)
