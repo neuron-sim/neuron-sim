@@ -192,6 +192,9 @@ release is made.
 
 ### Fixed
 
+- `pbd_compliance_switch` on `"trainium"` now divides with the float32 quotient: correctly rounded reciprocal,
+  exact residual and one correction. The table reciprocal left the warm-start time ratio an ulp or two off, so
+  the committed seed missed the step state's exact check (`ValueError: incorrect multiplier seed`).
 - On `"trainium"` the cloth program and the cloth couplings compile again, with the same bits as the simulator:
   the cloth gather read its source as (rows, width), which neuronx-cc 2.29 refuses for more than 22 rows
   (`ISA validation failed: PoolBufferLoad`), and kernels embedded read-only constant tables, which the trn2 trace

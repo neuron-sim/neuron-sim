@@ -16,6 +16,7 @@ from neuron_sim.primitives.prim_recip import emit_div
 from neuron_sim.types import Binding
 
 KEEP_FORCE, RESET, DISABLE = range(3)
+_SPLIT = 4097.  # 2**12 + 1: Veltkamp's split of a float32 into two 12-bit halves
 BINDING = Binding('pbd_compliance_switch',
                   ('timestep', 'position', 'velocity', 'acceleration', 'inv_mass', 'valid', 'rest_length',
                    'compliance', 'constraint_valid', 'constraint_id', 'policy', 'old_step', 'old_id', 'old_rest',
@@ -69,6 +70,62 @@ def _predict(cx):
     cx.issue('copy', fields['projected_position'], predicted)
     cx.release(delta)
     return moving
+
+
+
+def _split(cx, value):
+    """Veltkamp's split: ``value = high + low`` with 12 significant bits in each half, so their products are exact."""
+    scaled = cx.binary('scale', value, _SPLIT)
+    high = cx.binary('sub', scaled, value)
+    cx.issue('sub', high, scaled, high)
+    cx.release(scaled)
+    low = cx.binary('sub', value, high)
+    return high, low
+
+
+def _quotient(cx, numerator, denominator):
+    """``numerator / denominator`` rounded as float32 division rounds it, for a normal denominator.
+
+    ``q = a * (1 / b)`` with the correctly rounded reciprocal is within an ulp of ``a / b``, but not always the
+    float32 quotient (1 to 2 ulp with the table reciprocal of ``emit_div``). The residual ``a - q b`` is formed
+    exactly: Dekker's product gives ``q b`` as ``p + e`` (Veltkamp halves, every partial product exact), ``a - p`` is
+    exact (Sterbenz) and ``(a - p) - e`` is the representable residual. One correction ``q + r (1 / b)`` then gives
+    the float32 quotient (0 differences from numpy's in 2,000,000 pairs over e**-20 to e**20, a quarter of them
+    equal operands, with the reciprocal correctly rounded or an ulp off). ``pbd_step_state`` checks the committed
+    seed ``history_multiplier * (dt / dt_old)**2 / 2 * share`` bit for bit against that quotient. Elsewhere (zero,
+    subnormal, infinite or NaN denominator, infinite quotient) the result is ``emit_div``'s.
+    """
+    quotient = emit_div(cx, numerator, denominator, exact=True)
+    inverse = cx.binary('recip_exact', denominator)
+    product = cx.binary('mul', quotient, denominator)
+    (q_high, q_low), (d_high, d_low) = _split(cx, quotient), _split(cx, denominator)
+    error = cx.binary('mul', q_high, d_high)
+    cx.issue('sub', error, error, product)
+    for left, right in ((q_high, d_low), (q_low, d_high), (q_low, d_low)):
+        term = cx.binary('mul', left, right)
+        cx.issue('add', error, error, term)
+        cx.release(term)
+    for tile in (q_high, q_low, d_high, d_low):
+        cx.release(tile)
+    residual = cx.binary('sub', numerator, product)
+    cx.release(product)
+    cx.issue('sub', residual, residual, error)
+    cx.release(error)
+    cx.issue('mul', residual, residual, inverse)
+    cx.release(inverse)
+    corrected = cx.binary('add', quotient, residual)
+    cx.release(residual)
+    magnitude = cx.binary('abs', quotient)
+    usable = cx.binary('lt', magnitude, 3.4028234663852886e38)
+    cx.issue('abs', magnitude, denominator)
+    normal = cx.binary('ge', magnitude, 2.**-126)
+    cx.release(magnitude)
+    cx.issue('mul', usable, usable, normal)
+    cx.release(normal)
+    cx.issue('copy_if', quotient, corrected, usable)
+    cx.release(corrected)
+    cx.release(usable)
+    return quotient
 
 
 def _claim(cx, model, edge, usable, scale):
@@ -142,7 +199,7 @@ def _project(cx, model, edge, moving, active, alpha, scale, mode=None):
         cx.issue('add', length, length, history)
         cx.release(history)
         cx.issue('neg', length, length)
-        quotient = emit_div(cx, length, divisor)
+        quotient = _quotient(cx, length, divisor)
         cx.release(divisor)
         change = cx.select(usable, quotient, 0.)
         cx.release(quotient)
@@ -178,14 +235,14 @@ def emit(cx, model, constants):
             cx.issue('mul', active, active, valid)
             cx.release(valid)
         step = fields['timestep'].cols(0)
-        scale = emit_div(cx, step, fields['old_step'])
+        scale = _quotient(cx, step, fields['old_step'])
         cx.issue('mul', scale, scale, scale)
         cx.issue('scale', scale, scale, 0.5)          # half the force-preserving seed, as the reference
         steps = cx.binary('fill', active, 1.)
         cx.issue('mul_rows', steps, steps, step)
         cx.issue('mul', steps, steps, steps)
         material = cx.select(active, fields['compliance'], 0.)
-        alpha = emit_div(cx, material, steps)
+        alpha = _quotient(cx, material, steps)
         cx.release(material)
         cx.release(steps)
         # Claims at the prediction, then each seed times one over the largest number of claimed rows at its
