@@ -70,6 +70,48 @@ def test_runs_its_kernel_on_trainium(name):
     device_routing.check_trainium(name, test, segments)
 
 
+MULTIRATE = W + 'test_on_trainium::_multirate_ends_early_on_trainium'
+
+
+def _multirate_ends_early_on_trainium():
+    """Three steps of ``actuator_multirate_activation``; an exact check that fails on ``"trn"`` after the first, as
+    the operator's wiring test's bit-for-bit checks against the NumPy reference did on a NeuronCore (chip day r2)."""
+    import numpy as np
+
+    from neuron_sim import actuation, ops
+    from tests.actuation.wiring.test_drive_lag import case
+
+    sim = case(actuation.Options(drive=ops.Use(
+        'actuator_multirate_activation', period=np.array([1, 2, 3], np.int64), phase=np.array([0, 1, 2], np.int64),
+        step_ticks=np.int64(2), gain=np.array([4, 2, 3], np.float32), bias=np.array([0, 0, .5], np.float32),
+        tau_rise=np.full(3, .05, np.float32), tau_release=np.full(3, .2, np.float32))))
+    for _ in range(3):
+        sim.step()
+        assert sim._device != 'trn', 'the exact check a chip run fails'
+
+
+@pytest.mark.simulator
+def test_a_replay_its_checks_end_early_makes_the_followed_runs_steps():
+    """A trainium replay whose test ends on its own exact check after one step: alone it records one step where the
+    simulator records three (the chip's ``AssertionError: (1, 2)``); following the simulator's replay it makes the two
+    steps the test skipped on the same Sim, and its records are the simulator's bit for bit, every multirate sub-step
+    and tick clock included."""
+    from tests.support.simulated_trainium import trainium
+
+    name = 'actuator_multirate_activation'
+    sim = device_routing.replay(name, MULTIRATE, 'sim', 2)
+    with trainium():
+        alone = device_routing.replay(name, MULTIRATE, 'trn', 2)
+        trn = device_routing.replay(name, MULTIRATE, 'trn', 2, follow=sim)
+    assert sim.ended is None and sim.own == 3, (sim.ended, sim.own)
+    assert alone.own == 1 and alone.ended.startswith('after 1 step records'), (alone.own, alone.ended)
+    assert trn.own == sim.own and trn.ended == alone.ended, (trn.own, trn.ended)
+    assert trn.stepped == sim.stepped
+    assert device_routing._launches(trn, {name}) == device_routing._launches(sim, {name}) == {name: 5}
+    device_routing.same(trn.records, sim.records, f'{name}: trainium following the simulator')
+    assert not any(device_routing.worst(trn.records, sim.records).values())
+
+
 @pytest.mark.simulator
 @pytest.mark.parametrize('case', sorted(TRANSMIT))
 def test_transmit_runs_its_kernel_on_trainium(case):
