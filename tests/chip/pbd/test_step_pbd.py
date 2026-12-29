@@ -293,7 +293,19 @@ def _check(actual, expected, enabled):
         if name.endswith(('_multiplier', '_residual')):
             assert_array_equal(value[target == 0], 0, err_msg=name)
         error = abs(value.astype(float) - target)
-        ratio = (error / (16 * np.finfo(np.float32).eps * rounds * (1 + scale))).max(initial=0.)
+        bound = 16 * np.finfo(np.float32).eps * rounds * (1 + scale)
+        if name == 'velocity':
+            # velocity = (position - original_position) / dt from the committed position, whose own check above
+            # allows 16 eps (1 + |p|) (original_position is exact). Carried through the subtraction (one rounding,
+            # eps |p - o| / 2, on each side) and the division by dt, that is (16 eps (1 + |p|) + eps (|o| + |p|)) / dt.
+            # With dt = .5 its floor, 16 eps / dt, is twice the floor of 16 eps (1 + (|o| + |p|) / dt), so a
+            # coordinate near zero whose position is inside its bound can carry a velocity past that one (frame mode
+            # on simulated trainium: position 0.60 of its bound, velocity 1.17). The larger of the two holds.
+            position = abs(expected['position'].astype(float))
+            carried = (16 * np.finfo(np.float32).eps * (1 + position)
+                       + np.finfo(np.float32).eps * (abs(expected['original_position'].astype(float)) + position))
+            bound = np.maximum(bound, carried / expected['timestep'][:, None, None])
+        ratio = (error / bound).max(initial=0.)
         assert ratio <= 1, (name, ratio)
         worst = max(worst, float(ratio))
         maximum = max(maximum, float(error.max(initial=0.)))
