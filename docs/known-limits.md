@@ -305,6 +305,9 @@ is a way. The topic and guide pages give more detail.
   the Neuron runtime stops one launch after 30 s (`NRT_TIMEOUT`); a scene whose 8 environments alone take
   longer than 30 s still stops there. The lit frame of `ns.render.Options(lighting=True)` draws a batch in one
   launch.
+- On trainium the batch camera's capsule edges can differ from the reference by a pixel: at a capsule's
+  silhouette the chip's hit test rounds differently, so a pixel may show the capsule or what is behind it (seen:
+  normals 3e-4 apart, a neighbouring geom id).
 - On trainium, `camera.render` writes into the published raster fields, so it replaces the lit frame of
   `ns.render.Options(lighting=True)` for that step.
 - Images show the poses of the last step or forward. After a `sim.reset`, `sim.write` or `camera.set_pose`

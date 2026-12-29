@@ -162,8 +162,12 @@ def test_split_batch_draws_each_pack_once_per_launch(monkeypatch):
     nenv = 24
     sim = hand((16, 8), pos=(0.5, 0.1, 0.4), lookat=(0.25, 0.0, 0.25), nenv=nenv)
     sim.forward()
-    model = sim._model.cast(np.float32)
+    # Every environment holds its own pose (the geoms shifted sideways by up to 5 cm), so a launch that draws
+    # a neighbour's row is seen.
     poses = sim.read('geom_xpos', 'geom_xmat', 'cam_xpos', 'cam_xmat', 'light_xdir')
+    shift = np.linspace(-0.05, 0.05, nenv)
+    poses['geom_xpos'] = poses['geom_xpos'] + shift[:, None, None] * np.array([0.0, 1.0, 0.0])
+    model = sim._model.cast(np.float32)
     counters = _counter_count(model)
     leaf = raster.build(model)
     per_pack = model.ncam * sum(leaf.instructions.values()) * raster_device.SECONDS_PER_INSTRUCTION
@@ -189,6 +193,7 @@ def test_split_batch_draws_each_pack_once_per_launch(monkeypatch):
         overflow_count=counts[:nenv].copy())
     expected = launcher.run_segment(model, data, 'raster', device='reference')
     reference = {name: getattr(expected, name) for name in IMAGES}
+    assert len({np.asarray(row).tobytes() for row in reference['raster_depth']}) == nenv
     for first in kernel.parts:
         outputs = executor.launch(kernel, np.full((128, 1), first, np.int32), *args)
         live = slice(first * frames, (first + 2) * frames)

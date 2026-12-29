@@ -77,7 +77,13 @@ def test_the_quick_start_runs_on_trainium_with_its_camera():
 
 def test_a_full_batch_of_the_quick_start_camera_fits_the_runtime_limit():
     """128 environments (one full batch) of the page's camera: one launch of the whole batch took more than the
-    runtime's 30 s (NRT_TIMEOUT). Every launch stays inside it and every pack draws the reference's image."""
+    runtime's 30 s (NRT_TIMEOUT). Every launch stays inside it and every pack draws the reference's image.
+
+    Tracked by the capsule-silhouette item (known limits, Rendering): with the arm's poses spread over the
+    batch, capsule edge pixels differ from the reference on the chip (r2 camsplit1: rgb 1.03e-4 against the
+    3.39e-5 bound; camsplitdiag2: the same with one launch per batch and with the old normal lookup, so not the
+    split). This test fails on that until the capsule hit test gives the reference's float32 result; its bound
+    stays."""
     scene = ns.Scene()
     scene.add_plane()
     arm = scene.add_robot(ns.asset("arm"), name="arm", pos=(0.0, 0.0, 0.15), world=False, kp=50.0, kv=5.0)
