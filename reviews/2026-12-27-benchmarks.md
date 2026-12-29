@@ -8,9 +8,9 @@ The benchmark separates compilation from steady-state timing and synchronizes at
 
 ## 1. A flagged run can win the speed comparison
 
-[The runner](tools/bench/bench.py#L134-L216) saves the last step's flags for each timed batch. [The numerical check](tools/bench/bench.py#L218-L266) builds a fresh simulation with at most four environments and its own random stream. [The loop](tools/bench/bench.py#L286-L313) schedules this once per scene after the first successful timing. The default fused sweep on [chip day](tools/release_run/chip_day.sh#L151-L155) times 128, 1024, 4096 and 8192 environments.
+[The runner](../tools/bench/bench.py#L134-L216) saves the last step's flags for each timed batch. [The numerical check](../tools/bench/bench.py#L218-L266) builds a fresh simulation with at most four environments and its own random stream. [The loop](../tools/bench/bench.py#L286-L313) schedules this once per scene after the first successful timing. The default fused sweep on [chip day](../tools/release_run/chip_day.sh#L151-L155) times 128, 1024, 4096 and 8192 environments.
 
-[The table](tools/release_run/bench_table.py#L142-L188) takes the highest rate and summarizes checks by scene. It drops the checked batch size and the winning run's flags. [The summary](tools/release_run/summary.py#L170-L198) carries forward the rate and ratio even when the check failed or never ran.
+[The table](../tools/release_run/bench_table.py#L142-L188) takes the highest rate and summarizes checks by scene. It drops the checked batch size and the winning run's flags. [The summary](../tools/release_run/summary.py#L170-L198) carries forward the rate and ratio even when the check failed or never ran.
 
 Run this from the repository root with Python. All rates below are synthetic.
 
@@ -40,11 +40,11 @@ The table shows `best = 500`, `nenv of best = 8192`, `5x` and `finite = yes`. Th
 
 Keep raw rates visible. Separately select the fastest eligible run, excluding explicit `BAD_STATE` and CPU runs with `nonfinite_envs > 0`. Show missing diagnostics as unknown. Label the independent comparison with its batch size and step count. A clean last step alone cannot establish stability throughout the window.
 
-**Regression test.** For this fixture the raw peak stays 500. Excluding the flagged run leaves 200, or 2x. If the only CPU run also has a non-finite state, withhold the ratio in both outputs. Give that decision an explicit status because [the summary currently recomputes a missing ratio](tools/release_run/summary.py#L184-L188) from the two peaks.
+**Regression test.** For this fixture the raw peak stays 500. Excluding the flagged run leaves 200, or 2x. If the only CPU run also has a non-finite state, withhold the ratio in both outputs. Give that decision an explicit status because [the summary currently recomputes a missing ratio](../tools/release_run/summary.py#L184-L188) from the two peaks.
 
 ## 2. A non-finite check can return exit status zero
 
-[The existing failure test](tests/tools/test_bench.py#L869-L881) covers an exception. A numerical failure can instead return a normal result with `finite=False`. In that case [main](tools/bench/bench.py#L302-L313) records the result and leaves the exit status unchanged.
+[The existing failure test](../tests/tools/test_bench.py#L869-L881) covers an exception. A numerical failure can instead return a normal result with `finite=False`. In that case [main](../tools/bench/bench.py#L302-L313) records the result and leaves the exit status unchanged.
 
 With the benchmark dependencies installed, run this from the repository root. It exercises the CLI without stepping a model.
 
@@ -67,7 +67,7 @@ I got `0`. Raising `FloatingPointError` from the same mock gives `1`. I would ke
 
 ## 3. The same seed gives different action sequences
 
-[The engine](tools/bench/bench.py#L175-L193) draws one batch of actions per call. [The CPU baseline](tools/bench/mujoco_baseline.py#L97-L123) draws an entire chunk with environments first. For two environments, three steps and one control, the first environment gets draws 0, 2, 4 in the engine and 0, 1, 2 in the baseline. The [sampler](tools/bench/scenes.py#L227-L255) uses the requested leading dimensions directly.
+[The engine](../tools/bench/bench.py#L175-L193) draws one batch of actions per call. [The CPU baseline](../tools/bench/mujoco_baseline.py#L97-L123) draws an entire chunk with environments first. For two environments, three steps and one control, the first environment gets draws 0, 2, 4 in the engine and 0, 1, 2 in the baseline. The [sampler](../tools/bench/scenes.py#L227-L255) uses the requested leading dimensions directly.
 
 ```python
 import numpy as np
