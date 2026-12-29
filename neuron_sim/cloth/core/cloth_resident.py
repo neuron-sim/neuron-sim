@@ -1,12 +1,20 @@
 """G=1 cloth leaves over private cloth device fields and material-order controls.
 
 ``build(..., applied=True)`` adds the optional cloth field ``cloth_applied_force`` (node, 3) to the program, as the
-wired host step of the cpu and simulator devices takes it: the nodes leaf adds it, on the live node slots, to the
-external force of the step and commits it as zero. Without it (the default) the program and its SBUF use are those
-of the plain cloth step, so a scene without a cloth load term pays nothing.
+wired cloth step takes it: the nodes leaf adds it, on the live node slots, to the external force of the step and
+commits it as zero. Without it (the default) the program and its SBUF use are those of the plain cloth step, so a
+scene without a cloth load term pays nothing. The simulator runs these leaves too (``cloth_step_entry.build``).
+
+One environment lives in one SBUF partition. The leaves read faces, hinges and seams by slot number with gathers
+and sum their endpoint forces back onto the node slots over the material fans (``cloth_batch_state._gather``,
+``_fan_sums``), so a leaf needs a few hundred bytes per face or hinge, and evaluates them in blocks when the whole
+sheet does not fit (``cloth_batch_state._fit``). A parameter with the same value on every face, hinge or seam is
+packed once. A flat sheet of 18 x 18 vertices fits; 19 x 19 is refused with ``CapacityError`` when the
+program is built (the first step of a Sim).
 """
 
 from dataclasses import dataclass, replace
+from functools import partial
 
 import nki
 import nki.isa as nisa
@@ -37,6 +45,12 @@ OPERATOR = Operator(
 
 BINDING = replace(entry.BINDING, segment='cloth_resident')
 APPLIED = 'cloth_applied_force'
+# slot tables of node numbers that the leaves read only through batch._flat
+_COLUMNS = frozenset(('faces', 'hinges', 'seam_edges'))
+# material parameters the kernels read only through gathers by element (batch._gather), so one row stands for all
+# when every element has the same value
+_UNIFORM = frozenset((*entry._FACE, *('hinge_' + name for name in batch._CREASE),
+                     *('seam_' + name for name in batch._SEAM)))
 
 
 def binding(base=BINDING, applied=False):
@@ -46,24 +60,20 @@ def binding(base=BINDING, applied=False):
     return replace(base, reads=base.reads + (APPLIED,), writes=base.writes + (APPLIED,))
 
 
-def _faces(cx, model):
-    fields = cx.fields
-    for name in ('lame_lambda', 'lame_mu', 'density'):
-        fields[name] = cx.binary('mul', fields[name], fields['face_live'])
-    corners, wind, membrane = entry._faces(cx, model, batch._index(cx, model.nnode))
+def _faces(cx, model, chunk=None):
+    corners, wind, membrane = entry._faces(cx, model, batch._index(cx, model.nnode), chunk, cx.fields['face_live'])
     return dict(triangle_force=corners, wind_force=wind, membrane_force=membrane)
 
 
-def _history(cx, model):
+def _history(cx, model, chunk=None):
     fields = cx.fields
     if model.nhinge:
         enabled = cx.temp(model.nhinge, 1)
         for index, (first, second) in enumerate(model.binding.initial.sides[:, :, 0]):
             cx.issue('mul', enabled.rows(index, 1), fields['face_live'].rows(int(first), 1),
                      fields['face_live'].rows(int(second), 1))
-        order = batch._match(cx, fields['hinge_id'], batch._index(cx, model.nhinge))
-        fields['active'] = cx.binary('mul', fields['active'], batch._take(cx, order, enabled))
-    loads = batch._emit_loads(cx)
+        fields['active'] = cx.binary('mul', fields['active'], batch._gather(cx, enabled, fields['hinge_id']))
+    loads = batch._emit_loads(cx, model.binding, batch._STEP_LOADS, chunk)
     result = {}
     if model.nhinge:
         result.update(bending_force=loads['hinge_force'], rest_angle=loads['hinge_rest_angle'],
@@ -74,7 +84,7 @@ def _history(cx, model):
     return result
 
 
-def _nodes(cx, model):
+def _nodes(cx, model, chunk=None):
     fields = cx.fields
     live = batch._prefix(cx, batch._index(cx, model.nnode), fields['count'])
     external = fields['wind_force'] if model.nface else cx.binary('fill', fields['position'], 0.)
@@ -102,8 +112,9 @@ def _kernel(name, model, inputs, constants, emit, *, cast_integers=True):
     cx = _conv.Context(1)
     for port, (rows, width, integer) in inputs.items():
         cx.fields[port] = cx.temp(rows, width, nl.int32 if integer else nl.float32)
-    for port, (_, _, integer) in inputs.items():
-        if integer and cast_integers:
+    for port, (_, width, integer) in inputs.items():
+        # the slot tables the leaves read only as one column (batch._flat) become float in that copy
+        if integer and cast_integers and not (port in _COLUMNS and width > 1):
             cx.fields[port] = cx.binary('copy', cx.fields[port])
     offset = 0
     for port, (rows, width, _) in constants.items():
@@ -118,14 +129,16 @@ def _kernel(name, model, inputs, constants, emit, *, cast_integers=True):
     indices = tuple(tile.slot for tile in outputs.values())
     shapes, types, ops = tuple(cx.shapes), tuple(cx.dtypes), tuple(cx.ops)
     count = len(inputs)
+    if count > 16:
+        raise ValueError(f'cloth_{name}: {count} inputs, the kernel takes at most 16')
     cx.instructions['DMA'] = count + len(indices)
     if cx.slot_bytes > _conv.CAPACITY:
-        raise _conv.CapacityError(f'{cx.slot_bytes} bytes per partition')
+        raise _conv.CapacityError(f'cloth_{name}: {cx.slot_bytes} bytes per partition exceed {_conv.CAPACITY}')
 
     @nki.jit
     def kernel(arg0, arg1, arg2=None, arg3=None, arg4=None, arg5=None, arg6=None, arg7=None, arg8=None, arg9=None,
-               arg10=None, arg11=None, arg12=None):
-        args = (arg0, arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8, arg9, arg10, arg11, arg12)
+               arg10=None, arg11=None, arg12=None, arg13=None, arg14=None, arg15=None):
+        args = (arg0, arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8, arg9, arg10, arg11, arg12, arg13, arg14, arg15)
         slots = [nl.ndarray(shapes[index], types[index], buffer=nl.sbuf) for index in range(len(shapes))]
         for index in range(count):
             nisa.dma_copy(dst=slots[index], src=args[index])
@@ -211,14 +224,20 @@ def build(m, G=1, *, applied=False):
     def stage(name, emit, ports):
         constants = {key: sizes[key] for key in ports if key in params}
         inputs = {key: sizes[key] for key in ports if key not in constants}
+        values = {}
+        for key, (rows, width, integer) in constants.items():
+            value = np.broadcast_to(params[key], (rows, width) if width != 1 else (rows,)).reshape(rows, width)
+            if key in _UNIFORM and rows > 1 and (value == value[:1]).all():
+                # the same value for every element: one row, which the kernel's gathers copy to every row
+                value = value[:1]
+                constants[key] = (1, width, integer)
+            values[key] = value.ravel()
         packed = name + '_params'
-        parameters[packed] = np.concatenate([
-            np.broadcast_to(params[key], (rows, width) if width != 1 else (rows,)).ravel()
-            for key, (rows, width, _) in constants.items()])
+        parameters[packed] = np.concatenate(list(values.values()))
         parameters[packed].setflags(write=False)
         inputs[packed] = (parameters[packed].size, 1, False)
         specs[packed] = resident.Tensor(parameters[packed].shape)
-        kernel = _kernel(name, model, inputs, constants, emit)
+        kernel = batch._fit(lambda chunk: _kernel(name, model, inputs, constants, partial(emit, chunk=chunk)))
         outputs = {}
         for port in kernel.writes:
             value = 'next_' + port
@@ -234,11 +253,13 @@ def build(m, G=1, *, applied=False):
 
     if model.nface:
         specs['face_live'] = resident.Tensor((model.nface,), np.int32)
-        sizes.update(reference=(model.nface, 9, False))
-        params['reference'] = model.reference[model.binding.initial.faces].reshape(model.nface, 9)
+        tables = entry._reference_tables(model)
+        params.update(tables)
+        sizes.update({key: (len(table), 1, False) for key, table in tables.items()})
         for key in entry._FACE:
             sizes[key] = (model.nface, 3 if key == 'wind' else 1, False)
-        stage('faces', _faces, ('position', 'velocity', 'face_id', 'faces', 'face_live', 'reference', *entry._FACE))
+        stage('faces', _faces, ('position', 'velocity', 'node_id', 'face_id', 'faces', 'face_live', *tables,
+                                *entry._FACE))
     if model.nhinge or model.nseam:
         history = [key for key in loads if key != 'fixed' or model.nhinge]
         if model.nhinge:

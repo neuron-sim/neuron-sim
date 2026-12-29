@@ -118,6 +118,18 @@ release is made.
   Checked on trainium code whose launches run in the NKI simulator (`tests/api/deformables/test_trainium_materials.py`:
   MPM bit for bit with the simulator, cloth and MPM against cpu); `tests/chip/api/test_trainium_materials.py` has
   not run on a chip yet.
+- The cloth program of `"simulator"` and `"trainium"` now fits a flat sheet of up to 18 x 18 vertices per
+  environment (was 5 x 5; 6 x 6 raised `CapacityError`). The program read faces, hinges and seams through dense
+  slot-match tables, rows x rows bytes in one SBUF partition (3.3 MB for 11 x 11); it now gathers them by slot
+  number on the GpSimd engine and sums their forces back over the static material fans, evaluating them in blocks
+  when a sheet needs it: 76 KB for 11 x 11, 208 KB for 18 x 18 (the partition holds 213 KB). A 19 x 19 sheet is
+  refused at the build. `examples/cloth/hanging_cloth.py` runs its 0.5 m (11 x 11) sheet on every device. Checked
+  on the simulator and simulated trainium, bit for bit with each other and against cpu within the existing bounds;
+  `tests/chip/cloth/test_cloth_sheet_sizes.py` has not run on a chip yet.
+- On `"simulator"` a cloth with a term that adds force (a load term, the weight of `add_deformable`) and no step
+  variant now runs its step in the kernels of the trainium cloth program (was: the step's NumPy reference on the
+  host, only the term's operator in a kernel), so the simulator and trainium give the same bits. A step variant
+  still runs the wired NumPy step on the host.
 - `ns.usd.load` (`load_usd`) takes a stage without a moving degree of freedom on `"simulator"` and `"trainium"` (was:
   `UnsupportedModelError`, "the NKI step requires at least one moving degree of freedom"); the step runs without
   one.

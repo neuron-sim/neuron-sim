@@ -240,10 +240,11 @@ is a way. The topic and guide pages give more detail.
   large rotation reads as strain.
 - Cloth runs in float32 only. `attach=` needs `weight=False`. Cloth positions can be set on trainium only;
   velocities cannot be set. Cloth cannot tear.
-- On trainium the resident cloth program keeps the cloth state of one environment in one SBUF partition: a flat
-  sheet of 5 x 5 vertices fits, one of 6 x 6 is refused at the first step with `CapacityError` (measured with two
-  environments on the NKI simulator, with and without weight). A cloth with weight on trainium is checked on the
-  NKI simulator only; the chip test has not run yet.
+- On the simulator and trainium the cloth program keeps the cloth state of one environment in one SBUF
+  partition: a flat sheet of up to 18 x 18 vertices (324 vertices, 578 triangles) fits, one of 19 x 19 is refused
+  with `CapacityError` when the program is built (measured on the NKI simulator, with and without weight). A
+  cloth with a step variant runs the host step on the simulator and has no such limit there. Cloth on trainium
+  is checked on the NKI simulator only; the chip tests have not run yet.
 - Cables run in float32 only. A cable takes new positions and velocities only as a new frame target of its
   solver; the handle's `set_positions` and `set_velocities` raise.
 - Not available: corotated and Neo-Hookean materials (MPM and FEM), MPM snow and muscle, a position-based

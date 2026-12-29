@@ -1,4 +1,5 @@
-"""Replay the same fused cloth leaf against the full-step and batch-state references over two frames.
+"""Replay the cloth step's leaves (the resident cloth program's faces, history and nodes kernels, launched on host
+arrays) against the full-step and batch-state references over two frames.
 """
 
 import numpy as np
@@ -189,5 +190,6 @@ def test_nki_dispatch():
     bound = entry.bind(model)
     with simulator_only():
         result, info = _conv.run_segment(bound, data, entry.BINDING.segment)
-    assert len(info['steps']) == 1 and info['steps'][0]['kernel'] == entry.BINDING.segment
+    # the simulator launches the kernels of the trainium program: one triangle, no hinge, so no history leaf
+    assert [step['kernel'] for step in info['steps']] == ['cloth_faces', 'cloth_nodes']
     assert (result.position != data.position).any()

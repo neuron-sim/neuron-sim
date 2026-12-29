@@ -12,7 +12,7 @@ from neuron_sim.io.checkpoint.checkpoint_step_extension import restore_state, sa
 from neuron_sim.sim import Sim
 from neuron_sim.cloth.core import cloth_step_state as state
 from neuron_sim.cloth.core.cloth_batch_state import reference as cloth
-from tests.cloth.core.test_step_cloth_behaviour import SEGMENT, XML, _compare, _run
+from tests.cloth.core.test_step_cloth_behaviour import XML, _compare, _run, leaves
 from tests.cloth.core.test_cloth_batch_state import launch as launch
 from tests.cloth.core.test_cloth_step_entry import AIR, DT, MODULI, _mixed_reference
 from tests.cloth.core.test_cloth_batch_state import CREASE, SEAM, binding, masks, shuffled
@@ -45,8 +45,10 @@ def _step(sim, model, ids, tick, launch):
     original = _conv.Kernel.simulate_batch
     calls = []
 
+    names = leaves(model)
+
     def execute(program, *args):
-        if program.segment != SEGMENT:
+        if program.segment not in names:
             return original(program, *args)
         calls.append(program.segment)
         with patch.object(_conv.Kernel, 'simulate_batch', original):
@@ -54,7 +56,7 @@ def _step(sim, model, ids, tick, launch):
 
     with patch.object(_conv.Kernel, 'simulate_batch', execute), simulator_only():
         sim.step()
-    assert len(calls) == (len(ids) + 127) // 128
+    assert len(calls) == (len(ids) + 127) // 128 * len(names)
     return _read(sim, model, ids, tick)
 
 

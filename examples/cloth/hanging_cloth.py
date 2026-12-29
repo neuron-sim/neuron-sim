@@ -16,9 +16,8 @@ step, the movement of the pinned vertices and the spread between environments.
 
 The weight of the cloth is the ``cloth_mass_load`` term, which runs on the Sim's device: its NumPy reference on
 ``--device cpu`` (the default), its kernel on ``--device simulator`` (which needs the AWS Neuron toolchain) and on
-``--device trainium``, where the resident cloth program takes its force. That program keeps the cloth state of
-one environment in one SBUF partition, so on trainium the sheet is 0.2 m (5 x 5 vertices) instead of 0.5 m
-(11 x 11 vertices). The cloth has no contact with anything.
+``--device trainium``, where the resident cloth program takes its force. The sheet is 0.5 m (11 x 11 vertices) on
+every device. The cloth has no contact with anything.
 
     python examples/cloth/hanging_cloth.py
     python examples/cloth/hanging_cloth.py --device simulator --nenv 2 --steps 2000
@@ -37,8 +36,6 @@ from neuron_sim import deformables as nd
 DEVICES = ('cpu', 'simulator', 'trainium')
 
 SIZE = 0.5             # sheet side, m (11 x 11 vertices)
-# On trainium the cloth program keeps an environment per partition, so the sheet is smaller there.
-TRAINIUM_SIZE = 0.2    # sheet side on trainium, m (5 x 5 vertices)
 HEIGHT = 1.0           # start height of the flat sheet, m
 SPACING = 0.05         # triangle edge length, m
 DT = 1e-3              # time step, s
@@ -69,7 +66,7 @@ def main(argv=None):
     out.mkdir(parents=True, exist_ok=True)
 
     # 1. One sheet pinned along its +y edge, then the Sim.
-    size = TRAINIUM_SIZE if args.device == 'trainium' else SIZE
+    size = SIZE
     edge = size / 2 - 1e-6                                      # just inside the pinned edge, y = +size / 2
     scene = ns.Scene(dt=DT)
     sheet = scene.add_deformable(
