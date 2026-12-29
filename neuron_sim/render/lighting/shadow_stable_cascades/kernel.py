@@ -66,7 +66,7 @@ def bind(cam_xpos, cam_xmat, cam_fovy, aspect, light_xdir, splits, resolution, e
                  np.broadcast_to(ratio, shape[:2]), direction, np.broadcast_to(planes, (envs, *planes.shape)),
                  np.broadcast_to(size.astype(np.float32), (*shape, 2)), np.broadcast_to(enabled, shape),
                  *outputs, np.empty(shape, np.int32), np.empty(shape, bool))
-    return Model(Option(), dict(cameras=cameras, levels=levels), {}, {}, np.float32), data
+    return _model(cameras, levels), data
 
 
 def _inverse(work, value):
@@ -219,6 +219,18 @@ def _execute(slots, ops):
             nisa.tensor_copy_predicated(dst=dst, src=_conv._view(slots, left), predicate=predicate)
         else:
             union._execute(slots, (instruction,))
+
+
+_MODELS = {}
+
+
+def _model(cameras, levels):
+    """The static model of ``cameras`` x ``levels`` tiles, one object per shape: the kernel is kept on it, so a
+    step does not build it again (2026-12-29 chip profile: 9 ms a step with the stable fit)."""
+    key = cameras, levels
+    if key not in _MODELS:
+        _MODELS[key] = Model(Option(), dict(cameras=cameras, levels=levels), {}, {}, np.float32)
+    return _MODELS[key]
 
 
 def build(m: Model, G=1):

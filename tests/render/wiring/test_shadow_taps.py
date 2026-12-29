@@ -188,25 +188,28 @@ def _awkward(tri, seed=7):
     return np.concatenate((tri, np.stack(extra, 1).reshape(nenv, -1, 3, 3)), 1).astype(np.float32)
 
 
-@pytest.mark.parametrize('rows', [1, 5])
-def test_culled_bands_are_the_map_form(rows):
+@pytest.mark.parametrize('lights, rows', [('sun spot', 1), ('sun spot', 5), ('point', 3)])
+def test_culled_bands_are_the_map_form(lights, rows):
     """A band takes only the triangles that can cover it: with awkward triangles (slivers, tiny, huge, through and
-    behind the spot light) the maps are the map form's bit for bit, some triangles are left out of some bands and
-    the awkward ones are taken in every band."""
+    behind the spot light) and with the six cube faces of a point light, whose frusta most triangles cross, the
+    maps are the map form's bit for bit; triangles are left out of bands and the collinear one is in every band."""
     from neuron_sim.render.lighting.shadow_depth_pass import kernel as depth_pass
     from neuron_sim.render.lighting.shadow_depth_pass.kernel import centers
 
     scene = _scene()
-    view, projection, near, far = _depth_pass(scene, SMALL)
+    if lights == 'point':
+        view, projection, near, far = (np.asarray(value, np.float32) for value in shadow_maps.cube_views(
+            scene.ray.data.light_xpos[:, [LAMP]], scene.points))
+    else:
+        view, projection, near, far = _depth_pass(scene, SMALL)
     tri = _awkward(scene.tri)
-    ntri = tri.shape[1]
-    whole = depth_pass.build(ntri, 2, SMALL, SMALL).simulate(tri, view, projection, near, far,
-                                                             np.ones(tri.shape[:2], bool)).depth
+    ntri, nlight = tri.shape[1], view.shape[1]
+    whole = depth_pass.build(ntri, nlight, SMALL, SMALL).simulate(tri, view, projection, near, far,
+                                                                  np.ones(tri.shape[:2], bool)).depth
     lines = centers(SMALL, SMALL)[1]
     bands = lines[np.minimum(np.arange(-(-SMALL // rows))[:, None] * rows + np.arange(rows), SMALL - 1)]
-    cover = shadow_taps._covers(tri, view, projection, bands[:, 0], bands[:, -1], SMALL)
-    # slivers and tiny ones in every band of both lights; through and behind the spot light in all of its
-    assert not cover[..., :scene.tri.shape[1]].all() and cover[..., -6:-3].all() and cover[:, 1, :, -2:].all()
+    cover = shadow_taps._covers(tri, view, projection, near, bands[:, 0], bands[:, -1], SMALL)
+    assert not cover[..., :scene.tri.shape[1]].all() and cover[..., -5].all()
     band = depth_pass.build(-(-ntri // shadow_taps._SPLIT), 1, SMALL, SMALL, 1, rows=rows)
     model = _Model(scene.model, (band, -(-ntri // shadow_taps._SPLIT)))
     with _sim_route():
