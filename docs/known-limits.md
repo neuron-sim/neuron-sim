@@ -302,6 +302,15 @@ is a way. The topic and guide pages give more detail.
 - On the simulator and trainium, in a model with a height field, the batch camera draws at most 16,384
   triangles in all, the terrain's triangles included (`CapacityError`). The reference device has no such
   limit.
+- On trainium the batch camera's time grows with the pixels times the scene's primitives: the quick start's
+  hand (1,191 flat triangles, 21 curved geoms) at (320, 240) takes about 2.7 s per 8 environments on a trn2
+  chip. A batch is drawn by several launches of 8 environments or more, each estimated to stay under 10 s, as
+  the Neuron runtime stops one launch after 30 s (`NRT_TIMEOUT`); a scene whose 8 environments alone take
+  longer than 30 s still stops there. The lit frame of `ns.render.Options(lighting=True)` draws a batch in one
+  launch.
+- On trainium the batch camera's capsule edges can differ from the reference by a pixel: at a capsule's
+  silhouette the chip's hit test rounds differently, so a pixel may show the capsule or what is behind it (seen:
+  normals 3e-4 apart, a neighbouring geom id).
 - On trainium, `camera.render` writes into the published raster fields, so it replaces the lit frame of
   `ns.render.Options(lighting=True)` for that step.
 - Images show the poses of the last step or forward. After a `sim.reset`, `sim.write` or `camera.set_pose`

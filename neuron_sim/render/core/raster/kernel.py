@@ -122,6 +122,66 @@ def _batch(cx, coef, ranks, xy, ones, best, winner):
     work.finish()
 
 
+def _flat_ranks(rank, flat):
+    """Ranks counted among the flat primitives only: the same order, so the same ties, with no gaps.
+
+    Ranks order only flat candidates against each other (curved geoms are drawn by ray, ties by geom id), so
+    numbering the flat ones 0..n-1 keeps every comparison and makes the normal table one row per flat primitive.
+    """
+    flat = np.asarray(flat, bool)
+    sorted_flat = np.zeros(len(rank), np.int64)
+    sorted_flat[rank] = flat
+    before = np.cumsum(sorted_flat) - sorted_flat
+    return before[rank].astype(np.int32)
+
+
+def _normal_constant(mesh, runs):
+    """[128, 1, 1, 256 + 4 * chunks] constant of the normal lookup, or None without flat primitives.
+
+    Columns: an identity and an all-ones 128 x 128 block, then per chunk of 128 flat ranks the rank each
+    partition stands for (128 * chunk + partition), then per chunk the three local normal components of the
+    primitive with that rank (zero past the last one). Partition k of chunk c holds rank 128 * c + k.
+    """
+    count = sum(stop - first for first, stop, _, _ in runs)
+    if not count:
+        return None
+    chunks = (count + 127) // 128
+    table = np.zeros((chunks * 128, 3), np.float32)
+    for first, stop, _, start_rank in runs:
+        for prim in range(first, stop):
+            table[start_rank + prim - first] = (0., 0., 1.) if prim >= mesh.ntri else mesh.tri_normal[prim]
+    lanes = np.arange(128, dtype=np.float32)
+    ranks = lanes[:, None] + 128 * np.arange(chunks, dtype=np.float32)
+    normals = table.reshape(chunks, 128, 3).transpose(1, 0, 2).reshape(128, -1)
+    value = np.concatenate((np.eye(128, dtype=np.float32), np.ones((128, 128), np.float32), ranks, normals), axis=1)
+    return value.reshape(128, 1, 1, -1)
+
+
+def _normal_lookup(cx, fields, rank):
+    """Local normal of each pixel's winning flat rank, as one-hot matrix products on the Tensor engine.
+
+    Per frame: the rank column times the identity is a diagonal matrix; the all-ones matrix times it spreads
+    the 128 pixel ranks to every partition; comparing that with the rank each partition stands for gives the
+    transposed one-hot of a chunk of 128 ranks, and its product with the chunk's normal rows sums, for every
+    pixel, the one row of its rank. A pixel whose rank is in no chunk (no flat hit) gets zero.
+    """
+    table, diagonal, hot = fields['normal_lookup']
+    chunks = (table.shape[1] - 256) // 4
+    local = cx.temp(1, 3)
+    cx.ops.append(('normal_lookup', local.ref(), rank.ref(), (table.slot, diagonal.slot, hot.slot, chunks)))
+    cx.instructions['Vector'] += cx.G * (2 + chunks)
+    cx.instructions['Tensor'] += cx.G * (1 + chunks)
+    return local
+
+
+def _flat_runs(model):
+    """The render mesh and its runs of flat primitives, ranked among the flat primitives only."""
+    mesh = make_render_mesh(model)
+    _, rank, flat, _ = candidates(model)
+    geom = np.concatenate((mesh.tri_geom, mesh.plane_geom))
+    return mesh, tuple(_runs(flat, geom, _flat_ranks(rank, flat)))
+
+
 def _runs(flat, geom, rank):
     first = 0
     while first < len(flat):
@@ -161,6 +221,11 @@ def _pixel_tile(cx, model, fields, segment, offset, constants):
         _batch(cx, coef.rows(0, count), ranks, xy, ones, best, rank)
         if total > BIN_CAPACITY:
             replay = work.keep(_outer(cx, ones, overflow, 1))
+            # The replay draws every flat primitive again and changes only frames whose bucket overflowed, so
+            # it runs as a run-time branch, taken when one of the tile's frames overflowed (rarely). The
+            # instruction counts keep it: they bound the work.
+            flag = work.keep(cx.temp(1, 1, nl.int32))
+            body = len(cx.ops)
             for first, stop, geom, start_rank in runs:
                 for start in range(first, stop, BIN_CAPACITY):
                     size = min(stop - start, BIN_CAPACITY)
@@ -186,10 +251,29 @@ def _pixel_tile(cx, model, fields, segment, offset, constants):
                     packet.finish()
                     cx.release(camera)
                     cx.release(valid)
+            cx.ops[body:] = [('when', flag.ref(), replay.ref(), tuple(cx.ops[body:]))]
+            cx.instructions['Vector'] += 1
     hit = work.op('lt', rank, 2**24)
     depth = work.select(hit, work.op('recip_exact', work.select(hit, best, 1.)), -1.)
     winner = work.const(depth, -1)
     normal = work.const(pixel, 0.)
+    if runs and 'normal_lookup' in fields:
+        # The winning rank picks its local normal by a one-hot product, and its geom's rotation by one masked
+        # copy per run: the work no longer grows with the number of flat primitives.
+        local = work.keep(_normal_lookup(cx, fields, rank))
+        rot = work.const(fields['geom_xmat'].rows(0, 1), 0.)
+        for first, stop, geom, start_rank in runs:
+            attrib = _ray_extra._Math(cx)
+            selected = attrib.all(attrib.op('ge', rank, start_rank), attrib.op('lt', rank, start_rank+stop-first))
+            cx.issue('copy_if', winner, attrib.const(rank, geom), selected)
+            spread = attrib.keep(cx.temp(1, 9))
+            cx.ops.append(('spread', spread.ref(), selected.ref(), None))
+            cx.instructions['Vector'] += 1
+            cx.issue('copy_if', rot, fields['geom_xmat'].rows(geom, 1), spread)
+            attrib.finish()
+        face = work.keep(_math.emit_mat_vec(cx, rot, local))
+        cx.issue('copy', normal, face)
+        runs = ()
     for first, stop, geom, start_rank in runs:
         rot = fields['geom_xmat'].rows(geom, 1)
         attrib = _ray_extra._Math(cx)
@@ -231,10 +315,9 @@ def _pixel_tile(cx, model, fields, segment, offset, constants):
 
 def emit(cx, model, fields, *, frame_fields=None, pack=1, segment_size=6, buckets_only=False):
     """Consume original coefficients before the setup emitter localizes its borrowed slots."""
-    mesh = make_render_mesh(model)
-    _, rank, flat, curves = candidates(model)
-    geom = np.concatenate((mesh.tri_geom, mesh.plane_geom))
-    constants = mesh, tuple(_runs(flat, geom, rank)), curves, len(rank)
+    mesh, runs = _flat_runs(model)
+    _, rank, _, curves = candidates(model)
+    constants = mesh, runs, curves, len(rank)
 
     def consumer(context, segment):
         context.ops.append(('pixels', None, None, None))
@@ -324,14 +407,25 @@ def build(m, G=1):
     return m.cache((__name__, G), plan)
 
 
-def build_resident(model, counters):
+def build_resident(model, counters, rows=128, split=False):
+    """The resident raster of a 128-row batch whose first ``rows`` rows are environments (``split``: in launches
+    that each stay inside the runtime's execution limit, ``raster_device.build``)."""
     from neuron_sim.render.core import raster_device as _raster_device
 
-    return _raster_device.build(model, build(model), counters)
+    return _raster_device.build(model, build(model), counters, rows, split)
 
 
 def sbuf_bytes(m):
     return build(m).sbuf_peak
+
+
+def _flat_ops(ops):
+    """The instructions of ``ops`` with each run-time branch's body in place of the branch."""
+    for instruction in ops:
+        if instruction[0] == 'when':
+            yield from _flat_ops(instruction[3])
+        else:
+            yield instruction
 
 
 def _windows(image, inputs, count, total):
@@ -377,6 +471,13 @@ def _build(model, group, pack, segment, *, buckets_only=False):
     scratch = cx.temp(1, BIN_CAPACITY)
     transfer = cx.temp(1, BIN_CAPACITY)
     front = {name: cx.temp(*size) for name, size in zip(names[:5], sizes[:5], strict=True)}
+    normal_constant = _normal_constant(*_flat_runs(model)) if model.ncam and not buckets_only else None
+    lookup_ids = ()
+    if normal_constant is not None:
+        cx.G = 1
+        fields['normal_lookup'] = (cx.temp(1, normal_constant.shape[3]), cx.temp(1, 128), cx.temp(1, 128))
+        lookup_ids = tuple(tile.slot for tile in fields['normal_lookup'])
+        cx.G = group
     persistent = cx.begin_stream()
     if model.ncam:
         emit(cx, model, fields, frame_fields=front, pack=pack, segment_size=segment, buckets_only=buckets_only)
@@ -387,9 +488,9 @@ def _build(model, group, pack, segment, *, buckets_only=False):
     scratch_id = scratch.slot
     transfer_id = transfer.slot
     front_ids = tuple(row.slot for row in front.values())
-    cx.instructions['DMA'] += len(inputs) + len(front_ids) + 2
+    cx.instructions['DMA'] += len(inputs) + len(front_ids) + 2 + int(normal_constant is not None)
     shading = False
-    for op, _, _, operand in ops:
+    for op, _, _, operand in _flat_ops(ops):
         if op in ('pixels', 'frames'):
             shading = op == 'pixels'
         elif op == 'vertex_table' and not shading:
@@ -408,7 +509,8 @@ def _build(model, group, pack, segment, *, buckets_only=False):
         slots = [None for _ in shapes]
         narrow = [None for _ in shapes]
         for idx in range(persistent):
-            partitions = 128 if idx in (0, 1, 2, 3, 5, 8) else (pack if idx in (*front_ids, transfer_id) else 1)
+            partitions = (128 if idx in (0, 1, 2, 3, 5, 8, *lookup_ids) else
+                          (pack if idx in (*front_ids, transfer_id) else 1))
             slots[idx] = nl.ndarray((partitions, *shapes[idx][1:]), dtypes[idx], buffer=nl.sbuf, address=addresses[idx])
             narrow[idx] = slots[idx]
         for idx, arg in enumerate((positions, rotations, eye, camera, coordinates, pixel, xy, ones, light, flags,
@@ -424,85 +526,129 @@ def _build(model, group, pack, segment, *, buckets_only=False):
             nisa.dma_copy(dst=dest, src=arg.broadcast(0, dest.shape[0]) if arg.shape[0] != dest.shape[0] else arg)
             if idx < 5:
                 nisa.dma_copy(dst=slots[front_ids[idx]], src=arg.reshape((pack, group, *arg.shape[2:])))
+        if normal_constant is not None:
+            nisa.dma_copy(dst=slots[lookup_ids[0]], src=_conv.shared_constant(normal_constant))
         if images is None:
             images = [nl.ndarray((128, frames, count, channels), dtype, buffer=nl.shared_hbm)
                       for channels, dtype in ((1, nl.float32), (1, nl.int32), (3, nl.float32), (3, nl.float32))]
-        pixel_mode = False
-        with nl.no_reorder():
-            for instruction in ops:
-                op, dst, left, right = instruction
-                active = slots if pixel_mode else narrow
-                if op == 'acquire':
-                    extent = (128 if pixel_mode else pack, *left[1:])
-                    buf = nl.ndarray(extent, right[0], buffer=nl.sbuf, address=right[1])
-                    slots[dst] = buf
-                    narrow[dst] = buf
-                elif op == 'release':
-                    slots[dst] = None
-                    narrow[dst] = None
-                elif op == 'pixels':
-                    pixel_mode = True
-                elif op == 'frames':
-                    pixel_mode = False
-                elif op == 'vertex_table' and not pixel_mode:
-                    target = _conv._view(narrow, dst)
-                    packet = _conv.shared_constant(right.reshape((1, target.shape[2], 9)))
-                    for grp in range(group):
-                        nisa.dma_copy(dst=target[:, grp], src=packet.broadcast(0, pack))
-                elif op == 'outer':
-                    target = _conv._view(slots, dst)
-                    size = target.shape[-1]
-                    source = _conv._view(slots, right)
-                    for grp in range(frames):
-                        moving = slots[scratch_id][:1, grp % group, 0, :size]
-                        if pack > 1 and source.shape[0] == pack:
-                            lanes = slots[transfer_id][:, grp % group, 0, :size]
-                            nisa.tensor_copy(dst=lanes, src=source[:, grp % group, :, 0])
-                            nisa.nc_stream_shuffle(dst=moving, src=lanes, shuffle_mask=[grp // group] + [255]*31)
-                        else:
-                            nisa.tensor_copy(dst=moving, src=source[:1, grp, :, 0])
-                        acc = nl.ndarray((128, size), nl.float32, buffer=nl.psum)
-                        nisa.nc_matmul(dst=acc, stationary=_conv._view(slots, left)[:1, 0, 0, :], moving=moving,
-                                       accumulate=False)
-                        nisa.tensor_copy(dst=target[:, grp, 0, :], src=acc, engine=nisa.vector_engine)
-                elif op == 'spread':
-                    target = _conv._view(slots, dst)
-                    nisa.tensor_copy(dst=target, src=_conv._view(slots, left).broadcast(3, target.shape[3]))
-                elif op == 'static_ranks':
-                    for grp in range(frames):
-                        nisa.iota(dst=slots[dst][:, grp, 0, :], pattern=[[1, right]], offset=left, channel_multiplier=0)
-                elif op == 'diagnose':
-                    overflow = narrow[left]
-                    for member in range(pack):
-                        marked = narrow[scratch_id][:, :, :1, :1].view(nl.int32)
-                        extra = narrow[transfer_id][:1, :, :1, :1].view(nl.int32)
-                        nisa.nc_stream_shuffle(dst=extra, src=overflow, shuffle_mask=[member] + [255]*31)
-                        flag = narrow[dst[0]][:, member*group:(member+1)*group]
-                        counter = narrow[dst[1]][:, member*group:(member+1)*group]
-                        nisa.tensor_scalar(dst=marked, data=flag, op0=nl.bitwise_or, operand0=flag_bit,
-                                           engine=nisa.vector_engine)
-                        nisa.tensor_copy_predicated(dst=flag, src=marked, predicate=extra.view(nl.uint32))
-                        nisa.tensor_tensor(dst=counter, data1=counter, data2=extra, op=nl.add,
-                                           engine=nisa.gpsimd_engine)
-                elif op == 'bucket':
-                    ids, excess, coefficients = (slots[item] for item in dst)
-                    replicated = slots[transfer_id].view(nl.int32)
-                    nisa.tensor_copy(dst=replicated, src=excess.broadcast(3, 128))
-                    values = (ids.view(nl.float32), replicated, coefficients[:, :, :, :3], coefficients[:, :, :, 3:6])
-                    for image, value in zip(images, values, strict=True):
-                        channels = image.shape[3]
-                        target = image.ap([[total * channels, frames], [frames * total * channels, 128],
-                                           [1, channels]], scalar_offset=window * count + left, indirect_dim=2)
-                        nisa.dma_copy(dst=target, src=value)
-                elif op == 'write_tile':
-                    for idx in range(4):
-                        if window is None:
-                            nisa.dma_copy(dst=images[idx][:, :, left:left+1, :], src=slots[dst[idx]])
-                        else:
-                            nisa.dma_copy(dst=images[idx][:, :, nl.ds(window * count + left, 1), :],
-                                          src=slots[dst[idx]])
-                else:
-                    setup.execute_ops(active, (instruction,), _ray_extra.execute_ops)
+        state = dict(pixel_mode=False)
+
+        def run(stream):
+            # The compiler keeps no branch inside a no_reorder region: the straight runs between run-time
+            # branches are ordered regions of their own, and each branch body orders its own runs.
+            straight = []
+            for instruction in (*stream, None):
+                if instruction is not None and instruction[0] != 'when':
+                    straight.append(instruction)
+                    continue
+                if straight:
+                    with nl.no_reorder():
+                        for item in straight:
+                            step(item)
+                    straight = []
+                if instruction is not None:
+                    _, dst, left, right = instruction
+                    # The body (the overflow replay) runs only when the reduced flag is nonzero. Every
+                    # partition holds the same values, so one partition is reduced.
+                    flag, source = _conv._view(slots, dst), _conv._view(slots, left)
+                    nisa.tensor_reduce(dst=flag[32:33, :1, :, :], data=source[32:33], axis=(1, 2, 3), op=nl.max,
+                                       engine=nisa.vector_engine)
+                    nl.if_else(nisa.scalar_load(flag[32:33, :1, :, :]), lambda body=right: run(body))
+
+        def step(instruction):
+            op, dst, left, right = instruction
+            pixel_mode = state['pixel_mode']
+            active = slots if pixel_mode else narrow
+            if op == 'acquire':
+                extent = (128 if pixel_mode else pack, *left[1:])
+                buf = nl.ndarray(extent, right[0], buffer=nl.sbuf, address=right[1])
+                slots[dst] = buf
+                narrow[dst] = buf
+            elif op == 'release':
+                slots[dst] = None
+                narrow[dst] = None
+            elif op == 'pixels':
+                state['pixel_mode'] = True
+            elif op == 'frames':
+                state['pixel_mode'] = False
+            elif op == 'vertex_table' and not pixel_mode:
+                target = _conv._view(narrow, dst)
+                packet = _conv.shared_constant(right.reshape((1, target.shape[2], 9)))
+                for grp in range(group):
+                    nisa.dma_copy(dst=target[:, grp], src=packet.broadcast(0, pack))
+            elif op == 'outer':
+                target = _conv._view(slots, dst)
+                size = target.shape[-1]
+                source = _conv._view(slots, right)
+                for grp in range(frames):
+                    moving = slots[scratch_id][:1, grp % group, 0, :size]
+                    if pack > 1 and source.shape[0] == pack:
+                        lanes = slots[transfer_id][:, grp % group, 0, :size]
+                        nisa.tensor_copy(dst=lanes, src=source[:, grp % group, :, 0])
+                        nisa.nc_stream_shuffle(dst=moving, src=lanes, shuffle_mask=[grp // group] + [255]*31)
+                    else:
+                        nisa.tensor_copy(dst=moving, src=source[:1, grp, :, 0])
+                    acc = nl.ndarray((128, size), nl.float32, buffer=nl.psum)
+                    nisa.nc_matmul(dst=acc, stationary=_conv._view(slots, left)[:1, 0, 0, :], moving=moving,
+                                   accumulate=False)
+                    nisa.tensor_copy(dst=target[:, grp, 0, :], src=acc, engine=nisa.vector_engine)
+            elif op == 'normal_lookup':
+                local, ranks = _conv._view(slots, dst), _conv._view(slots, left)
+                table, diagonal, hot = (slots[item][:, 0, 0, :] for item in right[:3])
+                chunks = right[3]
+                for grp in range(frames):
+                    nisa.tensor_scalar(dst=diagonal, data=table[:, :128], op0=nl.multiply,
+                                       operand0=ranks[:, grp, 0, :], engine=nisa.vector_engine)
+                    spread = nl.ndarray((128, 128), nl.float32, buffer=nl.psum)
+                    nisa.nc_matmul(dst=spread, stationary=table[:, 128:256], moving=diagonal, accumulate=False)
+                    acc = nl.ndarray((128, 3), nl.float32, buffer=nl.psum)
+                    for chunk in range(chunks):
+                        nisa.tensor_scalar(dst=hot, data=spread, op0=nl.equal,
+                                           operand0=table[:, 256+chunk:257+chunk], engine=nisa.vector_engine)
+                        column = 256 + chunks + 3 * chunk
+                        nisa.nc_matmul(dst=acc, stationary=hot, moving=table[:, column:column+3],
+                                       accumulate=chunk > 0)
+                    nisa.tensor_copy(dst=local[:, grp, 0, :], src=acc, engine=nisa.vector_engine)
+            elif op == 'spread':
+                target = _conv._view(slots, dst)
+                nisa.tensor_copy(dst=target, src=_conv._view(slots, left).broadcast(3, target.shape[3]))
+            elif op == 'static_ranks':
+                for grp in range(frames):
+                    nisa.iota(dst=slots[dst][:, grp, 0, :], pattern=[[1, right]], offset=left, channel_multiplier=0)
+            elif op == 'diagnose':
+                overflow = narrow[left]
+                for member in range(pack):
+                    marked = narrow[scratch_id][:, :, :1, :1].view(nl.int32)
+                    extra = narrow[transfer_id][:1, :, :1, :1].view(nl.int32)
+                    nisa.nc_stream_shuffle(dst=extra, src=overflow, shuffle_mask=[member] + [255]*31)
+                    flag = narrow[dst[0]][:, member*group:(member+1)*group]
+                    counter = narrow[dst[1]][:, member*group:(member+1)*group]
+                    nisa.tensor_scalar(dst=marked, data=flag, op0=nl.bitwise_or, operand0=flag_bit,
+                                       engine=nisa.vector_engine)
+                    nisa.tensor_copy_predicated(dst=flag, src=marked, predicate=extra.view(nl.uint32))
+                    nisa.tensor_tensor(dst=counter, data1=counter, data2=extra, op=nl.add,
+                                       engine=nisa.gpsimd_engine)
+            elif op == 'bucket':
+                ids, excess, coefficients = (slots[item] for item in dst)
+                replicated = slots[transfer_id].view(nl.int32)
+                nisa.tensor_copy(dst=replicated, src=excess.broadcast(3, 128))
+                values = (ids.view(nl.float32), replicated, coefficients[:, :, :, :3], coefficients[:, :, :, 3:6])
+                for image, value in zip(images, values, strict=True):
+                    channels = image.shape[3]
+                    target = image.ap([[total * channels, frames], [frames * total * channels, 128],
+                                       [1, channels]], scalar_offset=window * count + left, indirect_dim=2)
+                    nisa.dma_copy(dst=target, src=value)
+            elif op == 'write_tile':
+                for idx in range(4):
+                    if window is None:
+                        nisa.dma_copy(dst=images[idx][:, :, left:left+1, :], src=slots[dst[idx]])
+                    else:
+                        nisa.dma_copy(dst=images[idx][:, :, nl.ds(window * count + left, 1), :],
+                                      src=slots[dst[idx]])
+            else:
+                setup.execute_ops(active, (instruction,), _ray_extra.execute_ops)
+
+        run(ops)
         if window is not None:
             nisa.dma_copy(dst=flags, src=narrow[9])
             nisa.dma_copy(dst=overflow_count, src=narrow[10])

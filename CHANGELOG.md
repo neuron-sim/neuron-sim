@@ -207,6 +207,15 @@ release is made.
   `Options`) and of a restore, `set_state`, fork or load with the current controls when that call runs, not in the
   next step: the resident step after a reset or a restore no longer reads the bound frame back from the device or
   writes it. Results are unchanged.
+- On `"trainium"` the quick start's camera (`camera.render()` of the page's (320, 240) camera, 16 environments)
+  stopped after 30 s with `NRT_TIMEOUT` (a 142 s launch, not a hang): the batch camera's launch drew all 128 rows
+  of the batch, and every 128-pixel tile picked its flat primitive's normal with one masked copy per primitive
+  (1,191 in the hand) and drew every flat primitive again for an overflow replay. The launch now draws only the
+  Sim's environment rows (2 packs of 8 for 16 environments), looks the normal up with one-hot products on the
+  Tensor engine, and runs the replay as a run-time branch taken only when one of the tile's frames overflowed:
+  the frame takes 5.4 s on a trn2 chip (Vector instructions per pixel 349 to 137, about 75 when no tile
+  overflows); images are unchanged. A batch whose launch would run longer than about 10 s is drawn by several
+  launches of whole packs of 8 environments (the page's camera: one launch per 8), so 128 environments render.
 - On `"trainium"` the cloth program and the cloth couplings compile again, with the same bits as the simulator:
   the cloth gather read its source as (rows, width), which neuronx-cc 2.29 refuses for more than 22 rows
   (`ISA validation failed: PoolBufferLoad`), and kernels embedded read-only constant tables, which the trn2 trace

@@ -90,18 +90,26 @@ def _scene(m, G):
     return model
 
 
-def build_resident(m, G=1):
-    """One device-loop raster executable per physical 128-row batch."""
+def build_resident(m, G=1, rows=128):
+    """One device-loop raster executable per physical 128-row batch, drawing its first ``rows`` rows."""
     from neuron_sim.runtime.resident_plan import Plan, Stage
 
     model = _scene(m, G)
     if not model.ncam:
         return Plan({}, {}, (), {})
-    kernel = raster.build_resident(model, _counter_count(model))
+    from neuron_sim.render.core.raster_device import PART
+    from neuron_sim.runtime.resident_plan import Tensor
+
+    kernel = raster.build_resident(model, _counter_count(model), rows, split=True)
     kernel.segment = BINDING.segment
-    inputs = {name: name for name in kernel.input_names}
+    ports = {name: name for name in kernel.input_names}
+    inputs = {name: name for name in ports if name != PART}
+    auxiliary = {}
+    if PART in ports:
+        # The first pack of each launch of a split batch: given by the launcher, not a field.
+        inputs[PART] = auxiliary[PART] = Tensor((1,), np.int32)
     outputs = {name: 'frame_' + name for name in kernel.writes}
-    stage = Stage(BINDING.segment, kernel, inputs, outputs)
+    stage = Stage(BINDING.segment, kernel, ports, outputs, auxiliary=auxiliary)
     return Plan(inputs, {value: name for name, value in outputs.items()}, (stage,), outputs)
 
 

@@ -220,8 +220,8 @@ def build(model, plan):
         if missing := node.values.keys() - defined:
             raise ValueError(f'{prefix}: undefined values {missing}')
 
-    for name in plan.inputs:
-        specs[name] = _spec(model, name)
+    for name, declaration in plan.inputs.items():
+        specs[name] = _spec(model, declaration if isinstance(declaration, Tensor) else name)
     commits = dict(plan.outputs)
     expand(plan, model, '', {name: name for name in plan.inputs}, commits, ())
     for name, value in commits.items():
