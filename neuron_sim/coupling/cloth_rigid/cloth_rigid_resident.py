@@ -43,7 +43,7 @@ _HISTORY = ('seam_active', 'seam_damage', 'point_force', 'triangle_force', 'exte
 _MOTION = cloth_node_step.BINDING.writes
 _WRITES = tuple('cloth_' + name for name in _HISTORY + _MOTION) + ports.WRITES
 _READS = ('cloth_enabled', 'cloth_material', 'cloth_dt', 'cloth_mass', 'cloth_fixed', 'cloth_seam_edges',
-          'cloth_hinge_id', 'cloth_hinges', 'cloth_active') + ports.READS + _WRITES
+          'cloth_hinge_id', 'cloth_hinges', 'cloth_active', 'cloth_node_id') + ports.READS + _WRITES
 BINDING = Binding('cloth_rigid_resident', tuple(dict.fromkeys(_READS)), _WRITES)
 _BOUNDARY = ('exchange_xpos', 'exchange_xquat', 'exchange_body_velocity', 'exchange_omega')
 STEP = Binding('cloth_rigid_step_trn', ('xipos', 'xquat', 'cvel', 'cdof', 'subtree_com',
@@ -58,7 +58,8 @@ _FLAG = resident.Tensor(())
 def _material(model):
     specs = {name: (rows, width) for name, (rows, width, _) in batch._load_specs(model.binding).items()
              if name not in batch._STATE}
-    specs.update(damping=(model.nnode, 1), reference=(model.nface, 9))
+    specs.update(damping=(model.nnode, 1))
+    specs.update({name: (len(table), 1) for name, table in entry._reference_tables(model).items()})
     for name in entry._FACE:
         specs[name] = (model.nface, 3 if name == 'wind' else 1)
     return specs
@@ -67,7 +68,7 @@ def _material(model):
 def parameters(bound, nenv):
     """Initial resident material ports from cloth_step_entry.bind, in material order."""
     model, params = bound.model
-    values = dict(params, reference=model.reference[model.binding.initial.faces].reshape(model.nface, 9))
+    values = dict(params, **entry._reference_tables(model))
     pieces = []
     for name, (rows, width) in _material(model).items():
         shape = (rows,) if width == 1 else (rows, width)
@@ -169,13 +170,13 @@ def _cloth(model, fields):
         return result
 
     def kernel(cloth_enabled, cloth_material, cloth_dt, cloth_position, cloth_velocity, cloth_count,
-               cloth_fixed, cloth_mass, cloth_face_id, cloth_faces, cloth_seam_edges, cloth_seam_id,
+               cloth_fixed, cloth_mass, cloth_node_id, cloth_face_id, cloth_faces, cloth_seam_edges, cloth_seam_id,
                cloth_seam_active, cloth_seam_damage, cloth_point_force, cloth_triangle_force,
                cloth_external_force, cloth_hinge_id=None, cloth_hinges=None, cloth_active=None,
                cloth_rest_angle=None, cloth_bending_force=None):
         args = (cloth_enabled, cloth_material, cloth_dt, cloth_position, cloth_velocity, cloth_count,
-                cloth_fixed, cloth_mass, cloth_face_id, cloth_faces, cloth_seam_edges, cloth_seam_id,
-                cloth_seam_active, cloth_seam_damage, cloth_point_force, cloth_triangle_force,
+                cloth_fixed, cloth_mass, cloth_node_id, cloth_face_id, cloth_faces, cloth_seam_edges,
+                cloth_seam_id, cloth_seam_active, cloth_seam_damage, cloth_point_force, cloth_triangle_force,
                 cloth_external_force)
         if cloth_hinge_id is not None:
             args = args + (cloth_hinge_id, cloth_hinges, cloth_active, cloth_rest_angle, cloth_bending_force)

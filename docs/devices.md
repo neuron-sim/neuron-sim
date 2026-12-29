@@ -89,7 +89,7 @@ refused when they are attached, with a message that names them. Among them:
 - **cloth**: the step variants (`membrane`, `bending`, `stitch`, `integrator`, `friction_heat`), which run in the
   wired host step, and the terms that write cloth state the step owns (`position`, `mass`, ...); the terms that add
   force to `cloth_applied_force` or write only the optional fields run, the resident batch then carrying those
-  fields;
+  fields (on the simulator such a cloth runs the kernels of the same cloth program, so both give the same bits);
 - **cable**: the advance variants (simulator only), terms that need added state other than
   `cable_node_temperature`, and `cable_plastic_heat`;
 - **coupling**: every term, temperature, variant and slider of a link with a coupling step (the terms of joined

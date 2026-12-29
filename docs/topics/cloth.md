@@ -117,7 +117,9 @@ The cloth topic has no queries. The full list, with the status of each operator:
   `cloth_applied_force` (it adds it to the step and zeroes it, as the host step does) and device memory carries the
   optional fields; a cloth without such a term keeps the plain program and allocates neither.
 - The operators of the terms and variants run on the Sim's device: on cpu their NumPy references, on the
-  simulator and trainium their kernels (the wired step around them runs on the host). `cloth_seam_vent`, a kernel
+  simulator and trainium their kernels. With a term and no variant, the cloth step on the simulator runs the
+  kernels of the trainium cloth program too, on the host's arrays, so the two devices give the same bits; with a
+  variant the wired step runs its NumPy step on the host. `cloth_seam_vent`, a kernel
   without an array-level entry, is built once per slot topology and launched port by port.
   `membrane='tension_field'` runs the `cloth_orthotropic` kernel with `tension_field=True`, which relaxes the
   stress as `cloth_tension_field` does before the forces.
@@ -127,8 +129,8 @@ The cloth topic has no queries. The full list, with the status of each operator:
 ## Examples
 
 - `examples/cloth/hanging_cloth.py`: a square cloth pinned along one edge swings down under the
-  `cloth_mass_load` term, on cpu, the simulator and trainium (on trainium a 5 x 5 vertex sheet: the cloth program
-  keeps an environment per SBUF partition). Run `python examples/cloth/hanging_cloth.py`.
+  `cloth_mass_load` term, an 11 x 11 vertex sheet on cpu, the simulator and trainium. Run
+  `python examples/cloth/hanging_cloth.py`.
 
 ## Limits
 
@@ -136,8 +138,10 @@ The cloth topic has no queries. The full list, with the status of each operator:
 - Float32 only: a float64 scene with cloth is refused.
 - The step is explicit: a stiff or finely meshed cloth needs a small time step (about
   `edge length / sqrt(youngs_modulus / areal_density)` or less).
-- On trainium the cloth program keeps the state of one environment in one SBUF partition: a 5 x 5 vertex sheet
-  fits, a 6 x 6 one is refused at the first step (`CapacityError`; measured on the NKI simulator).
+- On the simulator and trainium the cloth program keeps the state of one environment in one SBUF partition: a
+  flat sheet of up to 18 x 18 vertices (324 vertices, 578 triangles) fits, a 19 x 19 one is refused with
+  `CapacityError` when the program is built (at `scene.build` or the first step; measured on the NKI simulator).
+  A cloth with a step variant runs the host step on the simulator and has no such limit there.
 - `attach=` puts every cloth body of the scene on the cloth-rigid link, which has no weight term: every cloth
   body then needs `weight=False` or zero gravity.
 - Positions of a body can be set on trainium only, for a cloth advanced alone; velocities cannot be set.

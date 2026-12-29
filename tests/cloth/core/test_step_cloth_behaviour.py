@@ -24,6 +24,13 @@ XML = f'''<mujoco><option timestep="{DT}" gravity="0 0 0"/>
 SEGMENT = entry_reference.BINDING.segment
 
 
+def leaves(model):
+    """The kernels the simulator launches for one cloth step of ``model``, per batch of 128 environments: the
+    leaves of the resident cloth program (``cloth_step_entry.build``)."""
+    return [name for name, present in (('cloth_faces', model.nface), ('cloth_history', model.nhinge or model.nseam),
+                                       ('cloth_nodes', True)) if present]
+
+
 def _run(model, initial, launch, steps, **parameters):
     from neuron_sim.runtime import conv as _conv
     from tests.support.kernel_contract_checks import simulator_only
@@ -40,9 +47,11 @@ def _run(model, initial, launch, steps, **parameters):
         equal(value, getattr(initial, name), strict=True)
     original = _conv.Kernel.simulate_batch
     calls = []
+    names = leaves(model)
+    batches = (initial.nenv + 127) // 128
 
     def execute(program, *args):
-        if program.segment != SEGMENT:
+        if program.segment not in names:
             return original(program, *args)
         calls.append(program.segment)
         with patch.object(_conv.Kernel, 'simulate_batch', original):
@@ -59,8 +68,9 @@ def _run(model, initial, launch, steps, **parameters):
         for index in indices:
             assert records[index - 1]['segment'] == 'integrate_euler'
             assert records[index]['kernel_module'] == ops.label('cloth_step_entry', 'kernel')
-            assert [leaf['kernel'] for leaf in records[index]['steps']] == [SEGMENT] * ((initial.nenv + 127) // 128)
-        assert len(calls) == elapsed * ((initial.nenv + 127) // 128)
+            assert [leaf['kernel'] for leaf in records[index]['steps']] == [
+                name for name in names for _ in range(batches)]
+        assert len(calls) == elapsed * batches * len(names)
         rigid = sim.read('time', 'qpos', 'qvel')
         equal(rigid['time'], DT * elapsed)
         equal(rigid['qpos'], velocity * DT * elapsed)

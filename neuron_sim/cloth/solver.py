@@ -5,13 +5,15 @@
 timestep. ``sim.solver('cloth')`` reads the declared fields, writes the optional state fields and, on
 Trainium, writes positions and resets environments.
 
-What can be switched on (``cpu`` and ``simulator`` devices, where the wired step runs on the host; the glue is in
-``neuron_sim/cloth/wiring``). The operators of the terms and variants run on the Sim's device: on ``cpu`` their
-NumPy references, on ``simulator`` and ``trainium`` their kernels. On ``trainium`` the terms that only add force to ``cloth_applied_force`` or write the
-optional fields run too (the load terms, the thermal terms, the chamber and seam terms that write optional fields
-only): the resident cloth program takes the added force and carries the optional fields, both allocated only when a
-selected term needs them. The step variants and the terms that write the cloth state the step owns are refused
-there:
+What can be switched on (``cpu`` and ``simulator`` devices; the glue is in ``neuron_sim/cloth/wiring``). The
+operators of the terms and variants run on the Sim's device: on ``cpu`` their NumPy references, on ``simulator`` and
+``trainium`` their kernels. A step variant runs the wired cloth step on the host. Without one, the step that takes
+the force the terms add to ``cloth_applied_force`` runs the kernels of the resident cloth program: on ``trainium``
+in the resident batch, on ``simulator`` launched on the step's host arrays, so the two give the same bits. On
+``trainium`` the terms that only add force to ``cloth_applied_force`` or write the optional fields run too (the load
+terms, the thermal terms, the chamber and seam terms that write optional fields only): the resident cloth program
+takes the added force and carries the optional fields, both allocated only when a selected term needs them. The
+step variants and the terms that write the cloth state the step owns are refused there:
 
 - ``Options(membrane=...)``: ``'orthotropic'`` (cloth_orthotropic), ``'tension_field'`` (cloth_orthotropic
   through cloth_tension_field), ``'prestress'`` (cloth_prestress), ``'plastic_metric'``
@@ -518,9 +520,10 @@ class Options:
     fields         initial values of the optional state fields the selection declares, by field name:
                    a scalar, an array in material order, or an array with one row per environment.
 
-    A variant other than the default runs in the wired step, on the host, on the cpu and simulator devices. A
-    term that adds force (to ``cloth_applied_force``) runs there in the wired step too, and on trainium in the
-    resident cloth program, which then carries that field; the optional fields of the terms (temperatures,
+    A variant other than the default runs in the wired step, on the host, on the cpu and simulator devices. The
+    force of a term that adds force (to ``cloth_applied_force``) is taken by the cloth step: without a variant that
+    step runs the kernels of the resident cloth program on the simulator and on trainium (which then carries that
+    field in the resident batch) and its NumPy reference on cpu; the optional fields of the terms (temperatures,
     water, gas and the like) are carried in the resident batch on trainium, allocated only when a selected term
     needs them. The terms and the variants run their operators on the Sim's device: on cpu the NumPy references,
     on the simulator and trainium the kernels (``cloth_seam_vent`` built per slot topology and launched port by
@@ -622,10 +625,13 @@ class Options:
             wired = replace(advance.binding, reads=advance.binding.reads + wiring.step,
                             writes=advance.binding.writes + wiring.step)
             # without a step variant the wired step only takes cloth_applied_force, which the resident cloth
-            # program takes too: that program is the trainium form of this step
+            # program takes too: that program is the trainium form of this step, and its leaves, launched on the
+            # host arrays, the simulator form; a step variant runs the wired step on the host
+            variant = bool(wiring.selection)
             advance = replace(advance, binding=wired, implementation=plan.Implementation(
-                wired, run=cloth_step_entry_reference.run, build=_glue.no_kernel,
-                build_resident=None if wiring.selection else _resident_step(advance.material), host=True))
+                wired, run=cloth_step_entry_reference.run,
+                build=_glue.no_kernel if variant else _wired_step(advance.material, advance.binding),
+                build_resident=None if variant else _resident_step(advance.material), host=variant))
         binding = advance.binding
         solver = Solver(sim, self, advance, wiring.uv)
         if sim._device == 'reference' or wiring.config is not None:
@@ -656,6 +662,33 @@ class Options:
             sim._model.cache((_conv.__name__, binding.segment, 1), lambda: _conv.LocalPlan(run))
 
         return Attachment(solver, extensions=(advance,), initial=initial, finish=finish)
+
+
+def _wired_step(material, binding):
+    """The ``build`` of the cloth step that takes ``cloth_applied_force`` (a load term, no step variant) on the
+    simulator: the leaves of the resident cloth program with that field (``cloth_step_entry.build(...,
+    applied=True)``), the kernels the trainium program runs, launched on the step's host arrays. ``binding`` is the
+    plain cloth step's; the optional fields of the terms pass through."""
+
+    def build(model, G=1):
+        # the kernel modules need the kernel toolchain, which only the device step loads
+        from neuron_sim.cloth.core.cloth_batch_state import kernel as cloth_batch_state
+        from neuron_sim.cloth.core.cloth_step_entry import kernel as cloth_step_entry
+        from neuron_sim.runtime import conv as _conv
+
+        program = cloth_step_entry.build(cloth_batch_state.Bound(material), G, applied=True)
+        cloth = material[0]
+        names = cloth_step_state.STATE + cloth_step_state.SCRATCH
+
+        def run(ports, launch):
+            current = cloth.data_class(ports.nenv, ports.dtype, **{name: getattr(ports, name) for name in names})
+            result, applied = program.run(current, launch, applied=getattr(ports, _glue.APPLIED))
+            return ports.replace(**{name: getattr(result, name) for name in binding.writes},
+                                 **{_glue.APPLIED: applied})
+
+        return _conv.LocalPlan(run)
+
+    return build
 
 
 def _resident_step(material):

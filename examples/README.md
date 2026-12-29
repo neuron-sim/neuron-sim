@@ -44,7 +44,7 @@ Each script lists the devices it supports in a `DEVICES` tuple near the top, and
 those. Most run on all three. Two do not: there is no cpu cable step, so `cable/cable_hang.py` runs on
 `simulator` (its default) and `trainium`; `coupling/liquid_and_ball.py` runs on `cpu` only, because the pair tables
 of its SPH pool coupled to a ball do not fit one SBUF partition on the kernel devices. `cloth/hanging_cloth.py`
-runs on all three, with a smaller sheet on `trainium` (its cloth program keeps an environment per partition).
+runs on all three with the same sheet.
 
 ## Optional packages
 

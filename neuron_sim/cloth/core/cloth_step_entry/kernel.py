@@ -22,38 +22,63 @@ def bind(model, **parameters):
     return batch.Bound(host.bind_material(model, **parameters))
 
 
-def _faces(cx, model, nodes):
+def _reference_tables(model):
+    """The material rest shape the face kernels read, float32 columns: ``reference_faces`` (3 F,) the material
+    vertex of each face corner and ``reference_vertices`` (3 V,) the rest position of each material vertex."""
+    return dict(reference_faces=np.asarray(model.binding.initial.faces, np.float32).reshape(-1),
+                reference_vertices=np.asarray(model.reference, np.float32).reshape(-1))
+
+
+def _faces(cx, model, nodes, chunk=None, live=None):
+    """Membrane and air forces of the faces in storage order, summed onto the node slots.
+
+    The face parameters are gathered by ``face_id``, the rest corners through the material face table and the
+    corner states by ``faces`` (``batch._gather``); the corner forces return to the nodes over the material fans
+    (``batch._fan_sums``), so the step needs a few bytes per face and node in a partition, not a face x node
+    table. ``chunk`` evaluates the faces that many at a time (``batch._chunks``); no value changes. ``live``, a
+    (F, 1) material-order mask, scales the moduli and the air density of each face."""
     fields = cx.fields
-    count = model.nface
-    virtual = np.arange(3 * count).reshape(count, 3)
-    order = batch._match(cx, fields['face_id'], batch._index(cx, count))
+    ids = fields['face_id']
     endpoints = batch._flat(cx, fields['faces'])
-    gather = batch._match(cx, endpoints, nodes)
-    scatter = batch._match(cx, nodes, endpoints)
-    cx.fields = {name: batch._take(cx, order, fields[name]) for name in _FACE}
-    cx.fields['reference'] = batch._flat(cx, batch._take(cx, order, fields['reference']), 3)
-    for name in ('position', 'velocity'):
-        cx.fields[name] = batch._take(cx, gather, fields[name])
-    corners = cloth_full_step._membrane(cx, virtual)
-    cx.fields['active'] = cx.binary('fill', fields['density'], 1.)
-    for name in cloth_aero_load.BINDING.writes:
-        cx.fields[name] = cx.temp(3 * count if name == 'node_force' else count, 1 if name in ('area', 'valid') else 3)
-    cloth_aero_load.emit(cx, virtual.tolist())
-    wind = batch._take(cx, scatter, cx.fields['node_force'])
-    membrane = batch._take(cx, scatter, corners)
-    cx.fields = fields
+
+    def emit(start, count):
+        virtual = np.arange(3 * count).reshape(count, 3)
+        part, ends = ids.rows(start, count), endpoints.rows(3 * start, 3 * count)
+        cx.fields = {name: batch._gather(cx, fields[name], part) for name in _FACE}
+        if live is not None:
+            mask = batch._gather(cx, live, part)
+            for name in ('lame_lambda', 'lame_mu', 'density'):
+                cx.issue('mul', cx.fields[name], cx.fields[name], mask)
+            cx.release(mask)
+        corners = batch._flat(cx, batch._gather(cx, fields['reference_faces'], part, 3))
+        cx.fields['reference'] = batch._gather(cx, fields['reference_vertices'], corners, 3)
+        for name in ('position', 'velocity'):
+            cx.fields[name] = batch._gather(cx, fields[name], ends)
+        corners = cloth_full_step._membrane(cx, virtual)
+        cx.fields['active'] = cx.binary('fill', cx.fields['density'], 1.)
+        for name in cloth_aero_load.BINDING.writes:
+            cx.fields[name] = cx.temp(3 * count if name == 'node_force' else count,
+                                      1 if name in ('area', 'valid') else 3)
+        cloth_aero_load.emit(cx, virtual.tolist())
+        air = cx.fields['node_force']
+        cx.fields = fields
+        return dict(corners=corners, air=air)
+
+    outputs = batch._blocks(cx, model.nface, chunk, emit)
+    corners, air = outputs['corners'], outputs['air']
+    wind, membrane = batch._fan_sums(cx, model.binding, 'face', (air, corners), endpoints, ids, nodes)
     return corners, wind, membrane
 
 
-def emit(cx, model):
-    """Gather the current fans before evaluating any load or advancing any node."""
+def emit(cx, model, chunk=None):
+    """Gather the current fans before evaluating any load or advancing any node; ``chunk`` as in ``_faces``."""
     fields = cx.fields
     nodes = batch._index(cx, model.nnode)
     live = batch._prefix(cx, nodes, fields['count'])
-    loads = batch._emit_loads(cx)
+    loads = batch._emit_loads(cx, model.binding, batch._STEP_LOADS, chunk)
     result = {}
     if model.nface:
-        result['triangle_force'], external, membrane = _faces(cx, model, nodes)
+        result['triangle_force'], external, membrane = _faces(cx, model, nodes, chunk)
     else:
         external = cx.binary('fill', fields['position'], 0.)
     if model.nseam:
@@ -87,42 +112,60 @@ def build_resident(m, G=1):
     return cloth_resident.public_plan(plan)
 
 
-def build(m, G=1):
-    """LocalPlan with one fused two-port NKI leaf per physical batch."""
-    model, params = (m if isinstance(m, batch.Bound) else bind(m)).model
+def build(m, G=1, *, applied=False):
+    """LocalPlan of the resident cloth leaves (``cloth_resident.build``), launched on each physical batch.
+
+    The simulator runs the very kernels of the trainium program (faces, history, nodes) on host arrays, so the two
+    devices give the same bits. ``run(data, launch, applied=None)`` advances ``data``; with ``applied`` the plan
+    takes ``cloth_applied_force`` (nenv, nnode, 3), as the wired cloth step does, and ``run`` returns the advanced
+    data and the committed field (zero)."""
+    from neuron_sim.cloth.core import cloth_resident
+
+    bound = m if isinstance(m, batch.Bound) else bind(m)
+    model = bound.model[0]
     if not model.nnode:
         raise ValueError('cloth advancement requires node capacity')
-    specs = batch._load_specs(model.binding)
-    sizes = batch._specs(model.binding)
-    specs.update(count=sizes['count'], mass=sizes['mass'], dt=sizes['mass'], damping=sizes['mass'])
-    constants = dict(params)
-    if model.nface:
-        specs.update(face_id=sizes['face_id'], faces=sizes['faces'], reference=(model.nface, 9, False))
-        constants['reference'] = model.reference[model.binding.initial.faces].reshape(model.nface, 9)
-        for name in _FACE:
-            specs[name] = (model.nface, 3 if name == 'wind' else 1, False)
-    leaf = batch._program(BINDING.segment, G, specs, lambda cx: emit(cx, model), {'seam_active'})
+    plan = cloth_resident.build(bound, G, applied=applied)
+    program = plan.program
 
-    def run(data, launch=None):
+    def run(data, launch=None, applied=None):
         if type(data) is not model.data_class or data.dtype != np.float32 or not data.nenv:
             raise ValueError('expected nonempty float32 data from this cloth binding')
-        values = {}
-        for name, (rows, width, _) in specs.items():
-            if name in constants:
-                shape = (rows, width) if width != 1 else (rows,)
-                values[name] = np.broadcast_to(np.broadcast_to(constants[name], shape), (data.nenv, *shape))
-            else:
-                values[name] = getattr(data, name)
-        packed = batch._pack(specs, values, data.nenv)
+        if (applied is None) == (cloth_resident.APPLIED in plan.binding.reads):
+            raise ValueError('cloth_applied_force is given exactly when the plan is built with applied=True')
         if launch is None:
-            def launch(program, *args):
-                return nki.simulate(program.function)(*args)
-        updates = batch._run(leaf, packed, launch)
+            def launch(kernel, *args):
+                return nki.simulate(kernel.function)(*args)
+        values = {name: getattr(data, name) for name in state.STATE}
+        for name, array in plan.parameters.items():
+            values[name] = np.broadcast_to(array, (data.nenv, *array.shape))
+        if model.nface:
+            values['face_live'] = np.ones((data.nenv, model.nface), np.int32)
+        if applied is not None:
+            values[cloth_resident.APPLIED] = np.asarray(applied, np.float32).reshape(data.position.shape)
+        rows = np.arange(data.nenv + (-data.nenv) % 128).reshape(-1, 128)
+        rows[rows >= data.nenv] = 0
+        for leaf in program.steps:
+            kernel = leaf.kernel
+            parts = {port: [] for port in kernel.writes}
+            for indices in rows:
+                args = tuple(np.ascontiguousarray(values[leaf.inputs[port]][indices], dtype).reshape(shape)
+                             for port, shape, dtype in zip(kernel.input_names, kernel.shapes, kernel.dtypes,
+                                                           strict=True))
+                outputs = launch(kernel, *args)
+                for port, output in zip(kernel.writes, outputs, strict=True):
+                    parts[port].append(np.asarray(output).reshape(128, -1))
+            for port, chunks in parts.items():
+                value = leaf.outputs[port]
+                values[value] = np.concatenate(chunks)[:data.nenv].reshape(data.nenv, *program.specs[value].shape)
         committed = {}
         for name in BINDING.writes:
             old = getattr(data, name)
-            committed[name] = (updates[name].reshape(old.shape).astype(old.dtype, copy=False)
-                               if name in updates else old.copy())
-        return data.replace(**committed)
+            committed[name] = (values[program.commits[name]].reshape(old.shape).astype(old.dtype, copy=False)
+                               if name in program.commits else old.copy())
+        result = data.replace(**committed)
+        if applied is None:
+            return result
+        return result, values[program.commits[cloth_resident.APPLIED]].astype(np.float32, copy=False)
 
     return _conv.LocalPlan(run)
