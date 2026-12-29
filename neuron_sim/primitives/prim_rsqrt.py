@@ -25,9 +25,12 @@ _MIN_NONTINY_SUM = float.fromhex("0x1.4484bep-100")
 
 def emit_rsqrt(cx, x, *, seed=None, steps=2, exact=False):
     """1 / sqrt(x). By default the Scalar-engine table seeds ``steps`` Newton steps, with the GpSimd-engine rsqrt
-    outside [2**-64, 2**64]. ``exact=True`` takes the GpSimd-engine rsqrt everywhere: measured on Trainium2 it is
-    within 1 ulp and correctly rounded for 85% of random inputs and for perfect squares such as 25 and 100, where
-    the table plus two Newton steps is 1 ulp off (74% correctly rounded)."""
+    outside [2**-64, 2**64]. ``exact=True`` takes the GpSimd-engine rsqrt everywhere. It is faithful, not
+    correctly rounded: on Trainium2 (chip day r2, tests/chip/primitives/test_prim_recip.py) every input in [1, 4)
+    is within 1 ulp of the correctly rounded 1 / sqrt(x) and 2,178,435 of those 16,777,216 (13.0%) are 1 ulp off,
+    as are 13% of random normal inputs; perfect squares such as 25 and 100 are exact. The NKI simulator computes
+    float32 ``1 / sqrt(x)`` (two roundings), 1 ulp off for about a quarter of inputs, so the two devices differ by
+    an ulp on some inputs. The table plus two Newton steps is 1 ulp off for 26% (perfect squares included)."""
     if exact:
         if seed is not None:
             raise ValueError("exact=True takes no seed")

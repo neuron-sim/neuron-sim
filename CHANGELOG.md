@@ -192,10 +192,11 @@ release is made.
 
 ### Fixed
 
-- Divisions through `prim_recip.emit_div_rounded` (capsule-capsule contact, `joint_state_delta` velocities, PBD
-  face orientation, sensor clock tick times) now give float32 division's quotient bit for bit with NumPy on
-  `"simulator"` and `"trainium"`, every sign, zero, subnormal, infinite and overflowing case included (a NaN's
-  sign and payload aside); the residual correction it replaces was an ulp off for 12% of random quotients on trn2.
+- Divisions through `prim_recip.emit_div_rounded` (capsule-capsule contact, `joint_state_delta`, sensor clock tick
+  times, PBD frame history, face orientation and compliance switch, `drive_dc_bus`, `drive_power_window`) now give
+  float32 division's quotient bit for bit with NumPy on `"simulator"` and `"trainium"`, every sign, zero,
+  subnormal, infinite and overflowing case included (a NaN's sign and payload aside); the residual correction it
+  replaces was an ulp off for 12% of random quotients on trn2.
 - `pbd_compliance_switch` on `"trainium"` now divides with the float32 quotient: correctly rounded reciprocal,
   exact residual and one correction. The table reciprocal left the warm-start time ratio an ulp or two off, so
   the committed seed missed the step state's exact check (`ValueError: incorrect multiplier seed`).
