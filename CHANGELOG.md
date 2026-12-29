@@ -192,6 +192,14 @@ release is made.
 - The streamed MPM step (`mpm_stream_rows`) did not compile for trn2: its block loops ran inside one
   `nl.no_reorder()` region, where neuronx-cc refuses a runtime loop. Each straight run between the loops and each
   block is now its own ordered region; the simulator results are the same bits.
+- `pbd_face_orientation` on `"trainium"` divides with the float32 quotient the reference takes, so a face whose change
+  reaches exactly minus its multiplier is released to a multiplier of exactly zero; the chip's approximate quotient
+  left it at an ulp of the old multiplier (1.49e-8 for 0.125).
+- PBD frame mode (`Plan(mode='frame')`, also the distance stage of the PBD-rigid coupling) on `"trainium"` now
+  divides with the float32 quotient (correctly rounded reciprocal plus one residual correction) and takes the
+  GpSimd inverse square root, as the reference and the simulator do. The table reciprocal was 1 to 2 ulp off. Where
+  a warm-start seed nearly collapses a free rigid row before the sweeps take its direction, that put the chip 2.2
+  single-value bounds from the float32 reference.
 - A calibrated camera (MJCF `sensorsize` with `focalpixel="120 60"`, for example) was drawn with one pixel pitch
   from its vertical field of view, so a `camprojection` keypoint, which uses both focal lengths as MuJoCo does,
   landed on background (a sphere's centre projected to column 94, drawn at columns 76 to 81). The raster camera
