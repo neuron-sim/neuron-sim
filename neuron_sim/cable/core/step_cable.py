@@ -139,8 +139,8 @@ class Cable:
     replaced since this owner bound it (``_held_target``), so binding a frame from it reads nothing back.
 
     The controls are held on the host, not in a saved state: after a restore, ``set_state``, fork or load
-    (``restored_rows``) the next step binds the restored rows with this owner's controls, on every device
-    (``before_step``).
+    (``restored_rows``), and after ``Sim.reset`` (``reset_rows``), the next step binds those rows with this owner's
+    controls, on every device (``before_step``).
     """
 
     topic = 'cable'
@@ -224,6 +224,15 @@ class Cable:
         marked = self.__dict__.get('_restored')
         self._restored = rows.copy() if marked is None else marked | rows
 
+    def reset_rows(self, ids):
+        """Take in a ``Sim.reset`` of the rows ``ids`` ((n,) int). The reset puts back each row's bound frame as
+        ``Options`` (or ``enable``) bound it, with the controls of that first bind; the controls are this owner's,
+        held on the host, as after a restore, so the next :meth:`before_step` binds those rows with this owner's
+        controls (:meth:`restored_rows`) on every device, and their first step after the reset uses them."""
+        rows = np.zeros(self._sim._data.nenv, bool)
+        rows[np.asarray(ids, np.intp).reshape(-1)] = True
+        self.restored_rows(rows)
+
     @property
     def needs_before_step(self):
         """True when :meth:`before_step` may bind before a step, so ``Sim.step`` runs one step at a time: always on
@@ -249,13 +258,14 @@ class Cable:
         On the host path the rows that stepped since their frame was bound (:meth:`stepped`) get the next frame
         from their last commit, as ``prepare()`` binds it (``bind``: the function that binds, with the
         signature of :meth:`bind`; the solver handle passes its own, which also carries the added fields). After
-        a restore (``restored_rows``) every restored row is bound with this owner's controls: a stepped row by that
-        bind, a row bound and not yet stepped (saved so) by packing the controls of its bound frame again
-        (:meth:`rebind`). On trainium the resident program goes on from its last commit by itself, which equals
-        that bind, so only a restore binds: the bound frame of every row again, with this owner's controls. With
+        a restore (``restored_rows``) or a reset (``reset_rows``) every such row is bound with this owner's
+        controls: a stepped row by that bind, a row bound and not yet stepped (saved so, or reset) by packing the
+        controls of its bound frame again (:meth:`rebind`). On trainium the resident program goes on from its last
+        commit by itself, which equals that bind, so only a restore or a reset binds: the bound frame of every row
+        again, with this owner's controls. With
         :attr:`binds_every_step` a step since the last bind is followed by ``bind`` on trainium as on the host
         path (the rows :meth:`stepped` does not name are ``keep``); it binds the frame of every row again with this
-        owner's controls, restored rows included.
+        owner's controls, and the restored or reset rows, which it keeps, are bound again with them first.
 
         Returns
         -------
@@ -267,6 +277,10 @@ class Cable:
             return False
         if self._frames is not None:
             if self.binds_every_step and self._pending is not self._commit():
+                if restored is not None:
+                    # first, so the rows the bind keeps (not stepped since a reset or a restore) keep their
+                    # frame with this owner's controls
+                    self.rebind(restored)
                 (bind or self.bind)(None, {}, keep=~self.stepped() | self._seeded())
                 return True
             if restored is None:

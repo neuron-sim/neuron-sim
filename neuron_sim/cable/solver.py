@@ -1604,6 +1604,12 @@ class Solver(attach.Solver):
         if self._cable is not None:
             self._cable.restored_rows(rows)
 
+    def reset_rows(self, ids):
+        """Take in a ``Sim.reset`` of the rows ``ids``: the next step binds them with this handle's controls, on
+        every device, as after a restore (``Cable.reset_rows``)."""
+        if self._cable is not None:
+            self._cable.reset_rows(ids)
+
     def before_step(self):
         """Bind the next frame from the last commit when no ``write`` did since the last step; ``Sim.step`` calls
         this before every step (and before the ``before`` terms), so ``sim.step(n)`` advances the cable on every
@@ -1616,7 +1622,8 @@ class Solver(attach.Solver):
         host path: that bind runs the transport, whose ``cable_transported`` the resident program reads; the rows
         that have not stepped since a reset keep their frame there too. After a restore, ``set_state``, fork or load
         the restored rows are bound with this handle's controls on every device, not with the batch controls of the
-        saved state (``Cable.before_step``).
+        saved state, and after ``Sim.reset`` the reset rows, not with the controls of ``Options`` their reset frame
+        was packed with (``Cable.before_step``).
 
         Returns
         -------

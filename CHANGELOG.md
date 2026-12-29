@@ -143,6 +143,20 @@ release is made.
 
 ### Fixed
 
+- A free cable environment reset with `Sim.reset(env_ids)` stepped with other controls on each device: the simulator
+  used the attach-time controls for its first step after the reset and the Sim's current ones after that, trainium
+  the attach-time ones until the next `write` (positions 0.18 apart after two steps). Now, as after a restore, a
+  reset row steps with the Sim's current cable controls from its first step on every device (the same row of a
+  fresh Sim attached with those controls); `step_cable.enable` owners hear the reset too. Bit for bit between the
+  simulator and trainium code whose launches run in the NKI simulator, six reset patterns, both transports;
+  `tests/chip/cable/test_solver_reset_controls.py` has not run on a chip yet.
+- `drive_dc_link` on `"simulator"` and `"trainium"` now refuses what its NumPy reference refuses (a NaN, Inf or
+  negative current on a connected channel, a link voltage outside `[0, voltage_limit]`), so the chain keeps an
+  environment with a non-finite state to itself as on cpu: it keeps its state and gets the standard actuation.
+  Before, the kernel gave that link a full charge (sag 0) and the drive a NaN force, and stepped a sag out of range
+  that cpu refuses. The kernel never mixed environments; the attach-time NaN `torque_constant` that changed every
+  environment's sag is a constant of every environment. Trainium checked on code whose launches run in the NKI
+  simulator; `tests/chip/actuation/test_drive_dc_link_environments.py` has not run on a chip yet.
 - Without the NKI toolchain, attaching render Options with a table (`light_profiles`, `decals`, `texture_tables`)
   to a `"simulator"` Sim raised a bare `ModuleNotFoundError` from the attach-time capacity check. The options now
   attach, as every other selection does without the toolchain, and the first step raises `ns.ops.ToolchainMissing`

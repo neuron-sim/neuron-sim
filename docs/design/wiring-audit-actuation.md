@@ -63,9 +63,35 @@ Measured 2026-12-29 on 9abde988 plus this branch: each member's `check` patched 
 | `current_feedback_range` | a non-finite or float32-overflowing `torque_constant`: the operator reference never takes it; the wiring uses it for the target current, the back EMF and the force | `torque_constant` not finite in float32 (`chain.constant`) | the devices agree: a non-finite back EMF marks every environment's row invalid (code -1, voltage 0, current held), and `actuator_force` and `qfrc_actuator` are ±inf or NaN | **Keep.** One bad value invalidates every environment and puts non-finite forces into the step on every device. |
 | `control_packet_state` | a non-finite `safe_ctrl` (the reference checks its shape and dtype only, `core/control_packet_state/reference.py:36-38`, and selects it on a timeout, `:74`) | `safe_ctrl` not finite (`chain.constant`) | the devices agree: on a timeout, ±inf on a control-limited channel is the ctrlrange bound (the chain's bad-control guard clamps it); NaN, or inf on a channel without a ctrlrange, gives the whole environment zero control (the guard) | **Keep**, though relaxing would not part the devices: the behaviour comes from the bad-control guard, not from the member (NaN on one channel zeroes every channel of the environment), and the bound itself is the explicit way to saturate. Relax only if a "saturate on timeout" spelling with inf is wanted; then document the guard's effect. |
 | `drive_flux_curve` | non-finite `emf_constant` and `torque_constant` (used raw, `drives/drive_flux_curve/reference.py:89`, `:93`); tables that are not finite or not increasing (that environment is marked `bad` and its outputs zeroed, `:77-82`, `:100`) | both (`chain.constant`, `chain.increasing`) | constants: the devices agree; force on that actuator ±inf or NaN, so `qfrc_actuator` non-finite. Tables: the devices agree; only the affected environment(s) get zero force, flux, current and energy and `bad=True` | **Keep** for the constants (non-finite forces). Tables: **keep** too; relaxing would not part the devices (both zero the environment), but a constant table is wrong for the Sim's whole life, so the reference's per-environment fallback only hides a user error behind zero force. Relax only to support per-environment tables of which some are deliberately invalid. |
-| `drive_dc_link` | a NaN `torque_constant` (±inf is already allowed): the operator reference never reads it; the wiring divides by it, and the reference checks currents only on connected channels with `group_id >= 0` (`drives/drive_dc_link/reference.py:54-60`) | NaN `torque_constant` (`chain.constant`, infinities allowed) | unconnected or `group_id = -1`: both identical to valid values. Connected: cpu raises "expected finite nonnegative active currents"; the simulator does not, its force and current in that environment are NaN and the link sag of **every** environment becomes 0 (valid: 41.27, 5.71, 0), so the NaN reaches the other environments | **Keep.** Relaxing gives a cpu error against a simulator NaN that crosses environments. Separate finding, open: the `drive_dc_link` kernel lets a NaN current in one environment change the sag of the others; with the attach check no constant reaches it, but a diverged control or force upstream might (not checked). |
+| `drive_dc_link` | a NaN `torque_constant` (±inf is already allowed): the operator reference never reads it; the wiring divides by it, and the reference checks currents only on connected channels with `group_id >= 0` (`drives/drive_dc_link/reference.py:54-60`) | NaN `torque_constant` (`chain.constant`, infinities allowed) | unconnected or `group_id = -1`: both identical to valid values. Connected: cpu raises "expected finite nonnegative active currents"; the simulator (measured on 38a0cec9) did not, the forces and currents were NaN and the link sag of every environment became 0 (valid: 41.27, 5.71, 0). The constant is one per actuator, shared by every environment, so every environment had a NaN current; the kernel does not mix environments (2026-12-29, `tests/actuation/wiring/test_drive_dc_link_environments.py`). Since then the simulator and trainium refuse as cpu does (`drive_dc_link._refuse`) | **Keep.** Relaxing gives a refusal of the step on every device for a value that is wrong in every environment. Closed, 2026-12-29: the "NaN crosses environments" finding was the shared constant; a NaN current in one environment changes no other one, and a bad environment now gets cpu's result on every device. |
 
 The scratch scripts of this measurement are not part of the repo; each case is the member's wiring test with one constant changed and the check patched out.
+
+## One environment with a NaN
+
+Measured 2026-12-29 with `tests/actuation/wiring/env_isolation.py` on every member of the `test_on_simulator_*` files
+(117, the chain's standard `actuation` included): environment 1 of the member's own wiring test gets NaN in one
+input, the records of every step are compared with the run without it.
+
+- Other environments: none changed, on cpu or on the simulator, bit for bit, in 1,439 cases per device (each float
+  state field of the chain or law on its own, the joint velocity, the `ctrl` and the candidate force the member's
+  `apply` receives). `tests/actuation/wiring/test_env_isolation.py` keeps this (on the simulator with the state
+  fields poisoned together). The `drive_dc_link` finding of the table above was a constant shared by every
+  environment, not a leak.
+- The NaN environment itself: with every state field NaN, or the joint velocity NaN, 35 members give it another
+  result on the simulator than on cpu (beyond the bound of `device_routing`; the other 81 cases agree): on cpu the reference refuses
+  (the chain then keeps the row's state and gives it the standard actuation) or treats the NaN otherwise than the
+  kernel (a clip or a comparison with NaN), on the simulator the kernel takes the value.
+  Drive chain: `actuator_second_order`, `drive_backlash`, `drive_brake_blend`, `drive_dc_bus`, `drive_energy_store`,
+  `drive_fractional_delay`, `drive_inverse_map`, `drive_irregular_clock`, `drive_joint_limits`,
+  `drive_notch_response`, `drive_overload_budget`, `drive_power`, `drive_power_efficiency`, `drive_power_window`,
+  `drive_relay`, `drive_shared_cooling`, `drive_slew` (also as the `actuation` case), `drive_source_polarization`,
+  `drive_thermal_cycles`, `dual_encoder_elastic`. PD laws: `implicit_pd_antiwindup`, `implicit_pd_energy_budget`,
+  `implicit_pd_transfer`, `pd_bimanual`, `pd_constraint_projection`, `pd_coupled_antiwindup`, `pd_elastic_force`,
+  `pd_energy_tank`, `pd_measurement_delay`, `pd_nullspace`, `pd_rank_adaptation`, `pd_replan`, `pd_rotation_slew`,
+  `pd_target_region`, `pd_voltage_envelope`. `drive_dc_link` was one of them; it now refuses on every device
+  (`drive_dc_link._refuse`). Open, for decision: the same for the others (each member's refusals mirrored on the
+  device path), or one rule in the chain for every device.
 
 ## Call sites
 
@@ -101,7 +127,7 @@ The scratch scripts of this measurement are not part of the repo; each case is t
 | `neuron_sim/actuation/wiring/drive_common_shaft.py:51` | `drive_common_shaft` | entry | A | Routed: `ops.run(..., device=device)` (device entry `run`). |
 | `neuron_sim/actuation/wiring/drive_current_slew.py:40` | `drive_current_slew` | ports | B | Port glue: kernel built (cached per shape) and launched with `ops.launch(kernel, device=device, **ports)` on the simulator; outputs mapped back to the fields the wiring read; reference on cpu. |
 | `neuron_sim/actuation/wiring/drive_dc_bus.py:58` | `drive_dc_bus` | entry | A | Routed: `ops.run(..., device=device)` (device entry `run`). |
-| `neuron_sim/actuation/wiring/drive_dc_link.py:56` | `drive_dc_link` | entry | A | Routed: `ops.run(..., device=device)` (device entry `run`). |
+| `neuron_sim/actuation/wiring/drive_dc_link.py:91` | `drive_dc_link` | entry | A | Routed: `ops.run(..., device=device)` (device entry `run`); on the simulator and trainium the reference's refusals are made first (`_refuse`). |
 | `neuron_sim/actuation/wiring/drive_electrothermal.py:51` | `drive_electrothermal` | prepared | A | Routed through `chain.run` (`ops.run`: bind, build, simulate; outputs by name). |
 | `neuron_sim/actuation/wiring/drive_end_cushion.py:33` | `drive_end_cushion` | entry | A | Routed: `ops.run(..., device=device)` (device entry `run`). |
 | `neuron_sim/actuation/wiring/drive_energy_store.py:49` | `drive_energy_store` | ports | B | Port glue: the kernel module's `bind`, build cached per (nu, nv, groups); axis speeds `moment @ qvel` formed on the host as the kernel tests do. |

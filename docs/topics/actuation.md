@@ -210,8 +210,12 @@ runs the NKI kernels in the NKI simulator and `"trainium"` on a NeuronCore. See 
   the batch because some rows hold a non-finite state, those rows get the standard actuation outputs (under
   a PD law: the forces ordinary actuation gave them) and keep their operator state. The other rows run as
   without them. The non-finite value stays in its own row, so a batch can reset that environment. On
-  `"simulator"` a member whose kernel does not refuse the batch gives the diverged row the kernel's output; the
-  other rows are those of a run without it.
+  `"simulator"` and `"trainium"` a member whose kernel does not refuse the batch gives the diverged row the
+  kernel's output; the other rows are those of a run without it, bit for bit (checked on cpu and the simulator
+  for every member, with a NaN in each state field, the joint velocity, the control and the force:
+  `tests/actuation/wiring/test_env_isolation.py`). `drive_dc_link` refuses there what its reference refuses on
+  cpu (a non-finite or negative current on a connected channel, a link voltage outside `[0, voltage_limit]`), so
+  its diverged row gets cpu's result on every device.
 - `general_actuator_restart` and `implicit_pd_restart` work on a host batch only; `"trainium"` raises.
 - `drive_wakeup` is accepted on every device.
 
