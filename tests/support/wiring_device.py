@@ -6,7 +6,10 @@ their NumPy references and kernel builds. On exit it asserts, per operator:
 
 - the operator ran through ``ops.run`` on the Sim's device (every recorded call has ``device='sim'``);
 - its default NumPy reference was never called;
-- its kernel was built or launched (``build`` called, or a kernel of its unit launched through ``nki.simulate``).
+- its kernel was built or launched (``build`` called, or a kernel of its unit launched: through ``nki.simulate``, or
+  through ``executor.launch``, the body of ``Kernel.simulate_batch`` on every device, which on trainium runs the
+  compiled program without ``nki.simulate``). A kernel the operator built once and keeps (``cloth_mass_load``) is
+  built in no later block, so only its launch shows that it ran.
 
 ``agree(name, call, bound=...)`` then checks one recorded call: running the kernel again on the same arguments
 gives the same result (the written field is the kernel's), and the NumPy reference on those arguments agrees with
@@ -51,6 +54,7 @@ class Record:
 @contextmanager
 def routed(names, device='sim'):
     """Record the ``ops.run`` calls of ``names`` in the block and check they ran their kernels on ``device``."""
+    from neuron_sim.runtime import executor
     from tests.support.chip_rerun import _function_module
     from tests.support.kernel_contract_checks import launches
 
@@ -81,6 +85,14 @@ def routed(names, device='sim'):
             counters[unit] = (numpy, build, kernel.__name__.rpartition('.')[0])
         stack.enter_context(mock.patch.object(ops, 'run', launch))
         launched = stack.enter_context(launches())
+        device_launch = executor.launch
+
+        def kernel_launch(kernel, *args):
+            # every Kernel.simulate_batch, on trainium too, where no nki.simulate is called
+            launched.append(kernel.function)
+            return device_launch(kernel, *args)
+
+        stack.enter_context(mock.patch.object(executor, 'launch', kernel_launch))
         yield record
     record.launches = [_function_module(function) or '' for function in launched]
     for unit, (numpy, build, package) in counters.items():

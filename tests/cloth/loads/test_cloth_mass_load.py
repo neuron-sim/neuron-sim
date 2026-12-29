@@ -347,3 +347,31 @@ def test_weight_term_compiles_once_on_trainium():
             sim, _ = sheet('trainium', 5)
             sim.step(3)
     assert compiled.count('cloth_mass_load') == 1, compiled
+
+
+@pytest.mark.simulator
+def test_routed_sees_the_device_launch_of_a_kept_kernel():
+    """``wiring_device.routed`` proves that the weight term ran its kernel on trainium by the launch alone: the
+    kernel is built once per mesh, so a later step builds nothing, and on a chip the launch runs the compiled
+    program without ``nki.simulate``. Here the stand-in runtime does the same (it runs the NKI simulator through
+    a function the block does not watch), so only ``executor.launch`` can show the launch."""
+    from unittest.mock import patch
+
+    import nki
+
+    from tests.api.deformables.test_trainium_materials import _cloth
+    from tests.support import simulated_trainium
+    from tests.support.wiring_device import routed
+
+    unwatched = nki.simulate
+
+    def chip(kernel, args):
+        return unwatched(kernel.function)(*args)
+
+    with simulated_trainium.trainium(), patch.object(simulated_trainium, 'simulate', chip):
+        sim, _ = _cloth('trainium')
+        sim.step()
+        with routed(['cloth_mass_load'], device='trn') as record:
+            sim.step()
+    assert record.builds['cloth_mass_load'] == 0
+    assert any(module.startswith('neuron_sim.cloth.loads.cloth_mass_load') for module in record.launches)
