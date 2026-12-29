@@ -4,6 +4,7 @@ A file saved from one Sim restores into a Sim built anew from the same model and
 """
 
 import threading
+from contextlib import contextmanager
 from copy import deepcopy
 from functools import partial
 
@@ -123,3 +124,103 @@ def test_a_value_with_no_stable_description_is_refused():
     loop['self'] = loop
     with pytest.raises(ValueError, match='refers to itself'):
         checkpoint._stable('loop', loop)
+
+
+SLIDER = '''<mujoco><option gravity="0 0 0" timestep=".002"/><worldbody><body>
+  <joint type="slide" axis="0 1 0"/><geom size=".1" mass="1"/>
+</body></worldbody></mujoco>'''
+# 'simulated-trn': the trainium code with its launches in the NKI simulator (tests/support/simulated_trainium.py).
+DEVICES = ['reference', pytest.param('sim', marks=pytest.mark.simulator),
+           pytest.param('simulated-trn', marks=pytest.mark.simulator), pytest.param('trn', marks=pytest.mark.chip)]
+
+
+@contextmanager
+def _device(name):
+    """Yield the device to build Sims on; 'simulated-trn' is trainium inside ``simulated_trainium.trainium()``."""
+    if name != 'simulated-trn':
+        yield name
+        return
+    from tests.support.simulated_trainium import trainium
+
+    with trainium():
+        yield 'trn'
+
+
+def _pushed(fy, device='reference', *, given=tuple):
+    """A slider pushed along y by ``fy`` newtons for ten steps by a ``disturbance_event`` term built from ``given``."""
+    import neuron_sim as ns
+
+    push = ns.ops.Use('disturbance_event', start=given((0,)), stop=given((10,)), body_id=given((1,)),
+                      local_pos=given(((0., 0., 0.),)), force=given(((0., fy, 0.),)), torque=given(((0., 0., 0.),)))
+    return ns.Sim(SLIDER, nenv=2, device=device, options=[ns.rigid.Options(terms=[push])])
+
+
+def _state(sim):
+    return sim.read('time', 'qpos', 'qvel', 'xfrc_applied')
+
+
+@pytest.mark.parametrize('device', DEVICES)
+def test_equal_terms_built_apart_replay_the_same(device):
+    """Equal term constants, given as tuples in one Sim and as arrays in the other: the snapshots are equal, the
+    restore is accepted and both Sims step the same, bit for bit."""
+    with _device(device) as device:
+        source, target = _pushed(1., device), _pushed(1., device, given=np.asarray)
+        assert source.get_state().to_bytes() == target.get_state().to_bytes()
+        source.step(2)
+        target.set_state(source.get_state())
+        for sim in (source, target):
+            sim.step()
+        for name, value in _state(source).items():
+            assert_array_equal(_state(target)[name], value, strict=True)
+
+
+@pytest.mark.parametrize('device', DEVICES)
+def test_opposite_term_forces_are_refused(device):
+    """A snapshot of a Sim pushed the other way is refused before any row changes: the state guide's rule that
+    a restore needs the same attached Options covers the constants of the terms."""
+    from neuron_sim.errors import StateError
+
+    with _device(device) as device:
+        source, target = _pushed(1., device), _pushed(-1., device)
+        state = source.get_state()
+        assert state.to_bytes() != target.get_state().to_bytes()
+        target.step()
+        before = _state(target)
+        with pytest.raises(StateError, match='constants of term disturbance_event differ'):
+            target.set_state(state)
+        for name, value in _state(target).items():
+            assert_array_equal(value, before[name], strict=True)
+        target.step()
+        assert (target.read('qvel')['qvel'][:, 0] < 0).all()
+
+
+def test_configure_counts_in_the_check(tmp_path):
+    """The record holds the effective constants: those of attach with every configure() applied."""
+    from neuron_sim.errors import StateError
+
+    source = _pushed(1.)
+    source.configure('disturbance_event', force=((0., -1., 0.),))
+    path = tmp_path / 'state.bin'
+    source.save(path)
+    with pytest.raises(StateError, match='constants of term disturbance_event differ'):
+        _pushed(1.).restore(path)
+    _pushed(-1.).restore(path)
+    reconfigured = _pushed(2.)
+    reconfigured.configure('disturbance_event', force=[[0, -1, 0]])
+    reconfigured.restore(path)
+    branch = source.fork(path)
+    for sim in (source, reconfigured, branch):
+        sim.step()
+    for sim in (reconfigured, branch):
+        assert_array_equal(sim.read('qvel')['qvel'], source.read('qvel')['qvel'], strict=True)
+
+
+def test_other_terms_are_refused(tmp_path):
+    from neuron_sim.errors import StateError
+
+    plain = Sim(SLIDER, 2, 'reference')
+    pushed = _pushed(1.)
+    with pytest.raises(StateError, match=r'saved disturbance_event \(before\), this Sim none'):
+        plain.set_state(pushed.get_state())
+    with pytest.raises(StateError, match=r'saved none, this Sim disturbance_event \(before\)'):
+        pushed.set_state(plain.get_state())

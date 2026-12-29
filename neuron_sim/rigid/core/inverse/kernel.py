@@ -2,6 +2,7 @@
 
 from math import prod
 
+import numpy as np
 import nki
 import nki.isa as nisa
 import nki.language as nl
@@ -13,7 +14,10 @@ from neuron_sim.primitives.vector_math.kernel import emit_mul_m
 from neuron_sim.rigid.core.solve_m.kernel import emit_solve
 from neuron_sim.rigid.core.factor_m.static import diagonal_addresses
 from neuron_sim.rigid.integrators.integrate_implicit.static import implicit_tables
-from neuron_sim.rigid.core.inverse.static import BINDING, check_options, euler_damping
+from neuron_sim.rigid.core.inverse.static import BINDING, CONSTRAINT_READS, check_options, constrained, euler_damping
+from neuron_sim.runtime.layout_constraint import make_constraint_layout
+from neuron_sim.runtime.layout_contact import make_contact_layout
+from neuron_sim.solver.core.solver_common import kernel as objective
 from neuron_sim.types import DisableBit, EnableBit, IntegratorType
 
 
@@ -64,13 +68,32 @@ def _free_product(cx, block, lookup, scaled, step, force):
         cx.release(tile)
 
 
+def _constraint_force(cx, model, acceleration):
+    """The constraint reaction at ``acceleration``, as the reference's ``constraint_force``: the solver
+    objective's update of the forward pass's rows, a caller-owned tile. Needs ``constrained(model)``."""
+    fields = cx.fields
+    rows = dict(fields, qacc=acceleration)
+    context = objective.emit_init_context(cx, model, rows)
+    force = context.pop('qfrc_constraint')
+    for tile in context.values():
+        cx.release(tile)
+    return force
+
+
 def emit(cx, model, constants=()):
+    """qfrc_inverse = qfrc_bias + M qacc' - qfrc_passive - qfrc_constraint, qacc' the continuous acceleration.
+
+    With constraint rows, qfrc_constraint is the reaction at qacc' (``_constraint_force``), evaluated after the
+    other terms are summed so that their tiles are free; without rows it is the prepared field.
+    """
     mode = _mode(model)
     if not model.nv:
         return
     fields = cx.fields
     mass, acceleration = fields['M'], fields['qacc']
     step = float(model.opt.timestep)
+    rows = constrained(model)
+    converted = None
     if mode == 'implicitfast':
         cx.model = model
         _, _, actuators, blocks = implicit_tables(model)
@@ -85,7 +108,7 @@ def emit(cx, model, constants=()):
         cx.release(scaled)
         emit_solve(cx, fields['qLD'], fields['qLDiagInv'], rhs, rhs)
         force = emit_mul_m(cx, model, mass, rhs)
-        cx.release(rhs)
+        converted = rhs
     elif mode == 'euler':
         effective = cx.binary('copy', mass)
         for address, damping in zip(diagonal_addresses(model), model.dof_damping, strict=True):
@@ -94,13 +117,28 @@ def emit(cx, model, constants=()):
                 cx.issue('offset', diagonal, diagonal, step * float(damping))
         force = emit_mul_m(cx, model, effective, acceleration)
         cx.release(effective)
+        if rows:
+            # The reaction needs the continuous acceleration itself: M^-1 (M + h D) qacc.
+            cx.model = model
+            converted = cx.binary('copy', force)
+            emit_solve(cx, fields['qLD'], fields['qLDiagInv'], converted, converted)
     else:
         force = emit_mul_m(cx, model, mass, acceleration)
     result = fields['qfrc_inverse']
     cx.issue('add', result, fields['qfrc_bias'], force)
     cx.release(force)
     cx.issue('sub', result, result, fields['qfrc_passive'])
-    cx.issue('sub', result, result, fields['qfrc_constraint'])
+    if rows:
+        # The summed inputs are dead from here: their SBUF goes to the constraint rows' working set.
+        cx.release(fields['qfrc_bias'])
+        cx.release(fields['qfrc_passive'])
+        reaction = _constraint_force(cx, model, acceleration if converted is None else converted)
+        cx.issue('sub', result, result, reaction)
+        cx.release(reaction)
+    else:
+        cx.issue('sub', result, result, fields['qfrc_constraint'])
+    if converted is not None:
+        cx.release(converted)
 
 
 def _build(model, group):
@@ -108,6 +146,17 @@ def _build(model, group):
     cx = conv.Context(group)
     specs = layout.table(model)
     needed = set(BINDING.reads[:5])
+    sizes = {}
+    if constrained(model):
+        # The reaction at the requested acceleration replaces the forward pass's qfrc_constraint.
+        needed.discard('qfrc_constraint')
+        needed.update(CONSTRAINT_READS)
+        rows = make_constraint_layout(model).nefc_max
+        sizes.update(dict.fromkeys(('efc_aref', 'efc_D', 'efc_active', 'efc_frictionloss'), (rows, 1)))
+        sizes.update(efc_J=(rows, model.nv), contact_friction=(len(make_contact_layout(model).contact_dim), 5),
+                     qacc_smooth=(model.nv, 1), qfrc_smooth=(model.nv, 1))
+        if mode == 'euler':
+            needed.update(('qLD', 'qLDiagInv'))
     if mode == 'implicitfast' and model.nv:
         _, _, actuators, blocks = implicit_tables(model)
         needed.update(('qLD', 'qLDiagInv'))
@@ -117,20 +166,23 @@ def _build(model, group):
             needed.update(('ctrl', 'act', 'act_dot', 'actuator_moment', 'actuator_force', 'qfrc_actuator'))
         if not model.opt.disableflags & DisableBit.DAMPER and model.tendon_damping.any():
             needed.add('ten_J')
-    inputs = {}
+    inputs, dtypes = {}, []
     for name in BINDING.reads:
         if name not in needed:
             continue
         shape = layout.tile_shape(specs[name], model, group)
         if all(shape) and model.nv:
             inputs[name] = shape
-            cx.fields[name] = cx.temp(shape[2], prod(shape[3:]))
+            dtype = nl.int32 if name == 'efc_active' else nl.float32
+            dtypes.append(np.int32 if name == 'efc_active' else np.float32)
+            cx.fields[name] = cx.temp(*sizes.get(name, (shape[2], prod(shape[3:]))), dtype)
+    sources = tuple(cx.fields[name].slot for name in inputs)
     output = cx.temp(max(1, model.nv), 1)
     cx.fields['qfrc_inverse'] = output
     emit(cx, model)
     if not model.nv:
         cx.issue('fill', output, output, 0.)
-    shapes, ops = tuple(cx.shapes), tuple(cx.ops)
+    shapes, types, ops = tuple(cx.shapes), tuple(cx.dtypes), tuple(cx.ops)
     destination = output.slot
     output_shape = shapes[destination][:3]
     count = len(inputs)
@@ -140,19 +192,23 @@ def _build(model, group):
     def inverse_kernel(first=None, second=None, third=None, fourth=None, fifth=None, sixth=None, seventh=None,
                        eighth=None, ninth=None, tenth=None, eleventh=None, twelfth=None, thirteenth=None,
                        fourteenth=None, fifteenth=None, sixteenth=None, seventeenth=None, eighteenth=None,
-                       nineteenth=None):
+                       nineteenth=None, twentieth=None, twenty_first=None, twenty_second=None, twenty_third=None,
+                       twenty_fourth=None, twenty_fifth=None, twenty_sixth=None, twenty_seventh=None):
         fields = (first, second, third, fourth, fifth, sixth, seventh, eighth, ninth, tenth, eleventh, twelfth,
-                  thirteenth, fourteenth, fifteenth, sixteenth, seventeenth, eighteenth, nineteenth)
-        slots = [nl.ndarray(shape, dtype=nl.float32, buffer=nl.sbuf) for shape in shapes]
-        for index in range(count):
-            nisa.dma_copy(dst=slots[index], src=fields[index].reshape(shapes[index]))
-        conv.execute_ops(slots, ops)
+                  thirteenth, fourteenth, fifteenth, sixteenth, seventeenth, eighteenth, nineteenth, twentieth,
+                  twenty_first, twenty_second, twenty_third, twenty_fourth, twenty_fifth, twenty_sixth,
+                  twenty_seventh)
+        slots = [nl.ndarray(shape, dtype=types[index], buffer=nl.sbuf) if shape[2] and shape[3] else None
+                 for index, shape in enumerate(shapes)]
+        for index, slot in enumerate(sources):
+            nisa.dma_copy(dst=slots[slot], src=fields[index].reshape(shapes[slot]))
+        objective.execute_ops(slots, ops)
         result = nl.ndarray(output_shape, dtype=nl.float32, buffer=nl.shared_hbm)
         nisa.dma_copy(dst=result, src=slots[destination].reshape(output_shape))
         return result
 
     return conv.Kernel(BINDING.segment, BINDING.reads, BINDING.writes, group, cx.instructions, cx.peak,
-                       inverse_kernel, tuple(inputs.values()), input_names=tuple(inputs),
+                       inverse_kernel, tuple(inputs.values()), tuple(dtypes), input_names=tuple(inputs),
                        output_names=BINDING.writes if model.nv else ('_empty',))
 
 

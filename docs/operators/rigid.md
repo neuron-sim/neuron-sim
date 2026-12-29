@@ -24,7 +24,7 @@ The operators whose units live under `neuron_sim/rigid/` (`neuron_sim/rigid/solv
 | `integrate_euler` | Semi-implicit Euler step of position, velocity, activation and time with implicit DoF damping. | verified on Trainium | in the step: `Options(integrator='euler')` |
 | `integrate_implicit` | Implicitfast integration with actuator and damping derivatives and standalone free-body solves. | verified on Trainium | in the step: `Options(integrator='implicitfast')` |
 | `integrate_rk4` | Fourth-order Runge-Kutta step from an evaluated forward state on the joint configuration manifold. | verified on Trainium | in the step: `Options(integrator='rk4')` |
-| `inverse` | Inverse-dynamics force assembly, with the discrete-time acceleration conversion. | verified on Trainium | `sim.query("inverse")` |
+| `inverse` | Inverse-dynamics force assembly, with the discrete-time acceleration conversion and the constraint reaction at the requested acceleration. | verified on Trainium | `sim.query("inverse")` |
 | `kinematics` | Forward kinematics of bodies, inertial frames, joint anchors and axes, geoms and sites. | verified on Trainium | in the step |
 | `noninertial_frame_load` | Fictitious translation, centrifugal, Coriolis and Euler loads on bodies in a moving frame. | verified on Trainium | term, before the step: `Options(terms=[ns.ops.Use("noninertial_frame_load", acceleration=..., omega=..., alpha=...)])` |
 | `passive` | Joint, tendon and body passive loads in generalized coordinates. | verified on Trainium | in the step |

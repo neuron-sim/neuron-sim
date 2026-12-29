@@ -141,6 +141,9 @@ is a way. The topic and guide pages give more detail.
   launch in the NKI simulator, not yet on a chip. The tools `general_actuator_restart` and
   `implicit_pd_restart` refuse trainium: they read and write a host batch.
 - An explicit actuator channel delays by at most 64 steps; an MLP drive has 1 to 32 hidden units.
+- Inverse dynamics (`sim.query("inverse")`) on trainium refuses a model with constraint rows (joint limits,
+  contacts, equalities, friction loss), tendon armature or `INVDISCRETE` with a `NotImplementedError`; the
+  cpu and simulator devices evaluate the constraint reaction at the requested acceleration.
 - Inverse kinematics moves hinge and slide joints only; a ball or free dof raises `ns.errors.ControlError`.
 - Inverse kinematics on trainium needs one environment per partition (`ns.envs_per_partition` 1). The state
   comes back exactly, and the derived fields (body poses, contacts, sensor values, forces) are recomputed by
@@ -342,8 +345,10 @@ Path tracer:
 
 ## State, resets and randomisation
 
-- A saved state holds no model. It is restored into a Sim with the same model, dtype and attached Options.
-  `remap=True` restores into a model whose named elements were re-ordered, for the integration state only.
+- A saved state holds no model. It is restored into a Sim with the same model, dtype and attached Options,
+  including the terms with their constants as `sim.configure` left them. `remap=True` restores into a model
+  whose named elements were re-ordered, for the integration state only. A state saved by 0.1.0 from a Sim with
+  terms does not restore: it does not record their constants; save it again.
 - A model with MuJoCo history or userdata (sensor delays, `<size nuserdata>`) cannot be saved or restored. On
   trainium, `sim.warmup()` (and so `scene.build`) then skips its warm-up with a warning, and the first step
   compiles the step program.

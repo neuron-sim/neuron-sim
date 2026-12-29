@@ -207,7 +207,9 @@ def inverse_dynamics(sim, qacc):
     Raises
     ------
     NotImplementedError
-        The Sim is not on trainium, or the model has tendon armature, constraints or ``INVDISCRETE``.
+        The Sim is not on trainium, or the model has tendon armature, constraint rows (joint limits, contacts,
+        equalities, friction loss) or ``INVDISCRETE``; the message names which. The cpu and simulator devices
+        evaluate the constraint reaction at the requested acceleration.
     UnsupportedSettingError
         The state is split across cores (``ns.shards``) or packed several environments per partition
         (``ns.envs_per_partition``); also a NotImplementedError.
@@ -230,9 +232,14 @@ def inverse_dynamics(sim, qacc):
         raise NotImplementedError('inverse_dynamics requires Trainium')
     _single_partition(data)
     model = sim._model
-    if (np.any(model.tendon_armature) or model.opt.enableflags & EnableBit.INVDISCRETE
-            or plan._constraint_slots(model, missing_solve=False)[1]):
-        raise NotImplementedError('expected continuous unconstrained dynamics without tendon armature')
+    reasons = [reason for reason, present in (
+        ('constraint rows (joint limits, contacts, equalities or friction loss), whose reaction depends on '
+         'the requested acceleration', plan._constraint_slots(model, missing_solve=False)[1]),
+        ('tendon armature', np.any(model.tendon_armature)),
+        ('INVDISCRETE', model.opt.enableflags & EnableBit.INVDISCRETE)) if present]
+    if reasons:
+        raise NotImplementedError(f'inverse dynamics on trainium needs continuous dynamics without constraint rows '
+                                  f'or tendon armature; this model has {", ".join(reasons)}')
     if not isinstance(qacc, np.ndarray) or qacc.dtype != data.dtype:
         raise TypeError('qacc must be a float32 array')
     if qacc.shape != (data.nenv, model.nv):

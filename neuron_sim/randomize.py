@@ -579,8 +579,9 @@ def redistribute(sim: Sim, bodies: Sequence[str | int], delta: Any, *, lower: An
     Needs ``ns.rigid.Options(body_override=True)`` attached. The requested change ``delta`` is projected
     onto the closest change that keeps the group's total mass, stays within the bounds and, with
     ``preserve_com``, keeps the group's centre of mass. Each body's inertia scales with its mass; centres of
-    mass do not move. The bodies start from the model's own values on every given row; other bodies are not
-    changed.
+    mass do not move. The bodies start from the model's own values on every given row (mass, inertia and
+    centre of mass: an earlier :func:`com` or :func:`payload` offset on them is replaced by the model's
+    ``body_ipos``, also in the reset values with ``persist``); other bodies are not changed.
 
     Parameters
     ----------
@@ -605,7 +606,7 @@ def redistribute(sim: Sim, bodies: Sequence[str | int], delta: Any, *, lower: An
     Returns
     -------
     dict of str to numpy.ndarray
-        The new rows of ``body_mass`` and ``body_inertia``.
+        The new rows of ``body_mass`` and ``body_inertia`` (``body_ipos`` of the group is the model's).
 
     Raises
     ------
@@ -670,11 +671,16 @@ def redistribute(sim: Sim, bodies: Sequence[str | int], delta: Any, *, lower: An
         raise InvalidArgumentError(f'redistribute: {error}') from None
     _refuse_bad('redistribute', ids, bad, 'no feasible redistribution')
     values = {}
-    for name in ('body_mass', 'body_inertia'):
+    for name in ('body_mass', 'body_ipos', 'body_inertia'):
         full = np.broadcast_to(base[name], (nenv, *base[name].shape)).copy()
-        full[:, columns] = result[name]
+        if name in result:
+            full[:, columns] = result[name]
         values[name] = full
-    return _commit(sim, handle, ids, columns, values, persist)
+    # The group's bodies start from the model's values, their centres of mass too (``body_ipos`` stays the
+    # model's): an earlier com draw on them is replaced, so the centre kept is the model's, before and after
+    # a reset.
+    rows = _commit(sim, handle, ids, columns, values, persist)
+    return {name: rows[name] for name in ('body_mass', 'body_inertia')}
 
 
 # -------------------------------------------------------------------------------------- material, stream

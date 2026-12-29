@@ -66,6 +66,10 @@ Rules:
 
 - Restoring needs a Sim built from the same model, with the same dtype and the same attached Options.
   Anything else raises `ns.errors.StateError`, with a message that says what must match.
+- The terms of the Options (`Options(terms=...)`, such as `disturbance_event`) are part of that: the same terms
+  in the same order with the same effective constants, those given at attach with every `sim.configure` applied
+  since. A state saved with other constants (an opposite force, say) is refused. To branch with other constants,
+  restore into a Sim with the saved ones, then call `configure`.
 - A model with MuJoCo `history` or `userdata` cannot be saved or restored (`StateError`).
 - Nothing changes when `restore` or `set_state` raises.
 - A missing file raises `FileNotFoundError`.
@@ -368,13 +372,15 @@ Rules of the body functions:
 
 - Each call starts from the model's own body values, so calls never add up: a call replaces the bodies it
   touches on the rows it is given and leaves every other body and row as it is. To change several
-  quantities of one body, give them in one call.
+  quantities of one body, give them in one call. `redistribute` writes mass and inertia and puts the
+  group's centres of mass back to the model's (`body_ipos`), so the centre it keeps is the model's, also
+  after a reset.
 - With `persist=True` (the default) the written rows also become what `sim.reset` restores for those rows.
   With `persist=False` the reset values stay those at attach, or those of the last call with `persist=True`.
 - A draw that gives a non-physical body (a mass or scale that is not positive) raises
   `InvalidArgumentError`, names the rows and writes nothing.
 - They return the new rows of `body_mass`, `body_ipos` and `body_inertia` (`redistribute`: `body_mass` and
-  `body_inertia`).
+  `body_inertia`; its bodies' `body_ipos` are the model's).
 
 `material` only returns the tables. `apply_material` installs them in the step, through the step switch
 below, which must be attached with a material range (`friction`, `solref` or `solimp`). To use your own
