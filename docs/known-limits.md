@@ -322,9 +322,9 @@ is a way. The topic and guide pages give more detail.
   Sim raises `ns.ops.DeviceUnavailable`. On `"cpu"`, `sim.tool("render_pose")` gives every world pose.
 - On the simulator and trainium the shadow maps (`shadow_map` other than `"ray"`), `spotlight="shadow_map"` and
   the `projector_light` term launch their kernels at any `shadow_size` (64 to 2048 checked). No partition holds a
-  whole map: the depth pass renders bands of map rows (at 256 x 256, up to 90 rows of 12 triangles per partition;
-  larger meshes are split into triangle chunks, joined by nearest depth), and the shading kernels fetch the texels
-  their pixels sample between launches. Each shading kernel launches twice per tile of pixels (`soft_shadow`
+  whole map: the depth pass renders bands of map rows, each from only the triangles that can cover it, in chunks
+  of a quarter of the scene's triangles joined by nearest depth, and the shading kernels fetch the texels their
+  pixels sample between launches. Each shading kernel launches twice per tile of pixels (`soft_shadow`
   three times), and the maps travel through the host: on trainium the shadow step with a map runs on the host
   between the resident passes. The NKI simulator is slow at this: one step of a 16 x 12 frame with a 256 map takes
   about 15 s; use small images and few lights there.

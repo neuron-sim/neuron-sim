@@ -102,13 +102,14 @@ class _FrameKernel(_conv.Kernel):
         return ShadowFrame(frame, ids, position, valid, *outputs)
 
 
-def _build(model, group):
+def _build(model, group, lanes=None):
     poses = camlight.build(model, group)
     image = raster.build(model, group)
+    lanes = group if lanes is None else lanes
     tiles, directions = pixels(model)
     rays = np.empty((model.ncam, tiles.valid.sum(), 3), np.float32)
     rays[:, tiles.indices[tiles.valid]] = directions[:, tiles.valid]
-    cx = _conv.Context(group)
+    cx = _conv.Context(lanes)
     count = max(1, model.ngeom)
     inputs = ('geom_xpos', 'geom_xmat', 'cam_xpos', 'cam_xmat', 'pixel', 'depth', 'geomid', 'source', 'mode')
     outputs = ('pnt', 'surface', *shadow_visibility.BINDING.writes)
@@ -134,7 +135,7 @@ def _build(model, group):
         return tuple(results)
 
     dtypes = tuple(np.int32 if name == 'geomid' else np.float32 for name in inputs)
-    built = _FrameKernel(BINDING.segment, BINDING.reads, BINDING.writes, group, cx.instructions,
+    built = _FrameKernel(BINDING.segment, BINDING.reads, BINDING.writes, lanes, cx.instructions,
                          max(poses.sbuf_peak, image.sbuf_peak, cx.slot_bytes), kernel, shapes[:len(inputs)],
                          dtypes, inputs, outputs)
     built.model, built.poses, built.raster = model, poses, image
@@ -142,9 +143,13 @@ def _build(model, group):
     return built
 
 
-def build(m, G=1):
+def build(m, G=1, *, lanes=None):
+    """The step's poses, raster and query kernels with ``G`` environments per partition; ``lanes`` (default ``G``)
+    packs the receiver queries ``128 * lanes`` to a launch (a host stage launches the query kernel on its own, where
+    every launch costs a round trip). Every query is computed by the same operations whatever ``lanes``."""
     model = m.cast(np.float32)
-    return model.cache((__name__, G), lambda: _build(model, G))
+    lanes = G if lanes is None else lanes
+    return model.cache((__name__, G, lanes), lambda: _build(model, G, lanes))
 
 
 def sbuf_bytes(m, G=1):
