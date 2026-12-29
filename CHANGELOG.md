@@ -194,6 +194,22 @@ release is made.
   (`ISA validation failed: PoolBufferLoad`), and kernels embedded read-only constant tables, which the trn2 trace
   of NKI 0.8.1 refuses (`TypeError: shared_constant(): incompatible function arguments`); every kernel now embeds
   its constants as a writable copy.
+- The streamed MPM step (`mpm_stream_rows`) did not compile for trn2: its block loops ran inside one
+  `nl.no_reorder()` region, where neuronx-cc refuses a runtime loop. Each straight run between the loops and each
+  block is now its own ordered region; the simulator results are the same bits.
+- `pbd_face_orientation` on `"trainium"` divides with the float32 quotient the reference takes, so a face whose change
+  reaches exactly minus its multiplier is released to a multiplier of exactly zero; the chip's approximate quotient
+  left it at an ulp of the old multiplier (1.49e-8 for 0.125).
+- PBD frame mode (`Plan(mode='frame')`, also the distance stage of the PBD-rigid coupling) on `"trainium"` now
+  divides with the float32 quotient (correctly rounded reciprocal plus one residual correction) and takes the
+  GpSimd inverse square root, as the reference and the simulator do. The table reciprocal was 1 to 2 ulp off. Where
+  a warm-start seed nearly collapses a free rigid row before the sweeps take its direction, that put the chip 2.2
+  single-value bounds from the float32 reference.
+- On `"trainium"` a step with a shadow map (`shadow_map` other than `"ray"`), and the host render passes that
+  raster a frame (lighting inserts, texture lookups, `samples`, the `environment_light` term), failed at their first
+  step with `ValueError: zip() argument 2 is shorter than argument 1`: the raster kernel they launch from the host
+  takes 11 inputs and names 7. A kernel launched on its own on the device now takes its inputs in order, as on the
+  simulator; `input_names` that miss or add inputs are refused with both lists.
 - A calibrated camera (MJCF `sensorsize` with `focalpixel="120 60"`, for example) was drawn with one pixel pitch
   from its vertical field of view, so a `camprojection` keypoint, which uses both focal lengths as MuJoCo does,
   landed on background (a sphere's centre projected to column 94, drawn at columns 76 to 81). The raster camera

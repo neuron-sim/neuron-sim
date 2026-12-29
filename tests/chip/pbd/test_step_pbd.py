@@ -270,7 +270,57 @@ def _reference(plan, entry, enabled, groups):
     return expected
 
 
-def _check(actual, expected, enabled):
+# The float32 state a frame starts from (the chip's own previous frame) carries the rounding of that frame.
+_CARRIED_INPUTS = ('position', 'velocity', 'history_multiplier')
+
+
+def _carried(plan, entry, enabled, groups, expected, copies=4):
+    """What one ulp of rounding in the entry state carries through the float32 reference step, per output value.
+
+    Each of ``copies`` reference steps starts from the entry with every computed value of ``_CARRIED_INPUTS``
+    (movable nodes, solved history rows) moved one ulp up or down at random. The largest distance of each float32
+    output from the unperturbed reference is returned.
+
+    Why this is the propagated bound. The device runs the reference's sequence of float32 operations: prediction,
+    claims, seed, sweeps, velocity recovery. Every operation is within one rounding of the exact result: the
+    divisions are correctly rounded (pbd_frame_history.kernel._divide), the inverse length is the GpSimd rsqrt
+    (within 1 ulp), and the reference rounds too. To first order the device's distance from the reference is the
+    sum over operations of (sensitivity of the output to that intermediate) x (the difference of its two
+    roundings). Where the step is well conditioned the sensitivities are O(1) and the sum stays inside the
+    single-value bound 16 eps (1 + |x|). Where it is not, one intermediate dominates: the node positions just before
+    a short row's direction is taken. In frame mode, frame 1 disables row 0 of every fourth environment. The half
+    seed of the remaining free rigid row (nodes 1 and 3, predicted length 0.80, seed -0.40 on each node) shrinks
+    it to about 1e-3, so a rounding of those positions turns the pair by up to 1/1e-3 of it. The positions there
+    are the entry positions under the near-identity maps x + dt (v + dt a) and x +- w s d, so a one-ulp change of
+    the entry reaches them at the size of one rounding there and passes through the same sensitivity. The random
+    signs over ``copies`` runs sample its largest effect. Measured on that frame's entry (envs 91 to 111): the
+    float32 reference lies up to 6.3 single-value bounds from the step in float64. The spread is up to 13 bounds,
+    and the float64 step lies within 0.59 (position) and 0.73 (velocity) of single + spread. In every other
+    environment and frame the spread is below 0.13 bounds, so the check there is the single-value bound.
+    """
+    rng = np.random.default_rng(7)
+    carried = {}
+    for _ in range(copies):
+        nudged = dict(entry)
+        for name in _CARRIED_INPUTS:
+            value = entry[name]
+            moved = np.where(rng.random(value.shape) < .5, np.nextafter(value, np.inf),
+                             np.nextafter(value, -np.inf)).astype(value.dtype)
+            # only values a frame computes: the movable nodes and the solved history rows
+            mask = entry['history_valid'] if name == 'history_multiplier' else (
+                entry['valid'] & (entry['inv_mass'] > 0))[..., None]
+            nudged[name] = np.where(mask, moved, value)
+        result = _reference(plan, nudged, enabled, groups)
+        for name, target in expected.items():
+            if target.dtype == np.float32:
+                spread = abs(result[name].astype(float) - target)
+                carried[name] = np.maximum(carried.get(name, 0.), spread)
+    return carried
+
+
+def _check(actual, expected, enabled, carried=None):
+    """Every state value within the single-value bound, plus ``carried`` (:func:`_carried`) where given."""
+    carried = carried or {}
     worst = maximum = 0.
     for name, target in expected.items():
         value = actual[name]
@@ -293,7 +343,8 @@ def _check(actual, expected, enabled):
         if name.endswith(('_multiplier', '_residual')):
             assert_array_equal(value[target == 0], 0, err_msg=name)
         error = abs(value.astype(float) - target)
-        ratio = (error / (16 * np.finfo(np.float32).eps * rounds * (1 + scale))).max(initial=0.)
+        bound = 16 * np.finfo(np.float32).eps * rounds * (1 + scale) + carried.get(name, 0.)
+        ratio = (error / bound).max(initial=0.)
         assert ratio <= 1, (name, ratio)
         worst = max(worst, float(ratio))
         maximum = max(maximum, float(error.max(initial=0.)))
@@ -396,9 +447,10 @@ def _run(plan, count):
                     switched[reset] = controls['pbd_groups'][reset]
                 assert_array_equal(groups, switched)
         expected = _reference(plan, entry, enabled, groups)
+        carried = _carried(plan, entry, enabled, groups, expected)
         sample = gate.measure(sim, count, segments)
         actual = step_pbd.read_state(sim)
-        errors = _check(actual, expected, enabled)
+        errors = _check(actual, expected, enabled, carried)
         launches = [event for step in sample['plan']['steps'] if step['segment'] in segments
                     for event in step['launches']]
         allocations = {item.binding.segment: item.kernel.sbuf_allocated
@@ -409,7 +461,7 @@ def _run(plan, count):
                            host_copies=sample['accounting']['host_copies'],
                            executes=len(sample['execute_seconds']), wall_seconds=sample['wall_seconds']))
         previous = actual
-    return dict(mode=plan.mode, nenv=count, frames=frames), actual, expected, enabled
+    return dict(mode=plan.mode, nenv=count, frames=frames), actual, expected, enabled, carried
 
 
 @pytest.fixture(scope='module', params=[(plan, count) for plan in (MIXED, FRAME) for count in (128, 129)])
@@ -436,16 +488,21 @@ def test_reset_and_reactivation(trajectory):
         assert np.any(actual['angle_multiplier'][4])
 
 
-@pytest.mark.parametrize('fault', ['row', 'stale', 'missing'])
+@pytest.mark.parametrize('fault', ['row', 'stale', 'missing', 'drift'])
 def test_detect_corruption(trajectory, fault):
-    report, actual, expected, enabled = trajectory
+    report, actual, expected, enabled, carried = trajectory
     corrupted = {key: value.copy() for key, value in actual.items()}
     if fault == 'row':
         corrupted['position'][-1] = actual['position'][0]
     elif fault == 'stale':
         name = 'initial_multiplier' if report['mode'] == 'frame' else 'distance_multiplier'
         corrupted[name][2] = actual[name][4]
+    elif fault == 'drift':
+        # one coordinate three bounds (single-value bound plus the carried term) from the reference
+        target = expected['position'][5, 1, 0].astype(float)
+        bound = 16 * np.finfo(np.float32).eps * (1 + abs(target)) + carried['position'][5, 1, 0]
+        corrupted['position'][5, 1, 0] = target + 3 * bound
     else:
         corrupted['predicted_position'][-2] = 0
     with pytest.raises(AssertionError):
-        _check(corrupted, expected, enabled)
+        _check(corrupted, expected, enabled, carried)

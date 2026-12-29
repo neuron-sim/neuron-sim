@@ -34,6 +34,10 @@ the wide step's with the same bricks; with one brick the wide step adds every pa
 agree to float32 rounding (``mpm_stream_step.reference`` models the streamed order). Non-finite values are handled as
 in the wide step: every exchange source is cleaned and its flag travels beside it.
 
+Program order. The tiles are placed by address, so the ops run in ``nl.no_reorder()`` regions; the trn2 compiler
+refuses a runtime loop inside one, so each straight run between the block loops is a region, each iteration (and
+each block run outside a loop) is one, and the loops run between them (as ``mpm_wide_step``'s brick loops).
+
 SBUF: the persistent tiles, then ``buffers`` copies of one block's working set above them (``sbuf_estimate``, the
 transpose identity of the gathers included). Instructions: ``instructions`` counts every block (the work of a step),
 ``program_instructions`` what the program holds (the loop body once per tile set, plus the blocks run outside the
@@ -492,10 +496,32 @@ class _Lower:
         self.start = self.offset = 0
 
     def run(self, slots, ops):
+        """Run the step's ops in program order. The trn2 compiler refuses a runtime loop inside
+        ``nl.no_reorder()`` ("no_reorder region cannot contain dynamic loops"), so each straight run between the
+        ``stream_loop`` ops is its own ordered region and each loop runs between them, in order with both by the
+        data it reads and writes (as ``mpm_wide_step.kernel._ordered``); every block of a loop is an ordered region
+        of its own (:meth:`loop`)."""
+        run = []
+        for instruction in ops:
+            if instruction[0] != 'stream_loop':
+                run.append(instruction)
+                continue
+            if run:
+                with nl.no_reorder():
+                    self.straight(slots, run)
+                run = []
+            _, _, body, plan = instruction
+            self.loop(slots, body, plan)
+        if run:
+            with nl.no_reorder():
+                self.straight(slots, run)
+
+    def straight(self, slots, ops):
+        """Lower ``ops``, which hold no ``stream_loop``, in the caller's ordered region."""
         for instruction in ops:
             kind, dest, left, right = instruction
             if kind == 'stream_loop':
-                self.loop(slots, left, right)
+                raise ValueError('a stream_loop inside a loop body or an ordered region')
             elif kind == 'acquire':
                 partition, address = right[1]
                 slots[dest] = nl.ndarray(left, right[0], buffer=nl.sbuf, address=(partition, address + self.offset))
@@ -525,24 +551,26 @@ class _Lower:
         unit = float(_BLOCK * plan.window_step)
 
         def blocks(members, step):
-            for index, start, _ in members:
-                self.offset, self.start = index * plan.span, start
-                self.run(owns[index], head)
-            for index, start, window in members:
-                own = owns[index]
-                self.offset, self.start = index * plan.span, start
-                for scratch, parent, height, mode in plan.views:
-                    if 'r' in mode:
-                        nisa.tensor_copy(dst=own[scratch], src=own[parent][:, :, _rows(window, height), :],
-                                         engine=nisa.vector_engine)
-                self.run(own, rest)
-                for scratch, parent, height, mode in plan.views:
-                    if 'w' in mode:
-                        nisa.tensor_copy(dst=own[parent][:, :, _rows(window, height), :], src=own[scratch],
-                                         engine=nisa.vector_engine)
-                if step and plan.counter is not None:
-                    nisa.tensor_scalar(dst=own[plan.counter[0]], data=own[plan.counter[0]], op0=nl.add,
-                                       operand0=step, engine=nisa.vector_engine)
+            # One ordered region per iteration (or per block run outside the loop): no runtime loop inside it.
+            with nl.no_reorder():
+                for index, start, _ in members:
+                    self.offset, self.start = index * plan.span, start
+                    self.straight(owns[index], head)
+                for index, start, window in members:
+                    own = owns[index]
+                    self.offset, self.start = index * plan.span, start
+                    for scratch, parent, height, mode in plan.views:
+                        if 'r' in mode:
+                            nisa.tensor_copy(dst=own[scratch], src=own[parent][:, :, _rows(window, height), :],
+                                             engine=nisa.vector_engine)
+                    self.straight(own, rest)
+                    for scratch, parent, height, mode in plan.views:
+                        if 'w' in mode:
+                            nisa.tensor_copy(dst=own[parent][:, :, _rows(window, height), :], src=own[scratch],
+                                             engine=nisa.vector_engine)
+                    if step and plan.counter is not None:
+                        nisa.tensor_scalar(dst=own[plan.counter[0]], data=own[plan.counter[0]], op0=nl.add,
+                                           operand0=step, engine=nisa.vector_engine)
             self.offset, self.start = 0, 0
 
         def members(k):
@@ -552,9 +580,10 @@ class _Lower:
 
         if loops:
             if plan.counter is not None:
-                for index, own in enumerate(owns):
-                    nisa.memset(dst=own[plan.counter[0]], value=unit * (plan.first_block + index),
-                                engine=nisa.vector_engine)
+                with nl.no_reorder():
+                    for index, own in enumerate(owns):
+                        nisa.memset(dst=own[plan.counter[0]], value=unit * (plan.first_block + index),
+                                    engine=nisa.vector_engine)
             if loops == 1:
                 blocks(members(None), 0.)
             else:
@@ -562,8 +591,9 @@ class _Lower:
         for extra in range(leftover):
             block = loops * plan.sets + extra
             if plan.counter is not None:
-                nisa.memset(dst=owns[0][plan.counter[0]], value=unit * (plan.first_block + block),
-                            engine=nisa.vector_engine)
+                with nl.no_reorder():
+                    nisa.memset(dst=owns[0][plan.counter[0]], value=unit * (plan.first_block + block),
+                                engine=nisa.vector_engine)
             blocks([(0, plan.first_row + block * plan.rows, (plan.first_block + block) * plan.window_step)], 0.)
 
 
@@ -631,8 +661,7 @@ def _build(model, stream):
         for port, source in passes:
             nisa.dma_copy(dst=results[port], src=sources[source])
         slots = [None] * len(shapes)
-        with nl.no_reorder():
-            _Lower(sources, results).run(slots, ops)
+        _Lower(sources, results).run(slots, ops)
         return tuple(results)
 
     dtypes = tuple(np.float32 if host[name][1] == np.float32 else np.int32 for name in inputs)

@@ -29,7 +29,8 @@ class _Physics:
         self.read = sim.read
         self.samples = []
 
-    def step(self):
+    def step(self, n=1):
+        assert n == 1, n  # GymBatch passes its decimation; these batches step once
         transfers = _traffic(self.sim)
         sample = measure(self.sim, self.size, REQUIRED)
         sample['transfers_since_previous_step'] = transfers
@@ -52,7 +53,8 @@ class _Port:
         self.physics.sim.write(ctrl=ctrl)
         self.submissions.append(self.physics.read('ctrl')['ctrl'])
 
-    def step(self):
+    def step(self, n=1):
+        assert n == 1, n
         self.receipt = self.identity.advance(self.request)
 
     def read(self, *fields, env_ids=None):
