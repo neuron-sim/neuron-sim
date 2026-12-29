@@ -141,9 +141,8 @@ is a way. The topic and guide pages give more detail.
   launch in the NKI simulator, not yet on a chip. The tools `general_actuator_restart` and
   `implicit_pd_restart` refuse trainium: they read and write a host batch.
 - An explicit actuator channel delays by at most 64 steps; an MLP drive has 1 to 32 hidden units.
-- Inverse dynamics (`sim.query("inverse")`) on trainium refuses a model with constraint rows (joint limits,
-  contacts, equalities, friction loss), tendon armature or `INVDISCRETE` with a `NotImplementedError`; the
-  cpu and simulator devices evaluate the constraint reaction at the requested acceleration.
+- Inverse dynamics (`sim.query("inverse")`) on trainium refuses a model with tendon armature or `INVDISCRETE`
+  with a `NotImplementedError`; the cpu and simulator devices evaluate them.
 - Inverse kinematics moves hinge and slide joints only; a ball or free dof raises `ns.errors.ControlError`.
 - Inverse kinematics on trainium needs one environment per partition (`ns.envs_per_partition` 1). The state
   comes back exactly, and the derived fields (body poses, contacts, sensor values, forces) are recomputed by

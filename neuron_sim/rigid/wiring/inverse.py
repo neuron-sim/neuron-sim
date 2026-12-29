@@ -25,8 +25,10 @@ def run(sim, qacc=None):
     MuJoCo's ``mj_inverse`` does: applying the result as ``qfrc_applied`` reproduces ``qacc``,
     also at an active limit or contact.
     trainium: the device path computes the same terms from the resident state (tendon springs and
-    dampers included); it needs one core and continuous dynamics without constraint rows or tendon
-    armature, and raises ``NotImplementedError`` naming the reason otherwise.
+    dampers included); with constraint rows it first runs, on the resident state, the passes of the
+    forward pass the rows come from (collision, contact material, constraint assembly), into storage of
+    the query's own. It needs one core and continuous dynamics without tendon armature, and raises
+    ``NotImplementedError`` naming the reason otherwise.
 
     On every device each environment is its own row: a row of ``qacc`` that is not finite (also the
     stored acceleration of an environment that diverged) gives a result row that is not finite, and

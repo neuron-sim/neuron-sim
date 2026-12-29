@@ -201,6 +201,22 @@ def test_inverse_dynamics_refuses_split_trainium_state(data, match):
     assert isinstance(info.value, NotImplementedError)
 
 
+@pytest.mark.parametrize('armature,flags,match', [
+    ([.1], 0, 'this model has tendon armature'),
+    ([0.], 1 << 3, 'this model has INVDISCRETE'),  # EnableBit.INVDISCRETE
+])
+def test_inverse_dynamics_names_what_trainium_refuses(armature, flags, match):
+    """Tendon armature and INVDISCRETE are refused on trainium before any launch, by name; constraint rows are
+    not (tests/rigid/wiring/test_inverse.py evaluates their reaction on trainium)."""
+    from neuron_sim.types import EnableBit
+
+    assert flags in (0, EnableBit.INVDISCRETE)
+    model = SimpleNamespace(tendon_armature=np.array(armature), opt=SimpleNamespace(enableflags=flags))
+    sim = SimpleNamespace(_device='trn', _data=SimpleNamespace(shards=()), _model=model)
+    with pytest.raises(NotImplementedError, match=match):
+        inverse_dynamics(sim, np.zeros((2, 1), np.float32))
+
+
 @pytest.mark.parametrize('device', ['reference', 'sim'])
 def test_inverse_dynamics_needs_trainium(device):
     from neuron_sim.errors import UnsupportedSettingError
