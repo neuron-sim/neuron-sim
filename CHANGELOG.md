@@ -189,6 +189,10 @@ release is made.
 
 ### Fixed
 
+- Divisions through `prim_recip.emit_div_rounded` (capsule-capsule contact, `joint_state_delta` velocities, PBD
+  face orientation, sensor clock tick times) now give float32 division's quotient bit for bit with NumPy on
+  `"simulator"` and `"trainium"`, every sign, zero, subnormal, infinite and overflowing case included (a NaN's
+  sign and payload aside); the residual correction it replaces was an ulp off for 12% of random quotients on trn2.
 - On `"trainium"` the cloth program and the cloth couplings compile again, with the same bits as the simulator:
   the cloth gather read its source as (rows, width), which neuronx-cc 2.29 refuses for more than 22 rows
   (`ISA validation failed: PoolBufferLoad`), and kernels embedded read-only constant tables, which the trn2 trace
