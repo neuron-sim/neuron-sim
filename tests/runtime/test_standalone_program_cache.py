@@ -192,3 +192,33 @@ def test_a_changed_constant_compiles_its_own_program():
     np.testing.assert_array_equal(second, expected[2.0], strict=True)
     np.testing.assert_array_equal(third, expected[3.0], strict=True)
     assert not np.array_equal(expected[2.0], expected[3.0])
+
+
+def test_a_program_key_hashes_once_and_is_shared_by_equal_functions():
+    """Every launch hashes its kernel's build key (the resident caches and the allocation table of
+    ``runtime.device``). A bare content tuple was walked on each hash: on the 16-chip bench (8 cores, fused step, G2)
+    c09031ba ran quadruped and arm 11-12% slower than dad72c23. The key now carries its hash and equal contents share
+    one object, so a cache lookup compares by identity; each function object is walked once, and neither the function
+    nor its key is kept alive by that."""
+    import gc
+
+    from neuron_sim.runtime import executor
+    from neuron_sim.runtime.executor import ProgramKey, program_key, structure
+
+    def make(scale):
+        def kernel(x):
+            return x * scale
+        return kernel
+
+    first, second, other = make(2.0), make(2.0), make(3.0)
+    key = program_key(first)
+    assert isinstance(key, ProgramKey) and key.content == structure(first)
+    assert program_key(second) is key and program_key(other) != key and hash(key) == hash(structure(first))
+    with mock.patch.object(executor, 'structure', side_effect=AssertionError('walked again')):
+        assert program_key(first) is key and program_key(second) is key
+        assert {key: 1}[program_key(first)] == 1
+
+    marker, hashed = id(first), key.hash
+    del first, second, key
+    gc.collect()
+    assert marker not in executor._FUNCTIONS and hashed not in executor._KEYS

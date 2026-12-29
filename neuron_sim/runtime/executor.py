@@ -79,9 +79,10 @@ import enum
 import functools
 import marshal
 import types
+import weakref
 from contextlib import contextmanager
 from contextvars import ContextVar
-from threading import Lock
+from threading import Lock, RLock
 
 import numpy as np
 
@@ -251,6 +252,13 @@ def _declared(array, shape):
 # reused while a key exists): the engine ``Model`` (a Sim keeps one, and its ``stat`` table is filled after build), an
 # object that is no dataclass, and a value that contains itself. Identity is what the key held before for the whole
 # function, so a value kept by identity can only make two builds miss each other, never match wrongly.
+#
+# The key is a :class:`ProgramKey`: the content above with its hash computed once, interned so that equal contents give
+# one object while any holds it. Every launch hashes its kernel's build key (the resident caches and the allocation
+# table of ``runtime.device``); a bare content tuple of a fused step is thousands of nested tuples, rehashed on each
+# lookup, which cost the 16-chip bench 11-12% of its rate (12/29, c09031ba). :func:`program_key` also keeps the key of
+# each function object it has seen (by a weak reference, so neither the function nor its key is kept alive), so a
+# function is walked once, however many kernels carry it.
 
 _SCALARS = frozenset((type(None), bool, int, float, complex, str, bytes))
 _PLAIN = (tuple, list, dict, set, frozenset)
@@ -275,9 +283,82 @@ class Same:
         return f'Same({type(self.value).__qualname__} at {id(self.value):#x})'
 
 
+class ProgramKey:
+    """The :func:`structure` of a kernel function with its hash computed once; equal contents compare equal.
+
+    :func:`program_key` returns one object for equal contents while any is alive, so a cache lookup with the key of a
+    kept kernel compares by identity and never walks the content."""
+
+    __slots__ = ('content', 'hash', '__weakref__')
+
+    def __init__(self, content, hashed):
+        self.content = content
+        self.hash = hashed
+
+    def __eq__(self, other):
+        return self is other or (type(other) is ProgramKey and other.hash == self.hash and other.content == self.content)
+
+    def __hash__(self):
+        return self.hash
+
+    def __copy__(self):
+        return self
+
+    def __deepcopy__(self, memo):
+        return self
+
+    def __repr__(self):
+        return f'ProgramKey({self.hash:#x})'
+
+
+_KEYS = {}       # hash -> weak references to the live ProgramKeys of that hash
+_FUNCTIONS = {}  # id(function) -> (weak reference to the function, weak reference to its ProgramKey)
+_KEYS_LOCK = RLock()
+
+
 def program_key(function):
-    """The key of kernel function ``function`` (an ``nki.jit`` object or a plain function)."""
-    return structure(function)
+    """The key of kernel function ``function`` (an ``nki.jit`` object or a plain function): a :class:`ProgramKey` of
+    its :func:`structure`, walked once per function object while its key is alive."""
+    marker = id(function)
+    known = _FUNCTIONS.get(marker)
+    if known is not None and known[0]() is function:
+        key = known[1]()
+        if key is not None:
+            return key
+    key = _interned(structure(function))
+    try:
+        seen = weakref.ref(function, functools.partial(_forget_function, marker))
+    except TypeError:  # an object without weak references is walked on every call
+        return key
+    _FUNCTIONS[marker] = seen, weakref.ref(key)
+    return key
+
+
+def _interned(content):
+    hashed = hash(content)
+    with _KEYS_LOCK:
+        for held in _KEYS.get(hashed, ()):
+            key = held()
+            if key is not None and key.content == content:
+                return key
+        key = ProgramKey(content, hashed)
+        _KEYS[hashed] = [*_KEYS.get(hashed, ()), weakref.ref(key, functools.partial(_forget_key, hashed))]
+        return key
+
+
+def _forget_key(hashed, held):
+    with _KEYS_LOCK:
+        rest = [other for other in _KEYS.get(hashed, ()) if other is not held]
+        if rest:
+            _KEYS[hashed] = rest
+        else:
+            _KEYS.pop(hashed, None)
+
+
+def _forget_function(marker, seen):
+    known = _FUNCTIONS.get(marker)
+    if known is not None and known[0] is seen:
+        del _FUNCTIONS[marker]
 
 
 def structure(value, active=None):
