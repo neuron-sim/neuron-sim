@@ -121,18 +121,15 @@ def emit(cx, model, chunk=None):
     return result
 
 
-def build_resident(m, G=1, rows=None):
-    """Adapt the model-local material binding to the public device schedule. With ``rows`` (the environments of a
-    Sim of fewer than 128) the leaves move and gather only those partitions (``batch.live_rows``), with the same
-    bits."""
+def build_resident(m, G=1):
+    """Adapt the model-local material binding to the public device schedule."""
     from neuron_sim.runtime.plan import declarations
     from neuron_sim.cloth.core import cloth_resident
 
     material = next((item.material for item in declarations(m) if getattr(item, 'binding', None) == BINDING
                      and hasattr(item, 'material')), None)
-    with batch.live_rows(rows):
-        plan = cloth_resident.build(batch.Bound(material if material is not None else m.stat[BINDING.segment]), G)
-        return cloth_resident.public_plan(plan)
+    plan = cloth_resident.build(batch.Bound(material if material is not None else m.stat[BINDING.segment]), G)
+    return cloth_resident.public_plan(plan)
 
 
 def build(m, G=1, *, applied=False):

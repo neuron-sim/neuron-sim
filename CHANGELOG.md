@@ -11,12 +11,9 @@ release is made.
 
 ### Changed
 
-- On `"trainium"` a cloth with weight (the `cloth_mass_load` term, the default of `add_deformable`) compiles its
-  weight kernel once: it was compiled again on every step (a weighted 11 x 11 sheet of 2 environments took 5.7 s a
-  step on a chip, now 6.8 ms).
-- On `"trainium"` the cloth step and the cloth-rigid link of a Sim of fewer than 128 environments move their
-  tables between HBM and SBUF, and gather, for its environments only, not for all 128 partitions; the results are
-  the same bits.
+- On `"trainium"` a cloth with weight (the `cloth_mass_load` term, the default of `add_deformable`) builds its
+  weight kernel once per mesh: it was built, and before content build keys compiled, again on every step (a
+  weighted 11 x 11 sheet of 2 environments took 5.7 s a step on a chip, 32 x 32 44 s, 64 x 64 9.5 min).
 - The cloth-rigid link (`attach=` on a cloth) on `"trainium"` is measured on a chip: sheets of 12 x 12, 32 x 32 and
   64 x 64 vertices with a seam and of 5 x 5, 21 x 21 and 63 x 63 without one step as on cpu
   (`docs/known-limits.md`).

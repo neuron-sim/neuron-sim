@@ -596,14 +596,7 @@ def _refuse_com_pass(model):
             '"cpu" or "simulator"')
 
 
-def build_resident(model, G=1, rows=None):
-    """The resident program of the link; with ``rows`` (the environments of a Sim of fewer than 128) its leaves
-    move and gather only those partitions (``cloth_batch_state.live_rows``), with the same bits."""
-    with batch.live_rows(rows):
-        return _build_resident(model, G)
-
-
-def _build_resident(model, G):
+def build_resident(model, G=1):
     if G != 1:
         raise ValueError('cloth coupling uses G=1')
     _refuse_com_pass(model)
