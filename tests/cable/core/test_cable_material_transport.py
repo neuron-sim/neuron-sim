@@ -324,6 +324,10 @@ def test_nki_detect_bad_commit(monkeypatch, fault):
             cx.issue('copy', cx.fields['marker'], original)
 
     monkeypatch.setattr(transport, 'emit', broken)
-    result = transport.run(*inputs)
+    transport.build.cache_clear()  # build() keeps one kernel per shape; this one must be built from ``broken``
+    try:
+        result = transport.run(*inputs)
+    finally:
+        transport.build.cache_clear()
     with pytest.raises(AssertionError, match='outgoing' if fault == 'drop-outgoing' else 'marker'):
         kernel_check(result, expected, inputs)
