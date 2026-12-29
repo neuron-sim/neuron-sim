@@ -136,6 +136,16 @@ def against_cpu(case, scene, steps=STEPS, agree=.98, **changes):
             assert np.mean(near) >= agree, f'{case} step {step} {name}'
 
 
+def test_chip_full_size_cases_are_valid_options():
+    """Every case of the chip test at full size is an Options the render solver accepts (2026-12-29: the chip run
+    passed shadow_size=1024 to 'clip', which renders no map, and Options refused it before anything ran)."""
+    from tests.chip.render.test_shadow_maps_resident import FULL_SIZE, full_size
+
+    for param in FULL_SIZE:
+        case, size = param.values
+        Options(**{**CASES[case], **full_size(case, size)})
+
+
 @pytest.mark.simulator
 @pytest.mark.parametrize('case', sorted(CASES))
 def test_shadow_maps_on_simulated_trainium(case):

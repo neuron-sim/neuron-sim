@@ -129,6 +129,16 @@ def test_host_pass_operator_on_simulator(case):
     check(case, 'sim')
 
 
+@pytest.mark.simulator
+def test_host_pass_operator_on_simulator_inside_a_trainium_block():
+    """The simulator case inside ``using('trn')``, as the chip rerun runs it (2026-12-29 chip run: the step's physics
+    launches recorded the block's 'trn' next to the pass's 'sim'); its launches run on the simulated trainium."""
+    from tests.support.simulated_trainium import trainium
+
+    with trainium(), executor.using('trn'):
+        check('raster_clip', 'sim')
+
+
 def check(case, device, steps=2):
     """Step the case ``steps`` times on ``device`` (``'sim'`` or ``'trn'``) with the checks of the module docstring;
     returns the Sim and the published images (or the term's frame) after every step."""
@@ -168,6 +178,12 @@ def check(case, device, steps=2):
             stack.enter_context(mock.patch.object(ops, 'build', build_recorded))
             stack.enter_context(mock.patch.object(executor, 'launch', launch_recorded))
             stack.enter_context(mock.patch.object(wiring_render_instances, 'place', place_recorded))
+            if device == 'sim':
+                # A simulator Sim's step launches its physics kernels with no device of its own, on the enclosing
+                # one: the simulator, except in the chip rerun (tests/chip/render/test_host_passes_on_device.py),
+                # whose module runs in using('trn') and sends every launch to the core whatever the block selects.
+                # The step runs in using('sim') so the launches record the device the Sim and its passes select.
+                stack.enter_context(executor.using('sim'))
             references = []
             for name in (*entries, *built):
                 module = ops.locate(REFERENCES.get(name, name), 'reference')

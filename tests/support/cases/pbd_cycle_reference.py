@@ -89,6 +89,11 @@ def mixed_rounds(dt, position, velocity, acceleration, inv_mass, valid, families
         for group in groups:
             snapshot = current.copy()
             shifts = np.zeros_like(current)
+            # Every row of the group is solved from one snapshot (a synchronous, Jacobi group). Its change is then
+            # scaled by one over the largest number of the group's solved rows at any of its movable nodes, for the
+            # multiplier and the motion alike, so the scaled moves at a node add up to at most one row's.
+            count = np.zeros(inv_mass.shape, current.dtype)
+            solved = []
             for name, slot, nodes, enabled, target, alpha in rows:
                 if name not in group:
                     continue
@@ -99,7 +104,13 @@ def mixed_rounds(dt, position, velocity, acceleration, inv_mass, valid, families
                 value = multipliers[name][:, slot]
                 change = np.zeros_like(value)
                 change[active] = -(gap + alpha * value)[active] / (response + alpha)[active]
-                value += change
+                for node in nodes:
+                    count[:, node] += active & (inv_mass[:, node] > 0)
+                solved.append((name, slot, terms, change))
+            for name, slot, terms, change in solved:
+                largest = np.max([count[:, node] for node, _ in terms], axis=0)
+                change *= np.reciprocal(np.maximum(largest, 1))
+                multipliers[name][:, slot] += change
                 for node, grad in terms:
                     shifts[:, node] += (inv_mass[:, node] * change)[:, None] * grad
             current += shifts
@@ -136,14 +147,27 @@ def distance_frame(dt, position, velocity, acceleration, inv_mass, valid, family
             if not iterations or previous is None or key not in previous[env]:
                 continue
             old, duration, material, value = previous[env][key]
+            # A row is claimed where it is usable at the prediction; its seed is half the force-preserving one.
+            if _length((predicted[env, left] - predicted[env, right])[None])[0]:
+                claimed[env, slot] = old
+                ratio = dt / duration
+                seed[env, slot] = value * (ratio * ratio * 0.5) * (material / soft if soft else 1)
+        # The seeds move the prediction all at once, a synchronous round: each takes one over the largest number of
+        # claimed rows at its movable nodes, then they are applied row after row.
+        count = np.zeros(len(inv_mass[env]), seed.dtype)
+        for slot, left, right, *_ in edges:
+            if claimed[env, slot] >= 0:
+                count[[left, right]] += 1
+        count *= moving[env]
+        for slot, left, right, *_ in edges:
+            if claimed[env, slot] < 0:
+                continue
+            seed[env, slot] *= np.reciprocal(max(count[left], count[right], seed.dtype.type(1)))
             delta = current[env, left] - current[env, right]
             length = _length(delta[None])[0]
             if length:
-                claimed[env, slot] = old
-                ratio = dt / duration
-                initial = value * (ratio * ratio) * (material / soft if soft else 1)
-                multiplier[env, slot] = seed[env, slot] = initial
-                _move(current[env], inv_mass[env], left, right, initial * (delta / length))
+                multiplier[env, slot] = seed[env, slot]
+                _move(current[env], inv_mass[env], left, right, seed[env, slot] * (delta / length))
 
         for _ in range(iterations):
             for slot, left, right, _key, weight, soft in edges:
