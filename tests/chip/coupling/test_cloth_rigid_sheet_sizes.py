@@ -3,18 +3,19 @@
 The link's trainium program keeps the node, face and exchange tables of a large sheet in HBM and reads them a
 block at a time with DMA copies (``tests/coupling/cloth_rigid/test_cloth_rigid_sheet_sizes.py`` runs it in the
 NKI simulator only). Each sheet takes two steps; every port is checked with the bound of
-``test_cloth_rigid_step_behaviour`` against cpu.
+``test_cloth_rigid_step_behaviour`` against cpu, and the inputs of the resident step, which only trainium keeps,
+against what the link was enabled with (``against_cpu``).
 
 Written before a chip run: none of these cases has run on a NeuronCore yet.
 """
 
 import pytest
 
-from tests.coupling.cloth_rigid.test_cloth_rigid_sheet_sizes import close, run
+from tests.coupling.cloth_rigid.test_cloth_rigid_sheet_sizes import against_cpu, run
 
 pytestmark = pytest.mark.chip
 
 
 @pytest.mark.parametrize('vertices', [12, 32, 64])
 def test_cloth_rigid_sheet_on_trainium(vertices):
-    close(run('trainium', vertices, 2), run('cpu', vertices, 2))
+    against_cpu(run('trainium', vertices, 2), run('cpu', vertices, 2), vertices)
