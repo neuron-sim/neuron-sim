@@ -20,13 +20,17 @@ check       ``check(model, parameters)`` checks the mapping given to ``Options``
 fields      ``fields(model, parameters)`` returns its state fields as ``{name: (shape, kind, zero)}``.
 advance     ``advance(model, data, raw, parameters, device)`` returns ``(raw, {field: array})``: the next
             frame and its changed state; it runs the operator on ``device``, the Sim's (``"reference"``: the
-            NumPy reference; ``"sim"``: its kernel, through ``ops.run`` or ``ops.build`` / ``ops.launch``).
+            NumPy reference; ``"sim"`` and ``"trn"``: its kernel, through ``ops.run`` or ``ops.build`` /
+            ``ops.launch``).
 initial     (optional) ``initial(model, nenv, dtype, parameters)`` returns initial arrays of its fields
             that do not start at their ``zero``.
 
-The extension is a host segment, on devices ``"reference"`` and ``"simulator"``; ``Options.attach`` refuses
-``"trainium"``. On ``"reference"`` each term runs its operator's NumPy reference; on ``"simulator"`` each term
-launches its operator's kernel in the simulator, never the NumPy reference, and the step keeps the result.
+The extension is a host stage of the step on every device. On ``"reference"`` each term runs its operator's NumPy
+reference; on ``"simulator"`` each term launches its operator's kernel in the simulator, never the NumPy reference,
+and the step keeps the result. On ``"trainium"`` the stage runs between the resident launches
+(``plan.Implementation.host_trainium``): ``sensor_raw``, the declared reads and the terms' state are copied off the
+resident batch, each term launches its operator's kernel on the NeuronCore, and the frame and the changed state are
+copied back before the schedule's launch samples it.
 """
 
 import numpy as np
@@ -78,7 +82,7 @@ def _specs(model, terms):
 
 def extension(model, terms, device):
     """Declare the ``sensor_terms`` extension for ``configure``'s result on ``device`` (the Sim's internal device
-    code, ``"reference"`` or ``"sim"``); the schedule declares ``sensor_raw``."""
+    code, ``"reference"``, ``"sim"`` or ``"trn"``); the schedule declares ``sensor_raw``."""
     specs, inputs, reads = _specs(model, terms)
     names = tuple(spec.name for spec in specs)
     binding = Binding(SEGMENT, ('sensor_raw', *reads, *names),
@@ -86,8 +90,8 @@ def extension(model, terms, device):
     selection = ', '.join(name for name, _ in terms)
 
     def build(model, G=1):
-        raise NotImplementedError(f'sensors options: {selection} run on the host (devices cpu and '
-                                  'simulator); the trainium step has no program for them')
+        raise NotImplementedError(f'sensors options: {selection} run in the host stage sensor_terms on every '
+                                  'device; they have no resident program')
 
     def run(model, data):
         raw = data.sensor_raw
@@ -101,7 +105,8 @@ def extension(model, terms, device):
         return data.replace(sensor_raw=raw, **updates)
 
     return plan.StepExtension(binding, 'advance', specs, static_config=((KEY, terms), (DEVICE, device)),
-                              implementation=plan.Implementation(binding, run, build, host=True))
+                              implementation=plan.Implementation(binding, run, build, host=True,
+                                                                 host_trainium=True))
 
 
 def initial(model, data):

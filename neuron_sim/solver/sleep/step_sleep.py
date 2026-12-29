@@ -322,14 +322,17 @@ def _variant(item, hooks, state=(), reads=()):
     further ``FieldSpec`` fields (named ``sleep_<field>``) that the hooks read and write and that terms
     read and write; they become ports of the advance and are carried from frame to frame. reads names
     fields that another declared extension commits earlier in the step; the hooks see them in the
-    batch under their own names and the advance never writes them.
+    batch under their own names and the advance never writes them. It is a host stage on every device; on
+    ``"trainium"`` it runs between the resident launches (``plan.Implementation.host_trainium``), and the hooks
+    launch their kernels on the core.
     """
     names = tuple(spec.name for spec in state)
     reads = tuple(name for name in dict.fromkeys(reads) if name not in BINDING.reads and name not in names)
     binding = Binding(BINDING.segment, (*BINDING.reads, *names, *reads), (*BINDING.writes, *names))
     return _Advance(binding, 'advance', (*item.state, *state), sleep=item.sleep,
                     static_config=((_VARIANTS, tuple(hooks)),),
-                    implementation=plan.Implementation(binding, _run, _build, _build, host=True))
+                    implementation=plan.Implementation(binding, _run, _build, _build, host=True,
+                                                       host_trainium=True))
 
 
 def _batch(names):
@@ -360,8 +363,8 @@ def _run(model, data):
 
 def _build(model, *args, **kwargs):
     names = ', '.join(dict.fromkeys(name for _, name, _ in model.stat[_VARIANTS]))
-    raise NotImplementedError(f'{names or "sleep state"}: runs in the reference sleep step on the host (devices '
-                              '"cpu" and "simulator"); the sleep_step kernel and resident plan have no such variant')
+    raise NotImplementedError(f'{names or "sleep state"}: runs in the reference sleep step, a host stage of the '
+                              'step on every device; the sleep_step kernel and resident plan have no such variant')
 
 
 def build(model, G=1):

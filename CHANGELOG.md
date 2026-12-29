@@ -70,10 +70,18 @@ release is made.
   `sleep_gravity_change`) now attach (were refused). They run on the host before the step through the solver
   handle, which reads and writes the resident batch, and launch their kernels on the device; the plain resident
   sleep advance carries their state. Checked on trainium code whose launches run in the NKI simulator, against cpu;
-  `tests/chip/solver/test_sleep_terms_trainium.py` has not run on a chip yet. The variants whose hooks run inside a
-  stage of the step (PGS, TGS, NoSlip, the sleep decision, wake and joint hooks) and the in-step sensor operators
-  stay refused there; the message now gives the reason: the trainium step runs each stage as a resident program
-  and has no host stage.
+  `tests/chip/solver/test_sleep_terms_trainium.py` has not run on a chip yet.
+- On `"trainium"` every PGS, TGS and NoSlip variant of `ns.solver.Options` (`pgs_contact`, `pgs_warmstart`,
+  `pgs_solve`, `pgs_rows`, `clutches`, `motors`, `tgs_contact`, `tgs_friction`, `tgs_warmstart`, `distance_pairs`,
+  `joint_loss`, `rotational_friction`, `tgs_exit`, `noslip`, `conveyor`), the `Sleep` decision, wake and joint
+  hooks, `Sleep(source="noslip")` and the in-step sensor operators (`observation_noise`, `imu_noise_process`,
+  `sensor_digitizer`, ...) now attach (were refused: the trainium step had no host stage). Their stage (the
+  reference solve or sleep step with the variant's hooks, `sensor_terms`) runs on the host at its place in the step,
+  on fields read from the resident batch and written back before the next launch; the hooks launch their kernels
+  on the NeuronCore. Checked on trainium code whose launches run in the NKI simulator: each variant's simulator
+  test passes with its Sim on trainium and gives the simulator's records bit for bit over its steps and two more;
+  `tests/chip/solver/test_variants_trainium.py` and `tests/chip/sensors/test_sensor_terms_trainium.py` have not
+  run on a chip yet.
 
 - SPH, cloth, FEM and coupling glue no longer runs NumPy references on `"simulator"` and `"trainium"` where the
   operator has a kernel (audit: `docs/design/wiring-audit-sph-cloth-fem-coupling.md`, 110 call sites, 95 routed).

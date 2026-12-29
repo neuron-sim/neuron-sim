@@ -217,8 +217,8 @@ parameter.
 - A missing or unknown noise parameter raises `ns.errors.OptionsError` naming it, when the scene is built.
 - A sample of the wrong shape or dtype raises `ValueError` with the expected shape and dtype.
 - `sim.solver("sensors")` on a Sim built without `ns.sensors.Options` raises `NotAttachedError`.
-- On `device="trainium"` the noise operators raise `NotImplementedError`. They run on `"cpu"` and
-  `"simulator"`. The model sensors themselves run on every device.
+- The noise operators and the model sensors run on every device; on `device="trainium"` the noise operators
+  run on the host between the step's launches and launch their kernels on the NeuronCore.
 
 ## Try next
 

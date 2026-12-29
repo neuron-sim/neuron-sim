@@ -76,12 +76,6 @@ Many terms and step variants have no kernel in the trainium step program. They r
 inside or after the step, on `"cpu"` and `"simulator"`. On `"trainium"` the Options that select them are
 refused when they are attached, with a message that names them. Among them:
 
-- **solver**: the settings of `ns.solver.Options` that replace part of the PGS or TGS solve
-  (`pgs_contact`, `pgs_warmstart`, `pgs_solve`, `pgs_rows`, `clutches`, `motors`, `tgs_contact`,
-  `tgs_friction`, `tgs_warmstart`, `distance_pairs`, `joint_loss`, `rotational_friction`, `tgs_exit`), the
-  NoSlip variants (`noslip`, `conveyor`) and the `Sleep` choices that add a hook to the sleep advance
-  (`decision`, `wake`, `joints`, `source="noslip"`). These run inside the step, and the trainium step has no host
-  stage. The `Sleep` before terms (`supports`, `contacts`, `targets`, `gravity`) run on trainium;
 - **constraint**: the loop methods of a maximal-coordinate graph other than the default sweep;
 - **sph**: the step variants, such as `viscosity_model="implicit"` and `pressure="dual"`;
 - **pbd**: the `advance` variants;
@@ -94,12 +88,12 @@ refused when they are attached, with a message that names them. Among them:
   `cable_node_temperature`, and `cable_plastic_heat`;
 - **coupling**: every term, temperature, variant and slider of a link with a coupling step (the terms of joined
   links run on trainium; see [Coupling](topics/coupling.md#devices));
-- **sensors**: the sensor terms of the sample-and-hold schedule;
 - **render**: shadow maps other than the ray-traced default, `spotlight="shadow_map"`, clipping next to
   shadows, and the `projector_light` term.
 
-The actuation drive chain and PD laws, the MPM advance stages and the render passes with a host insert or variant
-are not refused: they run as host stages of the trainium step (below).
+The actuation drive chain and PD laws, the solver variants, the in-step sensor operators, the MPM advance stages
+and the render passes with a host insert or variant are not refused: they run as host stages of the trainium step
+(below).
 
 The `Options` docstring of each topic lists the fields that run on the host. The topic pages say the same per
 topic.
@@ -117,18 +111,29 @@ its place in the step, as it does between the kernels on `"simulator"`:
 
 - **actuation**: the drive chain of `ns.actuation.Options` (the drive laws and the inserts) and every `pd_law`
   except `implicit_pd_ball` (which has a kernel; `chambers` runs on every device);
+- **solver**: the settings of `ns.solver.Options` that replace part of the PGS or TGS solve (`pgs_contact`,
+  `pgs_warmstart`, `pgs_solve`, `pgs_rows`, `clutches`, `motors`, `tgs_contact`, `tgs_friction`, `tgs_warmstart`,
+  `distance_pairs`, `joint_loss`, `rotational_friction`, `tgs_exit`), the NoSlip variants (`noslip`, `conveyor`)
+  and the `Sleep` choices that add a hook to the sleep advance (`decision`, `wake`, `joints`, `source="noslip"`):
+  the reference PGS, TGS or NoSlip solve or sleep step runs on the host with the variant's hooks, which launch
+  their operators' kernels;
+- **sensors**: the in-step operators of the sample-and-hold schedule (`sensor_terms`: `observation_noise`,
+  `imu_noise_process`, `sensor_digitizer`, ...), between the copy of `sensordata` into `sensor_raw` and the
+  schedule's launch;
 - **mpm**: the advance with a selected stage (`ns.mpm.Options`);
 - **render**: a pass whose statics select a lighting insert, a texture lookup variant, clipping, multisampling or
   the `environment_light` term (`RenderChain.host`).
 
-The actuation and MPM stages are step extensions with `plan.Implementation(host=True, host_trainium=True)`: their
+The actuation, solver, sensors and MPM stages are step extensions with
+`plan.Implementation(host=True, host_trainium=True)`: their
 ports are copied from the resident batch as the step has left them so far, `run` computes on the host, and the
 fields it writes are copied back into the resident batch before the next launch. A render host pass reads a host
 copy of the batch with the current frame's images, and its images go back into the frame for the following passes.
 In all three the operators the host code calls launch their kernels on the NeuronCore, and `sim.last_run()` marks
 the stage with `execution="host"`. This path has run with every launch in the NKI simulator
-(`tests/support/simulated_trainium.py`), not yet on a chip. See [Actuation](topics/actuation.md#devices),
-[MPM](topics/mpm.md#devices) and [Rendering](guide/rendering.md).
+(`tests/support/simulated_trainium.py`), not yet on a chip; the solver and sensors stages there give the
+simulator's records bit for bit. See [Actuation](topics/actuation.md#devices), [MPM](topics/mpm.md#devices),
+[Constraints](topics/constraints.md), [Sensors](topics/sensors.md) and [Rendering](guide/rendering.md).
 
 ### Coupling links on trainium
 

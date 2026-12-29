@@ -86,7 +86,8 @@ def _variant(extension, hooks=(), state=(), reads=()):
     the hooks read. With no hooks it is the plain solve in its host form. It also reads the fields that
     carry per-environment body records (``cinert``, ``xpos``), so the solve follows them, and (through the
     tgs_integrated_solve binding) ``qacc_smooth``: the sweeps start from the free velocity, the entry velocity
-    plus timestep * qacc_smooth.
+    plus timestep * qacc_smooth. It is a host stage on every device; on ``"trainium"`` it runs between the resident
+    launches (``plan.Implementation.host_trainium``), and the hooks launch their kernels on the core.
     """
     source = extension.binding
     names = tuple(spec.name for spec in state)
@@ -95,7 +96,8 @@ def _variant(extension, hooks=(), state=(), reads=()):
     binding = Binding(_SEGMENT, (*source.reads, *extra, *names), (*source.writes, *names))
     return plan.StepExtension(binding, extension.phase, state=tuple(state),
                               static_config=(*extension.static_config, (_VARIANTS, tuple(hooks))),
-                              implementation=plan.Implementation(binding, _run, _build, _build, host=True))
+                              implementation=plan.Implementation(binding, _run, _build, _build, host=True,
+                                                                 host_trainium=True))
 
 
 def _run(model, data):
@@ -116,5 +118,5 @@ def _run(model, data):
 
 def _build(model, *args, **kwargs):
     names = ', '.join(dict.fromkeys(name for _, name, _ in model.stat[_VARIANTS]))
-    raise NotImplementedError(f'{names}: runs in the reference TGS solve on the host (devices "cpu" and "simulator"); '
+    raise NotImplementedError(f'{names}: runs in the reference TGS solve, a host stage of the step on every device; '
                               'the tgs_integrated_solve kernel and resident plan have no such variant')

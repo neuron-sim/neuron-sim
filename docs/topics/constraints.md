@@ -114,7 +114,7 @@ to it.
   - `rows`: the active rows found (3, 6 or 1; 0 where the equality is inactive, and its errors are 0 there).
 - `sim.tool("noslip_restart", ...)`, `sim.tool("sleep_restart", ...)` and `sim.tool("tgs_restart", ...)`:
   save and restore the state of the NoSlip pass, the sleep advance and the last TGS step. `tgs_restart`
-  restores on cpu only; it saves on cpu and the simulator.
+  restores on cpu only; it saves on every device.
 - `sim.tool("maximal_joint_restart", action="save", body_ids=...)`: a checkpoint of the maximal bodies by
   stable body ID; `action="restore", saved=..., body_ids=...` writes one back, mapping its environments
   `src_ids` onto `dst_ids` (all, in order, by default). Every joint kind and param without carried state
@@ -152,14 +152,15 @@ runs the NKI kernels in the NKI simulator and `"trainium"` on a NeuronCore. See 
 - Constraint assembly, Newton (with or without islands), CG, `method="pgs"`, `method="tgs"`,
   `noslip_iterations`, `cone_groups` and a `Sleep` advance with its default decision and wake run on every
   device.
-- The variants run inside the step, in the host form of their stage, on `"cpu"` and `"simulator"`:
-  `pgs_contact`, `pgs_warmstart`, `pgs_solve`, `pgs_rows`, `clutches`, `motors`, `noslip`, `conveyor`, every
-  `tgs_*` field, `distance_pairs`, `joint_loss`, `rotational_friction` and the `Sleep` choices that add a hook to
-  the sleep advance (decision, wake, joints, `source="noslip"`). Their operators run on the Sim's device (on
-  `"simulator"` their kernels, launched from the host stage). On `"trainium"` attaching one raises
-  `NotImplementedError` naming it: the trainium step runs each stage as a resident program on the device batch
-  and has no host stage. The `Sleep` before terms (supports, contacts, targets, gravity) run on every device,
-  trainium included: they read and write the resident batch through the solver handle, and the resident sleep
+- The variants run inside the step, in the host form of their stage, on every device: `pgs_contact`,
+  `pgs_warmstart`, `pgs_solve`, `pgs_rows`, `clutches`, `motors`, `noslip`, `conveyor`, every `tgs_*` field,
+  `distance_pairs`, `joint_loss`, `rotational_friction` and the `Sleep` choices that add a hook to the sleep
+  advance (decision, wake, joints, `source="noslip"`). The reference PGS, TGS or NoSlip solve or sleep step runs
+  on the host and the variant's operators run on the Sim's device (on `"simulator"` and `"trainium"` their
+  kernels, launched from the host stage). On `"trainium"` the stage runs between the resident launches: its
+  ports are copied off the resident batch and its writes copied back before the next launch
+  ([host stages](../devices.md#host-stages-in-the-trainium-step)). The `Sleep` before terms (supports, contacts,
+  targets, gravity) run on every device, trainium included: they read and write the resident batch through the solver handle, and the resident sleep
   advance carries their state.
   The terms `tgs_joint_motor_budget`, `tgs_polynomial_joint`, `tgs_transmission_limit`, `pgs_split_impulse`
   and `pgs_loop_drift`, and the solver tools (`sim.tool`), run their operator on the Sim's device too: the NumPy
@@ -205,7 +206,8 @@ runs the NKI kernels in the NKI simulator and `"trainium"` on a NeuronCore. See 
 - With the `rk4` integrator, `method="pgs"`, `noslip_iterations` and `cone_groups` raise
   `NotImplementedError` when the step is planned (the intermediate solves cannot use a replaced solver).
 - Equality constraints other than `connect`, `weld`, `joint` and `tendon` raise `NotImplementedError`.
-- The solver variants and the sleep choices are refused on `"trainium"`; the maximal joint kinds with params
-  and the `Sweep` methods run on the reference device only. A maximal population without joints is
+- The solver variants and the sleep choices run their reference solve or sleep step on the host on every device
+  (on `"trainium"` as a host stage between the resident launches); the maximal joint kinds with params and the
+  `Sweep` methods run on the reference device only. A maximal population without joints is
   refused on `"trainium"`.
 - `sim.solver("solver").write` and `sim.solver("constraint").write` replace the whole batch.

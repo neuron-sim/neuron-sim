@@ -34,8 +34,13 @@ sleep_state_write (poses and twists written, the islands they touch stepped); wi
 The terms and tools of this topic, and the hooks of the PGS, TGS, NoSlip and sleep variants below, run
 their operator on the Sim's device: on ``"cpu"`` its NumPy reference, on ``"simulator"`` its kernel
 (``ops.run`` for an operator with an array-level entry, ``ops.build`` and ``ops.launch`` on its ports
-otherwise, ``neuron_sim.solver.wiring._kernel_ports``). The glue around them (the host solve the hooks
-run in, the row and body layouts) stays on the host. The TGS inserts tgs_joint_loss and tgs_distance_range
+otherwise, ``neuron_sim.solver.wiring._kernel_ports``), on ``"trainium"`` its kernel on the NeuronCore (a
+standalone launch). The glue around them (the host solve the hooks run in, the row and body layouts) stays on
+the host. The variants run inside a stage of the step (the PGS, TGS or NoSlip solve, the sleep advance), in
+the stage's host form: between the simulator's kernels, or on ``"trainium"`` as a host stage of the resident
+step (``plan.Implementation.host_trainium``): the stage's ports are copied off the resident batch, the host
+form runs with the hooks launching their kernels on the NeuronCore, and the fields it writes are copied back
+before the next launch. The TGS inserts tgs_joint_loss and tgs_distance_range
 pass the impulses of the substep's earlier sweeps (``accumulated``) to the reference and the kernel alike.
 
 Twelve step rows run only in part of the steps, and their rows say when by a reason, not by an option.
@@ -65,7 +70,7 @@ row gives that call with the choice it makes.
 ``Options(pgs_contact=..., pgs_warmstart=..., pgs_solve=...)`` with ``method="pgs"`` selects another
 way for the PGS solve to compute one of its parts (at most one of the three); the selected operator
 runs in the reference solve in place of the one it replaces (the solve on the host, the operator on the
-Sim's device as above; ``device="cpu"`` or ``"simulator"``, ``"trainium"`` refuses it): ``pgs_contact='anisotropic'`` (pgs_anisotropic instead of pgs_rigid_step),
+Sim's device as above, on every device): ``pgs_contact='anisotropic'`` (pgs_anisotropic instead of pgs_rigid_step),
 ``'color_sweep'`` (pgs_color_sweep), ``'normal_patch'`` (pgs_normal_patch), ``'patch'``
 (pgs_normal_patch, then pgs_patch for the friction); ``pgs_warmstart='patch_transfer'``
 (pgs_patch_transfer instead of pgs_warmstart); ``pgs_solve='island_step'``, ``'joint_contact'`` or
@@ -73,7 +78,7 @@ Sim's device as above; ``device="cpu"`` or ``"simulator"``, ``"trainium"`` refus
 PGS solve, on models whose moving bodies each have one free joint).
 
 ``Options(method="pgs", pgs_rows=(...))`` takes row families out of the mixed scan of the PGS solve
-(pgs_mixed_history) and solves them with another operator, also on the host (cpu or simulator):
+(pgs_mixed_history) and solves them with another operator, also in the host solve (every device):
 ``'coupled_sweep'`` (pgs_coupled_sweep), ``'dry_friction'`` (pgs_joint_dry_friction),
 ``'polynomial_joint'`` (pgs_polynomial_joint), ``'tendon_coupling'`` (pgs_tendon_coupling),
 ``'tendon_rows'`` (pgs_tendon_rows), ``'compliant_joint'`` (pgs_compliant_joint), ``'joint_block'``
@@ -81,19 +86,19 @@ PGS solve, on models whose moving bodies each have one free joint).
 correction of the joint and tendon equalities.
 
 ``Options(method="pgs", clutches=Clutches(...), motors=Motors(...))`` adds rows to the PGS solve after
-its mixed scan, on the host (cpu or simulator): pgs_clutch (torque-limited couplings between two DOFs) and
+its mixed scan, in the host solve (every device): pgs_clutch (torque-limited couplings between two DOFs) and
 pgs_motor_limit (torque-capped velocity motors with the stops of their joint ranges); their
 engagement, targets and switches are state written through ``sim.solver("solver").write``.
 
-``Options(noslip_iterations=n, noslip=...)`` replaces the NoSlip pass after the Newton solve, on
-the host (cpu or simulator): ``'sweep'`` (noslip_sweep), ``'spin_budget'`` (noslip_spin_budget),
+``Options(noslip_iterations=n, noslip=...)`` replaces the NoSlip pass after the Newton solve, in
+the host schedule (every device): ``'sweep'`` (noslip_sweep), ``'spin_budget'`` (noslip_spin_budget),
 ``'anchor_history'`` (noslip_anchor_history, anchors kept as state), ``'patch_motion'``
 (noslip_patch_motion) and, with ``Sleep(bodies=...)``, ``'sleep'`` (noslip_sleep: sleeping islands of the
 model bodies stay at rest unless a contact slips, which wakes them). ``Options(noslip_iterations=n,
 conveyor=...)`` runs noslip_conveyor after the NoSlip pass, with each geom's surface velocity as state.
 
 ``Options(method="tgs", tgs_contact=..., tgs_friction=..., tgs_warmstart=True)`` changes parts of the
-TGS solve, on the host (cpu or simulator): ``tgs_contact`` replaces the joint and contact sweeps of
+TGS solve, in the host solve (every device): ``tgs_contact`` replaces the joint and contact sweeps of
 tgs_contact_joint on models without slide-limit rows by ``'active_rows'`` (tgs_active_rows),
 ``'compliance'`` (tgs_compliance), ``'dynamic_islands'`` (tgs_dynamic_islands) or
 ``'history_timestep'`` (tgs_history_timestep, history kept as state); ``tgs_friction`` replaces the
@@ -102,16 +107,16 @@ friction update of the sweeps (tgs_friction_update) by ``'frame_transport'`` (tg
 substep from the previous frame's contact impulses (tgs_frame_warmstart, history as state).
 
 ``Options(method="tgs", tgs_exit=True)`` keeps the exit of the last TGS step (substep clock, body motion
-after each substep, committed motion) as state ``tgs_exit_*``, on the host (cpu or simulator).
-``sim.tool("tgs_restart")`` saves it on both; restoring an archive runs on cpu only.
+after each substep, committed motion) as state ``tgs_exit_*``, in the host solve (every device).
+``sim.tool("tgs_restart")`` saves it on every device; restoring an archive runs on cpu only.
 
 ``Options(method="tgs", distance_pairs=DistancePairs(...), joint_loss=True, rotational_friction=True)``
-adds rows to each substep of the TGS solve, on the host (cpu or simulator): tgs_distance_range (distance
+adds rows to each substep of the TGS solve, in the host solve (every device): tgs_distance_range (distance
 ranges between two body anchors, the table as state) and tgs_joint_loss (friction loss of slide
 joints) in each sweep after the joint rows and before the contacts, tgs_rotational_friction (twist
 and rolling friction of the contacts) after its sweeps.
 
-``Sleep(decision=..., wake=..., joints=...)`` changes the sleep advance, on the host (cpu or simulator):
+``Sleep(decision=..., wake=..., joints=...)`` changes the sleep advance, in its host form (every device):
 ``decision="hysteresis"`` (sleep_hysteresis) or ``"island_energy"`` (sleep_island_energy) replaces the
 island sleep decision (island_sleep_update), ``wake="excitation"`` (sleep_excitation) the wake by any
 applied wrench, and ``joints`` (loop_sleep_transition) builds the sleep edges from declared joints.
@@ -125,8 +130,8 @@ each step read slots the caller writes: island_impulse_wake (contact impulses) a
 ``Sleep(targets=T)`` and sleep_gravity_change (a changed gravity field, state ``sleep_gravity``)
 ``Sleep(gravity=True)``. ``Sleep(source="noslip", bodies=...)`` with ``noslip_iterations`` runs
 sleep_after_noslip in place of the NoSlip pass: the sleep step takes the mapped model bodies' velocities
-after the correction. The sleep_impulse_memory decision and sleep_after_noslip run inside the step, on the
-host (cpu or simulator); the four wake terms run before the step on every device, trainium included (the
+after the correction. The sleep_impulse_memory decision and sleep_after_noslip run inside the step, in the
+host form of their stage (every device); the four wake terms run before the step on every device, trainium included (the
 plain resident sleep advance carries their state).
 """
 
@@ -658,7 +663,9 @@ class Sleep:
                                           ``Options(noslip_iterations=n)``; only with the default decision,
                                           wake and no ``joints``).
 
-    Any of the choices after ``initial`` runs on the host, on ``device="cpu"`` or ``"simulator"``.
+    ``decision``, ``wake``, ``joints`` and ``source="noslip"`` run in the host form of the sleep advance (or of
+    the NoSlip solve), on every device: on ``"trainium"`` as a host stage of the resident step. ``supports``,
+    ``contacts``, ``targets`` and ``gravity`` alone keep the resident advance; their terms run before the step.
     """
 
     nbody: int
@@ -1114,13 +1121,13 @@ class Options:
                        ``contact_friction[2:5]`` of condim 4 and 6 contacts) after each substep's sweeps.
     tgs_exit           with ``method="tgs"``, True keeps the exit of the last step as extra state
                        ``tgs_exit_*`` (substep clock, body motion after each substep, committed motion), for
-                       ``sim.tool("tgs_restart")`` (saving on cpu or simulator, restoring on cpu only).
+                       ``sim.tool("tgs_restart")`` (saving on every device, restoring on cpu only).
 
     ``method="pgs"`` or ``"tgs"``, ``noslip_iterations``, ``cone_groups`` and ``newton_resident`` each replace
     the solve: at most one of them is set. At most one of ``pgs_contact``, ``pgs_warmstart`` and ``pgs_solve`` is set;
     they, ``pgs_rows``, ``clutches``, ``motors``, ``noslip``, ``conveyor``, the ``tgs_*`` fields,
-    ``distance_pairs``, ``joint_loss``, ``rotational_friction`` and ``tgs_exit`` run on the host, on
-    ``device="cpu"`` or ``"simulator"``.
+    ``distance_pairs``, ``joint_loss``, ``rotational_friction`` and ``tgs_exit`` run in the host form of their
+    stage, on every device (on ``"trainium"`` a host stage of the resident step).
     ``distance_pairs``, ``joint_loss`` and ``rotational_friction`` are not set with ``tgs_contact``.
     """
 
@@ -1374,7 +1381,6 @@ class Options:
             if value is None:
                 continue
             keyword, names, glue = values[value]
-            _host(sim, f'{option}={value!r}', names)
             if hasattr(glue, 'check'):
                 glue.check(sim._model)
             hooks.append((keyword, names, partial(glue.step, device=sim._device)))
@@ -1382,7 +1388,6 @@ class Options:
             reads.extend(getattr(glue, 'READS', ()))
         for value in self.pgs_rows:
             name, glue = _ROWS[value]
-            _host(sim, f'pgs_rows {value!r}', name)
             if hasattr(glue, 'check'):
                 glue.check(sim._model)
             hook = (partial(glue.step, beta=self.pgs_rows_beta, device=sim._device) if value in _BETA
@@ -1392,7 +1397,6 @@ class Options:
         initial = {}
         nenv, dtype = sim._data.nenv, sim._data.dtype
         if self.clutches is not None:
-            _host(sim, 'clutches', 'pgs_clutch')
             clutches = self.clutches
             pgs_clutch.check(sim._model, clutches.shafts)
             hooks.append(('inserts', 'pgs_clutch', partial(pgs_clutch.step, device=sim._device, shafts=clutches.shafts,
@@ -1401,7 +1405,6 @@ class Options:
             initial['pgs_clutch_engagement'] = np.broadcast_to(clutches.engagement.astype(dtype),
                                                                (nenv, len(clutches.shafts))).copy()
         if self.motors is not None:
-            _host(sim, 'motors', 'pgs_motor_limit')
             motors = self.motors
             pgs_motor_limit.axes(sim._model, motors.axes)
             hooks.append(('inserts', 'pgs_motor_limit', partial(pgs_motor_limit.step, device=sim._device,
@@ -1426,7 +1429,6 @@ class Options:
         """
         hooks, state, reads, writes, initial = [], [], [], [], {}
         if self.noslip == 'sleep':
-            _host(sim, 'noslip=\'sleep\'', 'noslip_sleep')
             column, slot = noslip_sleep.check(sim._model, self.sleep.bodies)
             hooks.append(('correction', 'noslip_sleep', partial(
                 noslip_sleep.step, device=sim._device, column=column, slot=slot,
@@ -1436,12 +1438,10 @@ class Options:
             writes.extend(noslip_sleep.WRITES)
         elif self.noslip is not None:
             name, glue = _NOSLIP[self.noslip]
-            _host(sim, f'noslip={self.noslip!r}', name)
             hooks.append(('correction', name, partial(glue.step, device=sim._device)))
             state.extend(getattr(glue, 'STATE', ()))
             reads.extend(glue.READS)
         if self.sleep is not None and self.sleep.source == 'noslip':
-            _host(sim, 'Sleep(source=\'noslip\')', 'sleep_after_noslip')
             sleep_after_noslip.check(sim._model, self.sleep.bodies)
             hooks.append(('correction', 'sleep_after_noslip', partial(
                 sleep_after_noslip.step, device=sim._device, config=_sleep_config(sim, self.sleep),
@@ -1449,7 +1449,6 @@ class Options:
             reads.extend(sleep_after_noslip.READS)
             state[:0] = advance.state           # the sleep fields first, as in the advance
         if self.conveyor is not None:
-            _host(sim, 'conveyor', 'noslip_conveyor')
             if self.conveyor.shape[0] != sim._model.ngeom:
                 raise OptionsError(f'solver Options.conveyor: conveyor has {self.conveyor.shape[0]} rows; the model '
                                    'has '
@@ -1473,7 +1472,6 @@ class Options:
         hooks, state, reads, initial = [], [], [], {}
         if self.tgs_contact is not None:
             name, glue = _TGS_CONTACT[self.tgs_contact]
-            _host(sim, f'tgs_contact={self.tgs_contact!r}', name)
             glue.check(sim._model)
             hook = (partial(glue.step, anchor_tol=self.tgs_anchor_tol, device=sim._device)
                     if self.tgs_contact == 'history_timestep' else partial(glue.step, device=sim._device))
@@ -1482,18 +1480,15 @@ class Options:
             reads.extend(getattr(glue, 'READS', ()))
         if self.tgs_friction is not None:
             name, glue = _TGS_FRICTION[self.tgs_friction]
-            _host(sim, f'tgs_friction={self.tgs_friction!r}', name)
             hooks.append(('tangential', name, partial(glue.step, device=sim._device)))
             state.extend(glue.STATE)
         if self.tgs_warmstart:
-            _host(sim, 'tgs_warmstart', 'tgs_frame_warmstart')
             normal = self.tgs_friction is not None or self.tgs_contact == 'active_rows'
             hooks.append(('seed', 'tgs_frame_warmstart', partial(tgs_frame_warmstart.step, device=sim._device,
                                                                  anchor_tol=self.tgs_anchor_tol, normal_only=normal)))
             state.extend(tgs_frame_warmstart.STATE)
         if self.distance_pairs is not None:
             pairs = self.distance_pairs
-            _host(sim, 'distance_pairs', 'tgs_distance_range')
             tgs_distance_range.check(sim._model, pairs.bodies)
             hooks.append(('inserts', 'tgs_distance_range', partial(tgs_distance_range.step, device=sim._device,
                                                                    beta=pairs.beta,
@@ -1505,16 +1500,13 @@ class Options:
                                 ('tgs_distance_range', np.stack((pairs.lower, pairs.upper), axis=-1).astype(dtype))):
                 initial[name] = np.broadcast_to(value, (nenv, *value.shape)).copy()
         if self.joint_loss:
-            _host(sim, 'joint_loss', 'tgs_joint_loss')
             tgs_joint_loss.joints(sim._model)
             hooks.append(('inserts', 'tgs_joint_loss', partial(tgs_joint_loss.step, device=sim._device)))
             hooks.append(('frictionloss', 'tgs_joint_loss', True))
         if self.rotational_friction:
-            _host(sim, 'rotational_friction', 'tgs_rotational_friction')
             hooks.append(('inserts', 'tgs_rotational_friction', partial(tgs_rotational_friction.step,
                                                                         device=sim._device)))
         if self.tgs_exit:
-            _host(sim, 'tgs_exit', 'tgs_restart')
             hooks.append(('record', 'tgs_restart', tgs_restart.record))
             state.extend(tgs_restart.fields(self.substeps))
         return step_tgs._variant(extension, tuple(hooks), tuple(state), tuple(reads)), initial
@@ -1541,8 +1533,7 @@ class Options:
             model that already declares a step extension, ``conveyor`` does not have one row per geom,
             the sleep parameters are invalid, or the model does not fit a chosen variant.
         NotImplementedError
-            A variant that runs only in the host solve (devices ``"cpu"`` and ``"simulator"``) is chosen
-            on device ``"trainium"``, or ``load_steps`` (trainium only) on device ``"cpu"`` or ``"simulator"``.
+            ``load_steps`` (trainium only) on device ``"cpu"`` or ``"simulator"``.
         UnsupportedSettingError
             ``pgs_solve=...`` (a hook that replaces the whole PGS solve and leaves the row forces ``efc_force``
             at zero) next to touch, contact, force or torque sensors, which read those rows. Raised when the
@@ -1667,24 +1658,6 @@ def _refuse_row_sensors(sim, *, setting, fix):
                                       f'model\'s {", ".join(found)} sensors read; {fix}')
 
 
-def _host(sim, setting, names):
-    """Refuse on trainium a variant that runs inside the step as a host segment.
-
-    The variant's hooks run inside the host form of a stage of the step (the PGS, TGS or NoSlip solve, the
-    sleep advance); on the simulator the launcher runs that host segment on the host batch and the hooks launch
-    their kernels. On trainium every stage of a step with declared extensions is a resident program launched on
-    the device batch, one after the other, and the launcher has no host segment (copy the stage's ports off the
-    device, run its host form, write its outputs back). A device form of the stage with the variant in it (a
-    resident segment) does not exist either.
-    """
-    if sim._device == 'trn':
-        raise NotImplementedError(f'solver options: {setting} ({names}) runs inside the step, in the host form of '
-                                  'its stage (devices "cpu" and "simulator", where its kernels launch from that '
-                                  'host stage); on device "trainium" each stage of the step is a resident program '
-                                  'on the device batch and the launcher has no host stage, nor does a resident '
-                                  'program of the stage with this variant exist')
-
-
 def _bind_noslip(sim):
     if sim._device == 'trn':
         launcher.set_recorder(sim._recorder)
@@ -1799,34 +1772,27 @@ def _sleep_variant(sim, sleep, item, *, noslip=False):
             single_limit=memory.single_limit, accumulated_limit=memory.accumulated_limit, quiet_limit=memory.quiet_limit,
             sleep_duration=float(sleep.sleep_duration))))
         state.extend(sleep_impulse_memory.fields(sleep.nbody))
-    terms = []
     if sleep.supports is not None:
         state.extend(sleep_moving_frame.fields(sleep.nbody, sleep.nsupport))
         for name in ('sleep_frame_support', 'sleep_frame_previous'):
             initial[name] = np.broadcast_to(sleep.supports, (nenv, sleep.nbody)).copy()
-        terms.append('sleep_moving_frame')
     if sleep.contacts:
         state.extend(_sleep.contact_fields(sleep.contacts))
-        terms.append('island_impulse_wake, sleep_support_loss')
     if sleep.targets:
         state.extend(_sleep.target_fields(sleep.targets))
-        terms.append('sleep_constraint_target')
     if sleep.gravity:
         state.extend(_sleep.gravity_fields(sleep.nbody))
         gravity = np.broadcast_to(np.asarray(sim._model.opt.gravity, dtype=sim._data.dtype), (nenv, 3))
         initial['sleep_gravity'] = gravity.copy()
         initial['sleep_previous_gravity'] = gravity.copy()
-        terms.append('sleep_gravity_change')
-    if sleep.source == 'noslip':
-        terms.append('sleep_after_noslip')
     if not hooks and sleep.source != 'noslip':
         # Only before terms (supports, contacts, targets, gravity) and their state: the terms run on the host
         # before the step and read and write the sleep fields through this topic's handle (sim.read / sim.write
         # of the resident batch on trainium), the step only carries their state. The plain advance (its kernel,
         # its resident program on trainium) runs with the extra fields as carried state, on every device.
         return step_sleep._Advance(item.binding, item.phase, (*item.state, *state), sleep=item.sleep), initial
-    names = ', '.join(dict.fromkeys([name for _, name, _ in hooks] + terms))
-    _host(sim, 'sleep', names)
+    # A hook (decision, wake, joints, noslip prepare) or Sleep(source="noslip"): the reference sleep step with the
+    # hooks, in the advance's host form on every device (a host stage of the resident step on trainium).
     return step_sleep._variant(item, tuple(hooks), tuple(state), reads), initial
 
 
