@@ -11,6 +11,12 @@ release is made.
 
 ### Changed
 
+- The cloth restore kernel (`cloth_batch_state.restore`, simulator and trainium) now takes sheets of 64 x 64
+  vertices and more (was: refused from 21 x 21, "bytes per partition"). A sheet whose restore does not fit one
+  kernel runs as a sequence of leaf kernels (`cloth_batch_state._leaves`: identities, fan labels, ranks, keys, the
+  assignment, then nodes, faces, hinges and seams), each reading the sheet's tables a block at a time from device
+  memory. Bit for bit with the reference on the simulator for 24 x 24 and 64 x 64 and on the shuffled strip;
+  `tests/chip/cloth/test_cloth_restore_sizes.py` has not run on a chip yet.
 - On `"trainium"` `ns.cable.Options(transport="material")` now attaches (was refused: "not in the resident cable
   program"). The resident cable program reads the transported mass and momentum (`cable_transported`), and the host
   binds a frame before every step that follows a step, as on the simulator, so the transport runs there and
@@ -152,6 +158,14 @@ release is made.
 
 ### Fixed
 
+- On `"trainium"` the cloth-rigid link (`attach=` on a cloth) refused every sheet without seams, which is every
+  sheet `add_deformable` makes ("expected positive face, seam, body and attachment capacities"). The exchange
+  kernel now has a variant without the seam ports, and the trainium program wires it. Trainium now computes the
+  coupling force on the rigid bodies (`qfrc_coupling`) with the same merge and projection kernels as the
+  simulator, which also removes a difference of about one float32 ulp between them on free bodies. The simulator
+  now runs a sheet without seams through the same seamless exchange kernel. A 5 x 5 sheet over six steps and a
+  21 x 21 sheet: simulator and trainium code (launches in the NKI simulator) bit for bit, both within the bounds
+  of cpu; `tests/chip/coupling/test_cloth_rigid_seamless.py` has not run on a chip yet.
 - Without the NKI toolchain, attaching render Options with a table (`light_profiles`, `decals`, `texture_tables`)
   to a `"simulator"` Sim raised a bare `ModuleNotFoundError` from the attach-time capacity check. The options now
   attach, as every other selection does without the toolchain, and the first step raises `ns.ops.ToolchainMissing`

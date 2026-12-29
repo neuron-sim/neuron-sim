@@ -462,6 +462,71 @@ def test_restore_blocks(launch, layout, case):
     with patch.object(kernel, '_CHUNKS', (layout,)):
         program = kernel.build(model)
     assert program.cloth_layout == layout
+    _blocks_case(model, program, launch, case)
+
+
+@pytest.mark.simulator
+@pytest.mark.parametrize('layout', [(2, 3), (3, 5)])
+@pytest.mark.parametrize('case', ['split', 'rejoin', 'overlap', 'reset', 'bad'])
+def test_restore_leaves(launch, layout, case):
+    """The restore split into leaf kernels (``kernel._leaves``, the program ``build`` gives when one restore
+    kernel does not fit a partition), two or three rows at a time with the tables of more than three or five rows
+    in HBM: the same bits as the reference, a rejected row unchanged."""
+    from neuron_sim.cloth.core.cloth_batch_state import kernel
+
+    model = binding(np.float32)
+    program = kernel._leaves(model, layouts=(layout,))
+    assert {leaf.cloth_layout for leaf in program.leaves} == {layout}
+    assert len(program.leaves) > 1
+    _blocks_case(model, program, launch, case)
+
+
+@pytest.mark.simulator
+def test_restore_leaves_of_closed_and_empty_fans(launch):
+    """The leaf restore (``kernel._leaves``) of the closed fan and the empty mesh of ``test_closed_fan`` and
+    ``test_empty_connections``, and of the mixed transaction of ``test_mixed_transaction``: the reference's bits."""
+    from neuron_sim.cloth.core.cloth_batch_state import kernel
+
+    points = np.array(POINTS[:4], np.float32)
+    model = numpy_ref.bind(points, points, [[0, 1, 2], [1, 0, 3], [2, 1, 3], [0, 2, 3]], 1, 1, 6, rest_angle=.25)
+    target = numpy_ref.create(model, [1, 7])
+    source = numpy_ref.create(model, [7, 1], [[True, False, False, False, False, False],
+                                              [True, True, True, False, False, False]])
+    got, accepted = kernel.restore(model, target, [7, 1], source, launch=launch,
+                                   program=kernel._leaves(model, layouts=((2, 3),)))
+    assert accepted.all()
+    _exact(got, numpy_ref.restore(model, target, [7, 1], source))
+
+    model = numpy_ref.bind(points, -points, [[0, 1, 2]], 1, 1, 6)
+    target = numpy_ref.create(model, [17, 5])
+    target.mass[:] += 1
+    target.node_id[:, 4:] = 37
+    target.position[:, 4:] = -8
+    got, accepted = kernel.restore(model, target, [5], launch=launch, program=kernel._leaves(model))
+    assert_array_equal(accepted, [False, True])
+    _exact(got, numpy_ref.restore(model, target, [5]))
+
+    model = binding(np.float32)
+    ids = np.arange(13)
+    target = shuffled(model, ids, masks(ids + 1), 222)
+    source = shuffled(model, ids, masks(ids + 2), 223)
+    for row, name in enumerate(('face_id', 'hinge_id', 'seam_id', 'node_id'), 1):
+        getattr(source, name)[row, 0] = getattr(source, name)[row, 1]
+    for row, name in enumerate(('faces', 'hinges', 'seam_edges'), 5):
+        getattr(source, name)[row].flat[0] += 1
+    source.boundary[8, 0, 1] ^= True
+    source.count[9] -= 1
+    source.node_id[11, 0, 1] += 1
+    want = numpy_ref.restore(model, target, [0, 10, 12], source)
+    got, accepted = kernel.restore(model, target, ids, source, launch=launch,
+                                   program=kernel._leaves(model, layouts=((3, 5),)))
+    assert_array_equal(accepted, np.isin(ids, [0, 10, 12]))
+    _exact(got, want)
+
+
+def _blocks_case(model, program, launch, case):
+    from neuron_sim.cloth.core.cloth_batch_state import kernel
+
     ids = np.arange(7)
     old, cuts = masks(ids + 3), masks(ids + 1)
     (cuts if case == 'split' else old).fill(case in ('split', 'rejoin'))

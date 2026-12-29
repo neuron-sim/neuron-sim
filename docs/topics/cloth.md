@@ -145,10 +145,10 @@ The cloth topic has no queries. The full list, with the status of each operator:
   vertices (4,096 vertices, 7,938 triangles) are checked, on the simulator against cpu and on trainium code in
   the NKI simulator; 128 x 128 builds. The instructions per step grow with the sheet: about 0.65 million for
   64 x 64. A cloth with a step variant runs the host step on the simulator and has no such limit there.
-- The cloth restore kernel fits sheets of up to 20 x 20 vertices.
-- The cloth-rigid link on trainium needs a cloth with at least one seam, so a sheet from `add_deformable` with
-  `attach=` is refused there (it runs on cpu and the simulator). With a seam it takes sheets of up to 64 x 64
-  vertices.
+- The cloth restore kernel is one kernel for sheets of up to 21 x 21 vertices; a larger sheet runs as a
+  sequence of leaf kernels, checked to 64 x 64.
+- The cloth-rigid link on trainium takes sheets of up to 64 x 64 vertices, with or without seams, so a sheet from
+  `add_deformable` with `attach=` runs on every device.
 - `attach=` puts every cloth body of the scene on the cloth-rigid link, which has no weight term: every cloth
   body then needs `weight=False` or zero gravity.
 - Positions of a body can be set on trainium only, for a cloth advanced alone; velocities cannot be set.

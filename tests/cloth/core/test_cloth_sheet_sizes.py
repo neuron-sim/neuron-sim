@@ -10,8 +10,10 @@
 - Blocks: a leaf that evaluates its elements in blocks (``cloth_batch_state._fit``, ``_chunks``; the last block
   moved back over rows of the one before) gives the same bits as the whole-sheet leaf, on the shuffled strip of
   ``test_cloth_resident`` (split nodes, creases, seams, empty slots).
-- Restore: the restore kernel (``cloth_batch_state.restore``) of a 20 x 20 sheet fits a partition and gives the
-  bits of the reference.
+- Restore: the restore (``cloth_batch_state.restore``) of a 21 x 21 sheet is one kernel; from 22 x 22 on
+  ``build`` splits it into leaf kernels (``cloth_batch_state._leaves``) that each fit a partition, up to the 64 x 64
+  sheet at least. Both give the bits of the reference (the 64 x 64 one in the chip rerun: about ten minutes in the
+  simulator).
 - The simulator's cloth step: a weighted 11 x 11 sheet (the ``cloth_mass_load`` term, no step variant) runs the
   resident leaves on the simulator, never ``cloth_step_entry.reference.run``, gives the bits of the trainium code
   (``tests.support.simulated_trainium``) and stays within the bound of
@@ -39,7 +41,7 @@ from tests.cloth.core.test_cloth_step_entry import AIR, DT, MODULI
 SPACING = 0.05
 LARGEST = 64              # vertices along a side of the largest flat sheet the tests build
 RESIDENT = 20             # the largest that fits with every table in SBUF
-RESTORED = 20             # the largest whose restore kernel fits
+RESTORED = 21             # the largest whose restore is one kernel; a larger one runs as leaf kernels
 LEAVES = ('cloth_faces', 'cloth_history', 'cloth_sums', 'cloth_nodes')
 
 
@@ -88,15 +90,34 @@ def test_larger_sheet_refused_with_every_table_in_sbuf():
 
 
 @pytest.mark.simulator
-def test_restore_of_a_large_sheet(launch):
+@pytest.mark.parametrize('vertices', [RESTORED, RESTORED + 3])
+def test_restore_of_a_large_sheet(launch, vertices):
+    restored(vertices, launch)
+
+
+@pytest.mark.simulator
+def test_restore_leaves_of_the_largest_sheet():
+    from neuron_sim.cloth.core.cloth_batch_state import kernel as batch
+    from neuron_sim.runtime import conv
+
+    program = batch.build(sheet('cpu', LARGEST, nenv=1)[0].solver('cloth').model.binding)
+    assert isinstance(program, batch._Leaves)
+    for leaf in program.leaves:
+        assert leaf.sbuf_estimate <= conv.CAPACITY, (leaf.segment, leaf.sbuf_estimate)
+
+
+def restored(vertices, launch):
+    """Restore two environments of a ``vertices`` x ``vertices`` sheet (one with its faces in another slot order)
+    with the kernel program ``build`` gives, against the reference: the same bits."""
     from neuron_sim.cloth.core.cloth_batch_state import kernel as batch
     from neuron_sim.cloth.core.cloth_batch_state import reference as cloth
     from neuron_sim.runtime import conv
 
-    solver = sheet('cpu', RESTORED, nenv=1)[0].solver('cloth')
+    solver = sheet('cpu', vertices, nenv=1)[0].solver('cloth')
     model = solver.model.binding
     program = batch.build(model)
     assert program.sbuf_estimate <= conv.CAPACITY
+    assert isinstance(program, batch._Leaves) == (vertices > RESTORED)
     # the source of environment 3 holds other values and its first environment's faces in another slot order
     target, source = cloth.create(model, [3, 8]), cloth.create(model, [8, 3])
     rng = np.random.default_rng(0)
