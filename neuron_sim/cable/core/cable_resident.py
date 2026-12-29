@@ -13,7 +13,7 @@ OPERATOR = Operator(
     name="cable_resident",
     summary="Resident cable advance with separate control and committed history ports.",
     reference=(),
-    kernel=("build", "BINDING", "build_resident", "Frames"),
+    kernel=("build", "BINDING", "VARIANTS", "binding", "check_variants", "build_resident", "Frames"),
     static=(),
     host=(),
     device_entry=None,
@@ -84,14 +84,44 @@ def _handoff(cables, size):
                         context.slot_bytes, kernel, shapes[:6], (np.float32,) * 2 + (np.int32,) * 2 + (np.float32,) * 2)
 
 
-def build_resident(model, G=1):
-    """Declare the two leaves in the launcher's extension field scope."""
+# Variant hooks the resident program takes: ``transport`` (``Options(transport='material')``), whose insert reads
+# the transported mass and momentum of the bound grid (``cable_transported``, written by the host bind) in the grid
+# restore and writes nothing.
+VARIANTS = frozenset({'transport'})
+
+
+def binding(variants=None):
+    """The ports of the resident program of ``variants``: :data:`BINDING`, and the added fields the selected
+    insert reads (``cable_step_entry.binding``)."""
+    from neuron_sim.cable.core import cable_step_entry as entry
+
+    extra = entry.binding(variants).reads[len(entry.BINDING.reads):]
+    return BINDING if not extra else Binding(BINDING.segment, BINDING.reads + extra, BINDING.writes)
+
+
+def check_variants(variants):
+    """Refuse ``variants`` the resident program has no place for: a hook other than :data:`VARIANTS`, or an insert
+    that keeps history or writes added fields."""
+    variants = dict(variants or {})
+    hooks = {name for name, value in variants.items() if name not in ('history', 'thermal', 'reads', 'writes')
+             and value is not None}
+    if hooks - VARIANTS or variants.get('history') or variants.get('thermal') or variants.get('writes'):
+        raise NotImplementedError('cable: step variants are not in the resident cable program')
+    return variants
+
+
+def build_resident(model, G=1, *, variants=None):
+    """Declare the two leaves in the launcher's extension field scope.
+
+    ``variants`` (:func:`check_variants`) selects the inserts of the advance; the added fields they read are
+    inputs of the program (:func:`binding`), stored per node slot."""
     from neuron_sim.runtime import resident_plan as resident
     from neuron_sim.cable.core import cable_step_entry as entry
 
     if G != 1:
         raise ValueError('cable resident batches require G=1')
-    advance = entry.build(model)
+    variants = check_variants(variants)
+    advance = entry.build(model, variants=variants or None)
     dims = schema.dimensions(model)
     cables, size = int(dims.ncable), int(dims.capacity)
     nodes = (cables, size)
@@ -107,6 +137,10 @@ def build_resident(model, G=1):
         'controls': resident.Tensor((*nodes, 14), np.float32),
         'supports': resident.Tensor((cables, 2, 4), np.int32),
     }
+    ports = binding(variants)
+    for name in ports.reads[len(BINDING.reads):]:
+        rows = (cables,) if name in entry.CABLES else nodes
+        specs[name] = resident.Tensor((*rows, entry.WIDTHS[name]), np.float32)
     commits = {name: 'next_' + name for name in _HISTORY}
     versions = {**commits, 'controls': 'effective'}
     values = {version: specs[name] for name, version in versions.items()}
@@ -118,7 +152,7 @@ def build_resident(model, G=1):
         outputs = {name: versions[name] for name in kernel.writes}
         auxiliary = {'old': state} if 'old' in inputs else {}
         steps.append(resident.Stage(kernel.segment, kernel, inputs, outputs, auxiliary=auxiliary))
-    return resident.Plan({name: specs[name] for name in BINDING.reads}, values, tuple(steps), commits)
+    return resident.Plan({name: specs[name] for name in ports.reads}, values, tuple(steps), commits)
 
 
 def build(model):

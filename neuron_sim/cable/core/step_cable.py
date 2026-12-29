@@ -42,8 +42,9 @@ def _host_only(*args, **kwargs):
 
 def extension(model, *, device='sim', variants=None, state=()):
     """Declare only static capacities, not a batch or its controls; ``state`` adds further declared fields: the
-    added step state of the selected operators. On trainium the resident program neither reads nor writes them:
-    the batch carries them for the host terms that do (``cable.solver._RESIDENT_ADDED`` says which)."""
+    added step state of the selected operators. On trainium the resident program reads only those of the variants
+    it takes (``cable_resident.VARIANTS``: ``cable_transported`` for ``transport``) and writes none: the batch
+    carries the others for the host terms that do (``cable.solver._RESIDENT_ADDED`` says which)."""
     from neuron_sim.cable.core import cable_step_entry as entry
     device = canonical(device)
     dims = schema.dimensions(model)
@@ -62,7 +63,13 @@ def extension(model, *, device='sim', variants=None, state=()):
     if device == 'trn':
         state = tuple(spec for spec in state if spec.name in resident.BINDING.reads)
         if variants:
-            raise NotImplementedError('cable: step variants are not in the resident cable program')
+            # only the variants the resident program takes (cable_resident.VARIANTS): it reads their added fields
+            variants = resident.check_variants(variants)
+            binding = resident.binding(variants)
+            implementation = plan.Implementation(binding, _host_only, partial(entry.build, variants=variants),
+                                                 build_resident=partial(resident.build_resident, variants=variants))
+            return step_extension.StepExtension(binding, 'advance', state=state + extra,
+                                                implementation=implementation)
         return step_extension.StepExtension(resident.BINDING, 'advance', state=state + extra)
     state += extra
     if variants:
@@ -221,8 +228,20 @@ class Cable:
     def needs_before_step(self):
         """True when :meth:`before_step` may bind before a step, so ``Sim.step`` runs one step at a time: always on
         the host path, whose step reads the previous state the frame was bound with; on trainium, whose resident
-        program reads its own last commit, only after a restore (``restored_rows``)."""
-        return self._frames is None or self.__dict__.get('_restored') is not None
+        program reads its own last commit, after a restore (``restored_rows``), and always when the solver binds
+        every step (``binds_every_step``)."""
+        return self._frames is None or self.__dict__.get('_restored') is not None or self.binds_every_step
+
+    @property
+    def binds_every_step(self):
+        """True when a frame is bound before every step that follows a step on trainium too, as on the host path:
+        the solver sets it for ``Options(transport='material')``, whose bind writes the transported mass and
+        momentum the resident program reads (``cable_transported``)."""
+        return self.__dict__.get('_every_step', False)
+
+    @binds_every_step.setter
+    def binds_every_step(self, value):
+        self._every_step = bool(value)
 
     def before_step(self, bind=None):
         """Bind before a step what no ``prepare`` bound; ``Sim.step`` calls this before every step.
@@ -233,7 +252,10 @@ class Cable:
         a restore (``restored_rows``) every restored row is bound with this owner's controls: a stepped row by that
         bind, a row bound and not yet stepped (saved so) by packing the controls of its bound frame again
         (:meth:`rebind`). On trainium the resident program goes on from its last commit by itself, which equals
-        that bind, so only a restore binds: the bound frame of every row again, with this owner's controls.
+        that bind, so only a restore binds: the bound frame of every row again, with this owner's controls. With
+        :attr:`binds_every_step` a step since the last bind is followed by ``bind`` on trainium as on the host
+        path (the rows :meth:`stepped` does not name are ``keep``); it binds the frame of every row again with this
+        owner's controls, restored rows included.
 
         Returns
         -------
@@ -244,6 +266,9 @@ class Cable:
         if restored is None and self._pending is self._commit():
             return False
         if self._frames is not None:
+            if self.binds_every_step and self._pending is not self._commit():
+                (bind or self.bind)(None, {}, keep=~self.stepped() | self._seeded())
+                return True
             if restored is None:
                 return False
             self.rebind(restored)
@@ -368,6 +393,13 @@ class Cable:
             value[fresh] = bound[name][fresh]
         return snapshot
 
+    def _seeded(self):
+        """``(env,)`` bool, trainium: the rows whose masks still carry the reset flag of the seed frame, so have not
+        stepped since ``Sim.reset`` (or a restore of a state saved so); the resident program clears the flag at
+        the step. On the host path such a row has no commit (:meth:`_fresh`), so :meth:`stepped` leaves it out."""
+        masks = np.asarray(self._rows('masks')['masks'])
+        return (masks[..., 1] != 0).reshape(len(masks), -1).any(axis=1)
+
     def stepped(self):
         """``(env,)`` bool: the rows that hold a cable node and have a commit, so stepped since their frame was
         bound (host path): the next step binds their next frame from that commit first (``Solver.before_step``).
@@ -411,8 +443,9 @@ class Cable:
     def bind(self, target, controls, keep=None):
         """Bind one new frame, retaining unspecified controls and the last commit.
 
-        ``keep`` ((env,) bool, host path only) names rows whose bound frame, controls and commit stay as they are,
-        as a diverged row's do: ``Solver.before_step`` keeps the rows that have not stepped since their bind.
+        ``keep`` ((env,) bool) names rows whose bound frame, controls and commit stay as they are, as a diverged
+        row's do: ``Solver.before_step`` keeps the rows that have not stepped since their bind. On trainium the
+        frame fields of those rows are written back as the device holds them.
 
         A row whose last commit diverged (NaN or Inf, :meth:`diverged`) does not stop the other rows, and a
         ``target`` may hold that row as it is (a grid from :meth:`read`). The same rule holds on every device: a
@@ -458,9 +491,13 @@ class Cable:
             # device rows until the write is done: a write that stops leaves it so, and the next frame is read
             # back from the device.
             fields = self._frames.prepare(target, **controls)
+            kept = keep is not None and bool(np.any(keep))
+            if kept:
+                fields = schema.with_rows(fields, self._rows(*fields), np.asarray(keep, bool))
             self._held = None
             self._sim.write(**{self._field(name): value for name, value in fields.items()})
-            self._hold()
+            if not kept:     # a kept row holds another frame than the host-held target: read it back next time
+                self._hold()
             self._pending = self._commit()
             self.__dict__.pop('_restored', None)
             return

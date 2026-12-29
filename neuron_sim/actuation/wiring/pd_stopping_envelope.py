@@ -19,6 +19,7 @@ import numpy as np
 
 from neuron_sim import ops
 from neuron_sim.actuation.wiring import chain, pd_law
+from neuron_sim.actuation.wiring.implicit_pd_coupled import check_bounds
 
 READS = ('M', 'qpos', 'qfrc_applied')
 WRITES = ('qfrc_actuator',)
@@ -38,7 +39,7 @@ def state(constants):
 def check(model, constants, nenv=None):
     pd_law.joint_space(model, 'pd_stopping_envelope')
     # what the reference refuses at the step, refused here for every device (pd_stopping_envelope/reference.py:57-67 and
-    # implicit_pd_coupled/reference.py:44; NaN force limits pass there; their shape is left to the step)
+    # implicit_pd_coupled/reference.py:38-45: the force limits broadcast to (nenv, nv); NaN force limits pass there)
     name, shape = 'pd_stopping_envelope', (model.nv,)
     chain.boolean(name, 'no_response', constants.get('no_response', False))
     lower, upper = (chain.constant(name, key, constants[key], shape, env=nenv) for key in ('lower', 'upper'))
@@ -48,8 +49,7 @@ def check(model, constants, nenv=None):
     low, high = (chain.constant(name, key, constants.get(key, default), shape, infinite='+-', env=nenv)
                  for key, default in (('velocity_min', -np.inf), ('velocity_max', np.inf)))
     chain.bracket(name, 'velocity_min', low, 'velocity_max', high)
-    chain.ordered(name, 'force_min', constants.get('force_min', -np.inf), 'force_max',
-                  constants.get('force_max', np.inf))
+    check_bounds(name, constants, shape, nenv)
 
 
 def apply(m, d, state, *, lower, upper, brake_lower, brake_upper, device='reference', **optional):

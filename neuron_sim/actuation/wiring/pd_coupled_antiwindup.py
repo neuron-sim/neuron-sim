@@ -21,6 +21,7 @@ import numpy as np
 
 from neuron_sim import ops
 from neuron_sim.actuation.wiring import chain, pd_law
+from neuron_sim.actuation.wiring.implicit_pd_coupled import shaped
 
 READS = ('M', 'qpos', 'qfrc_applied')
 WRITES = ('actuator_force', 'qfrc_actuator')
@@ -37,17 +38,23 @@ def state(constants):
             ('delta_qvel', ('nv',), 'real'))
 
 
-def check(model, constants):
+def check(model, constants, nenv=None):
     pd_law.joint_space(model, 'pd_coupled_antiwindup')
-    # what the reference refuses at the step, refused here for every device (the kernel does not check them)
+    # what the reference refuses at the step, refused here for every device (the kernel does not check them;
+    # pd_coupled_antiwindup/reference.py:50-70: backcalc broadcasts to (nenv, 1), a vector taken as one value per
+    # environment; weight and the force bounds to (nenv, nu))
     name = 'pd_coupled_antiwindup'
-    chain.values(name, 'backcalc', constants['backcalc'], nonnegative=True)
-    chain.values(name, 'weight', constants.get('weight', 1), positive=True)
+    backcalc = np.asarray(constants['backcalc'])
+    chain.constant(name, 'backcalc', backcalc[:, None] if backcalc.ndim == 1 else backcalc, (1,), nonnegative=True,
+                   env=nenv)
+    nu = (model.nu,)
+    chain.constant(name, 'weight', constants.get('weight', 1), nu, positive=True, env=nenv)
     if 'force_min' in constants or 'force_max' in constants:
         limited = np.asarray(model.actuator_forcelimited, dtype=bool)
         ranges = np.asarray(model.actuator_forcerange, dtype=np.float64)
-        chain.bracket(name, 'force_min', constants.get('force_min', np.where(limited, ranges[:, 0], -np.inf)),
-                      'force_max', constants.get('force_max', np.where(limited, ranges[:, 1], np.inf)), feasible=True)
+        lower, upper = (shaped(name, key, constants.get(key, np.where(limited, ranges[:, column], default)), nu, nenv)
+                        for key, column, default in (('force_min', 0, -np.inf), ('force_max', 1, np.inf)))
+        chain.bracket(name, 'force_min', lower, 'force_max', upper, feasible=True)
 
 
 def apply(m, d, state, *, backcalc, weight=1, force_min=None, force_max=None, device='reference'):

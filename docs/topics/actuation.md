@@ -200,7 +200,10 @@ runs the NKI kernels in the NKI simulator and `"trainium"` on a NeuronCore. See 
   device, and a bad one raises `ns.errors.OptionsError` naming the member and the constant. This includes the
   ranges a member's kernel does not check itself (resistances, capacities, ordered limits) and the shapes, ranges
   and masks that the NumPy reference and the kernel both refused only at the first step, each with its own
-  message. A few rules only one side makes stay at the step; `docs/design/wiring-audit-actuation.md` lists them.
+  message, also the shapes of force limits that may hold NaN (a force limit, weight or offset of the wrong shape:
+  "constant force_min must be a scalar or broadcast to (2,), got shape (3,)"). A few rules only one side makes
+  stay at the step, and a few attach checks are stricter than their references; `docs/design/wiring-audit-actuation.md`
+  lists both.
 - The drive chain guards its control as ordinary actuation does: a row with a non-finite control, or a value
   above 1e10, gets zero control in every channel; the other rows run as given.
 - The drive chain and the host PD laws also keep a diverged environment to itself. When a member refuses

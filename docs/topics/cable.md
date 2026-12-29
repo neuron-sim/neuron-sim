@@ -66,7 +66,7 @@ with the MJCF custom numerics `cable_ncable` and `cable_capacity`.
 | `chain` | `"full"` | `"network"`: unilateral spring-dampers, no bending. |
 | `bending` | `"isotropic"` | `"anisotropic"` or `"plastic"`. |
 | `reel` | `"winch"` | `"dual"`, `"buffer"` or `"substeps"`. |
-| `transport` | `"batch"` | `"material"`: remap mass, momentum and markers when a frame is bound (by `write`, or by the bind `sim.step` makes before each step; on an unchanged grid it keeps the mass and momentum as they are). The feed values must broadcast to one per end; a wrong shape is refused at attach. |
+| `transport` | `"batch"` | `"material"`: remap mass, momentum and markers when a frame is bound (by `write`, or by the bind `sim.step` makes before each step; on an unchanged grid it keeps the mass and momentum as they are). The feed values must broadcast to one per end; a wrong shape is refused at attach. Runs on the simulator and trainium. |
 | `parameters` | `{}` | Constants of the selected variants, by operator name. |
 | `state` | `{}` | Initial values of the added step fields the selected operators need. |
 
@@ -141,12 +141,17 @@ bad value raises `ns.errors.OptionsError` naming the term and the constant.
 - The cable step runs on the simulator and on trainium. There is no cpu step:
   `sim.attach(ns.cable.Options(...))` raises `NotImplementedError` on the reference device (building the
   `Options` object itself does not), and `add_deformable` refuses `device="cpu"`.
-- The step variants (`axial`, `node_step`, `chain`, `bending`, `reel`, `transport` other than their defaults)
-  and the operators that need added step fields run on the simulator only, except the node temperatures: on
-  trainium device memory carries `cable_node_temperature` (allocated only when a thermal term is selected), so
+- The step variants (`axial`, `node_step`, `chain`, `bending`, `reel` other than their defaults) and the operators
+  that need added step fields run on the simulator only, except the node temperatures and the material transport:
+  on trainium device memory carries `cable_node_temperature` (allocated only when a thermal term is selected), so
   `cable_heat`, `cable_convection`, `cable_radiation`, `cable_dissipation_heat` and `cable_bending_heat` run there.
   The resident cable program refuses the others, and `cable_plastic_heat` (it writes the committed plastic
   stretch).
+- `transport="material"` runs on trainium too: the resident cable program reads `cable_transported` in its grid
+  restore, and the host binds a frame before every step that follows a step, as on the simulator, so the transport
+  runs at the same binds on both devices and `sim.step(n)` steps the cable one step at a time. Trainium gives the
+  simulator's cable, mass, momentum, markers and scalar bit for bit, checked on trainium code whose launches run in
+  the NKI simulator; the chip test has not run yet.
 - The step computes in float32; a float64 scene with a cable is refused.
 - The cable-rigid link behind `attach=` runs on the simulator and on trainium for `add_deformable` bodies.
 - A diverged environment on trainium: `write` keeps its frame (its row of a target is bound from the target

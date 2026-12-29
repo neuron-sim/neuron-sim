@@ -16,6 +16,7 @@ import numpy as np
 
 from neuron_sim import ops
 from neuron_sim.actuation.wiring import chain, pd_law
+from neuron_sim.actuation.wiring.implicit_pd_coupled import shaped
 
 READS = ('xpos', 'xquat', 'cdof', 'subtree_com')
 WRITES = ('qfrc_actuator',)
@@ -32,16 +33,21 @@ def state(constants):
             ('force', ('nv',), 'real'), ('valid', (2, 6), 'bool'))
 
 
-def check(model, constants):
+def check(model, constants, nenv=None):
     pd_law.check_bodies(model, 'pd_bimanual', constants['bodies'], 2)
-    # what the reference refuses at the step, refused here for every device (the kernel does not check them)
+    # what the reference refuses at the step, refused here for every device (the kernel does not check them;
+    # pd_bimanual/reference.py:60-78: weight and endpoint_enabled broadcast to (nenv, 2), offset to (nenv, 2, 3), the
+    # task wrench bounds to (nenv, 2, 6))
     name = 'pd_bimanual'
-    chain.values(name, 'weight', constants.get('weight', 1), nonnegative=True)
-    chain.values(name, 'offset', constants.get('offset', 0))
-    if not np.isin(np.asarray(constants.get('endpoint_enabled', 1)), [0, 1]).all():
+    chain.constant(name, 'weight', constants.get('weight', 1), (2,), nonnegative=True, env=nenv)
+    chain.constant(name, 'offset', constants.get('offset', 0), (2, 3), env=nenv)
+    enabled = constants.get('endpoint_enabled', 1)
+    if not np.isin(np.asarray(enabled), [0, 1]).all():
         chain.refuse(name, 'constant endpoint_enabled must be a binary mask (0 or 1)')
-    chain.bracket(name, 'force_min', constants.get('force_min', -np.inf), 'force_max', constants.get('force_max', np.inf),
-                  feasible=True)
+    chain.constant(name, 'endpoint_enabled', enabled, (2,), env=nenv)
+    lower, upper = (shaped(name, key, constants.get(key, default), (2, 6), nenv)
+                    for key, default in (('force_min', -np.inf), ('force_max', np.inf)))
+    chain.bracket(name, 'force_min', lower, 'force_max', upper, feasible=True)
 
 
 def apply(m, d, state, *, bodies, device='reference', **optional):
