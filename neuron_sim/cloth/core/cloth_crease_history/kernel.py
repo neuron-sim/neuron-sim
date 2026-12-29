@@ -192,10 +192,17 @@ def emit(cx, hinges):
         cx.issue('copy', force.cols(3 * index, 3), gradient)
         cx.release(gradient)
     cx.release(moment)
-    for row, nodes in enumerate(hinges.tolist()):
-        for index, node in enumerate(nodes):
-            target = node_force.rows(node, 1)
-            cx.issue('add', target, target, force.rows(row, 1).cols(3 * index, 3))
+    rows = np.asarray(hinges).tolist()
+    nodes = [node for row in rows for node in row]
+    if len(set(nodes)) == len(nodes):
+        # each node is the end of one hinge: its one force is added whatever the order, a run of rows at a time
+        for index, column in enumerate(indices):
+            _conv.scatter_add_static(cx, node_force, column, force.cols(3 * index, 3))
+    else:
+        for row, ends in enumerate(rows):
+            for index, node in enumerate(ends):
+                target = node_force.rows(node, 1)
+                cx.issue('add', target, target, force.rows(row, 1).cols(3 * index, 3))
     opposite = cx.binary('neg', node_force)
     reaction = _masked(cx, opposite, fields['fixed'])
     cx.release(opposite)

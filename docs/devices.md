@@ -147,8 +147,8 @@ simulator's records bit for bit. See [Actuation](topics/actuation.md#devices), [
 ### Coupling links on trainium
 
 The links with their own coupling step that have a trainium program are the six links with rigid bodies
-(mpm, sph, pbd, fem, cloth and cable with rigid). The cloth-rigid program needs a cloth with at least one seam
-and takes sheets of up to 64 x 64 vertices. The links fem-cloth, cloth-pbd, cable-pbd, sph-cloth,
+(mpm, sph, pbd, fem, cloth and cable with rigid). The cloth-rigid program takes cloth with or without seams
+(every `add_deformable` sheet has none) and sheets of up to 64 x 64 vertices. The links fem-cloth, cloth-pbd, cable-pbd, sph-cloth,
 sph-fem and sph-pbd, and the seven triples, run on `"cpu"` and `"simulator"` only. See
 [Coupling](topics/coupling.md).
 

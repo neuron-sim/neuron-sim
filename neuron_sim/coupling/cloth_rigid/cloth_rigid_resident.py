@@ -3,7 +3,9 @@
 The loads are the leaves of the resident cloth program (``cloth_resident``: faces, history, sums, nodes) between a
 leaf that copies the packed material parameters into their inputs and one that keeps a disabled row's state; the
 exchange and the commit keep the sheet's node, face and exchange tables in HBM and read them a block at a time.
-So the link takes the sheets the cloth program takes (64 x 64 vertices checked). It needs a cloth with a seam.
+So the link takes the sheets the cloth program takes (64 x 64 vertices checked). A sheet without seams (every
+sheet ``add_deformable`` makes) has no seam ports: the boundary takes no seam command and the exchange runs its
+kernel without seam ports (``cloth_rigid_exchange.kernel._ports``), as the simulator does.
 """
 
 from dataclasses import replace
@@ -86,8 +88,8 @@ def parameters(bound, nenv):
 
 def _schema(model, nbody, nattachment):
     """Resolve static port metadata without constructing a host extension."""
-    if min(model.nface, model.nseam, nbody, nattachment) < 1:
-        raise ValueError('expected positive face, seam, body and attachment capacities')
+    if min(model.nface, nbody, nattachment) < 1 or model.nseam < 0:
+        raise ValueError('expected positive face, body and attachment capacities')
     cloth = tuple(replace(spec, name='cloth_' + spec.name, put='cloth_' + spec.name,
                           stage='advance', shape=field_shapes(spec, model)[0])
                   for spec in cloth_step_state.FIELDS)
@@ -425,7 +427,8 @@ def build(model, nbody, nattachment):
     binding, state = _schema(model, nbody, nattachment)
     fields = {spec.name: spec for spec in state if prod(spec.shape)}
     link = exchange.build((model.nnode, model.nface, model.nseam, nbody, nattachment))
-    link = replace(link, input_names=ports.READS, output_names=ports.WRITES)
+    named = dict(zip(exchange.BINDING.reads, ports.READS, strict=True))
+    link = replace(link, input_names=tuple(named[name] for name in link.reads), output_names=ports.WRITES)
     scratch = {'internal': 'cloth_total_force', **{'new_' + name: name for name in ports.WRITES}}
     commit = _commit(model, {**fields, **{key: fields[name] for key, name in scratch.items()}})
     specs = {name: resident.Tensor(spec.shape, np.float32 if spec.kind == 'real' else np.int32)
@@ -438,7 +441,8 @@ def build(model, nbody, nattachment):
     values.update(scratch)
     steps = (
         resident.Stage('exchange', link, {name: outputs[name] if name == 'cloth_seam_active' else name
-                                          for name in ports.READS}, {name: 'new_' + name for name in ports.WRITES}),
+                                          for name in link.input_names},
+                       {name: 'new_' + name for name in ports.WRITES}),
         resident.Stage('commit', commit, {name: name for name in commit.reads},
                        {name: outputs[name] for name in commit.writes}),
     )
@@ -454,7 +458,9 @@ def _boundary(model, fields):
     ``body_finite`` is 1.0 where every field of ``_POSE`` is finite. ``stepping`` is ``cloth_enabled`` there and
     0 elsewhere: the cloth stage reads it as its enable flag, so a held row keeps its cloth state, as the host step
     keeps it on cpu and simulator. A held row takes no seam command this frame (a command persists, so it applies
-    at the first frame the row steps again). The rigid frame ports show the row's own bodies.
+    at the first frame the row steps again). The rigid frame ports show the row's own bodies. A sheet without seams
+    has no seam ports (``fields`` holds no ``cloth_seam_command``): the stage then reads no seam and writes no
+    ``commanded``.
     """
     def emit(cx):
         source = cx.fields
@@ -467,49 +473,80 @@ def _boundary(model, fields):
         omega = cx.binary('copy', source['cvel'].cols(0, 3))
         speed = _math.emit_cross(cx, omega, arm)
         cx.issue('add', speed, speed, source['cvel'].cols(3, 3))
-        command = source['cloth_seam_command']
-        active = cx.temp(*command.shape, nl.int32)
-        cx.issue('copy', active, source['cloth_seam_active'])
-        apply = cx.binary('ge', command, 0)
-        cx.issue('mul_rows', apply, apply, finite)
-        cx.issue('copy_if', active, command, apply)
-        return dict(exchange_xpos=source['xipos'], exchange_xquat=source['xquat'], exchange_body_velocity=speed,
-                    exchange_omega=omega, commanded=active, stepping=stepping, body_finite=finite)
+        result = dict(exchange_xpos=source['xipos'], exchange_xquat=source['xquat'], exchange_body_velocity=speed,
+                      exchange_omega=omega)
+        if 'cloth_seam_command' in source:
+            command = source['cloth_seam_command']
+            active = cx.temp(*command.shape, nl.int32)
+            cx.issue('copy', active, source['cloth_seam_active'])
+            apply = cx.binary('ge', command, 0)
+            cx.issue('mul_rows', apply, apply, finite)
+            cx.issue('copy_if', active, command, apply)
+            result.update(commanded=active)
+        return dict(result, stepping=stepping, body_finite=finite)
 
-    def kernel(xipos, xquat, cvel, subtree_com, cdof, cloth_enabled, cloth_seam_active, cloth_seam_command):
-        return _execute((xipos, xquat, cvel, subtree_com, cdof, cloth_enabled, cloth_seam_active, cloth_seam_command),
-                        shapes, types, ops, outputs)
+    def kernel(xipos, xquat, cvel, subtree_com, cdof, cloth_enabled, cloth_seam_active=None, cloth_seam_command=None):
+        seams = () if cloth_seam_command is None else (cloth_seam_active, cloth_seam_command)
+        return _execute((xipos, xquat, cvel, subtree_com, cdof, cloth_enabled, *seams), shapes, types, ops, outputs)
 
     (shapes, types, ops, outputs), leaf = _leaf('cloth_rigid_boundary', fields, kernel, emit)
     return leaf
 
 
-def _project(model, fields):
-    """Load the bodies with the exchange wrenches; a held row (``body_finite`` 0) shows no exchange.
+def _project(model, fields, dt):
+    """Load the bodies with the exchange; a held row (``body_finite`` 0) shows no exchange.
 
-    ``cloth_enabled`` is the boundary stage's ``stepping``, so a held row puts no load on its bodies. Its exchange
-    outputs read ``exchange_active_id`` -1 and zero vectors, as the host step writes them on cpu and simulator.
+    The load is the one the host step computes on cpu and simulator: the link reactions merged per body over the
+    step (``coupling_wrench_merge.emit``, the cloth source of ``from_exchange``: ``-exchange_point_force`` at
+    ``exchange_target_position`` over ``[0, dt]``), then projected onto the degrees of freedom
+    (``coupling_generalized_load.emit``) with the same operations, so the simulator and trainium give the same
+    bits. ``cloth_enabled`` is the boundary stage's ``stepping``, so a held row puts no load on its bodies. Its
+    exchange outputs read ``exchange_active_id`` -1 and zero vectors, as the host step writes them on cpu and
+    simulator.
     """
+    from neuron_sim.coupling.exchange.coupling_generalized_load import kernel as project
+    from neuron_sim.coupling.exchange.coupling_wrench_merge import kernel as merge
+
+    fixed = ~body_dof_mask(model).any(axis=1)
+
+    def column(cx, values, dtype):
+        tile = cx.temp(len(values), 1, dtype)
+        for row, value in enumerate(values):
+            cx.issue('fill', tile.rows(row, 1), tile.rows(row, 1), value)
+        return tile
+
+    def fill(cx, rows, width, value, dtype=nl.float32):
+        tile = cx.temp(rows, width, dtype)
+        cx.issue('fill', tile, tile, value)
+        return tile
+
     def emit(cx):
         source = cx.fields
-        center = _conv.gather_static(cx, source['subtree_com'], model.body_rootid)
-        force = source['exchange_body_force']
-        moment = _math.emit_cross(cx, cx.binary('sub', source['xipos'], center), force)
-        cx.issue('add', moment, moment, source['exchange_body_torque'])
-        total = cx.temp(model.nv, 1)
-        cx.issue('fill', total, total, 0.)
-        for body, dof in zip(*np.nonzero(body_dof_mask(model)), strict=True):
-            axis = source['cdof'].rows(int(dof), 1)
-            load = total.rows(int(dof), 1)
-            for offset, wrench in ((0, moment), (3, force)):
-                work = _math.emit_dot3(cx, axis.cols(offset, 3), wrench.rows(int(body), 1))
-                cx.issue('add', load, load, work)
-                cx.release(work)
-        enabled = cx.binary('mul_rows', cx.binary('fill', total, 1.), source['cloth_enabled'])
-        # a diverged environment (a non-finite load on any degree of freedom) puts no load on its bodies
-        cx.issue('mul_rows', enabled, enabled, _finite.finite_rows(cx, total))
-        coupling = cx.select(enabled, total, 0.)
-        result = dict(qfrc_coupling=coupling)
+        result = {}
+        if model.nv:
+            links = source['exchange_body'].shape[0]
+            bodies = column(cx, [int(flag) for flag in fixed], nl.int32)
+            cx.fields = dict(xipos=source['xipos'], fixed=bodies, step_start=fill(cx, 1, 1, 0.),
+                             step_end=fill(cx, 1, 1, dt), body_id=source['exchange_body'],
+                             active=source['exchange_active'], start=fill(cx, links, 1, 0.),
+                             end=fill(cx, links, 1, dt), point=source['exchange_target_position'],
+                             reaction=source['exchange_point_force'], moment=fill(cx, links, 3, 0.),
+                             gate=source['exchange_active_id'])
+            merge.emit(cx, (model.nbody, (('cloth', True, links, 1),)))
+            merged = cx.fields
+            ids = column(cx, list(range(model.nbody)), nl.int32)
+            cx.fields = dict(cdof=source['cdof'], subtree_com=source['subtree_com'], body_id=ids, source_id=ids,
+                             linear_impulse=merged['body_impulse'], angular_impulse=merged['angular_impulse'],
+                             reference_point=source['xipos'], dt=fill(cx, 1, 1, dt),
+                             valid=fill(cx, model.nbody, 1, 1, nl.int32), fixed=bodies,
+                             kinematic=fill(cx, model.nbody, 1, 0, nl.int32))
+            project.emit(cx, model)
+            total = cx.fields['qfrc_coupling']
+            cx.fields = source
+            enabled = cx.binary('mul_rows', cx.binary('fill', total, 1.), source['cloth_enabled'])
+            # a diverged environment (a non-finite load on any degree of freedom) puts no load on its bodies
+            cx.issue('mul_rows', enabled, enabled, _finite.finite_rows(cx, total))
+            result['qfrc_coupling'] = cx.select(enabled, total, 0.)
         # a held row shows no exchange; the outputs are the input tiles, overwritten in place in that row only
         held = cx.binary('lt', source['body_finite'], .5)
         blanks = {}
@@ -528,13 +565,14 @@ def _project(model, fields):
             result[name] = tile
         return result
 
-    def kernel(xipos, subtree_com, cdof, exchange_body_force, exchange_body_torque, cloth_enabled, body_finite,
+    def kernel(xipos, subtree_com, cdof, exchange_body, exchange_active, cloth_enabled, body_finite,
                exchange_active_id, exchange_point_position, exchange_point_velocity, exchange_target_position,
-               exchange_target_velocity, exchange_point_force, exchange_node_force):
-        return _execute((xipos, subtree_com, cdof, exchange_body_force, exchange_body_torque, cloth_enabled,
-                         body_finite, exchange_active_id, exchange_point_position, exchange_point_velocity,
+               exchange_target_velocity, exchange_point_force, exchange_node_force, exchange_body_force,
+               exchange_body_torque):
+        return _execute((xipos, subtree_com, cdof, exchange_body, exchange_active, cloth_enabled, body_finite,
+                         exchange_active_id, exchange_point_position, exchange_point_velocity,
                          exchange_target_position, exchange_target_velocity, exchange_point_force,
-                         exchange_node_force), shapes, types, ops, outputs)
+                         exchange_node_force, exchange_body_force, exchange_body_torque), shapes, types, ops, outputs)
 
     (shapes, types, ops, outputs), leaf = _leaf('cloth_rigid_project', fields, kernel, emit)
     return leaf
@@ -564,7 +602,7 @@ def build_resident(model, G=1):
     _refuse_com_pass(model)
     item, = (item for item in declarations(model) if item.binding == STEP)
     fields = {spec.name: spec for spec in item.state}
-    mesh, _ = model.stat[entry.BINDING.segment]
+    mesh, params = model.stat[entry.BINDING.segment]
     child = build(mesh, model.nbody, fields['exchange_active'].shape[0])
     child = replace(child, steps=tuple(replace(stage, auxiliary={key: spec for key, spec in stage.auxiliary.items()
                                                                if key not in fields}) for stage in child.steps))
@@ -574,20 +612,24 @@ def build_resident(model, G=1):
     inputs = {key: key for key in STEP.reads if prod(fields[key].shape)}
     outputs = {key: 'next_' + key for key in STEP.writes if prod(fields[key].shape)}
     fields['body_finite'] = FieldSpec('body_finite', (), 'real', 'coupling', 'body_finite')
-    boundary, project = _boundary(model, fields), _project(model, fields)
+    # a sheet without seams has no seam port (shape (0,)): the boundary then reads and commands no seam
+    present = {name: spec for name, spec in fields.items() if prod(spec.shape)}
+    boundary, project = _boundary(model, present), _project(model, present, float(params['dt']))
     values = {value: key for key, value in outputs.items()}
     # the boundary stage's commanded seams, enable flag (cloth_enabled and a finite body pose) and pose flag; the
     # cloth stage's exchange outputs, before the project stage clears them in a held row
     linked = {key: 'linked_' + key for key in ports.WRITES}
-    values.update(commanded='cloth_seam_active', stepping='cloth_enabled', body_finite=_FLAG)
+    flags = {'stepping': 'cloth_enabled', 'body_finite': _FLAG}
+    if 'commanded' in boundary.writes:
+        flags['commanded'] = 'cloth_seam_active'
+    values.update(flags)
     values.update({value: key for key, value in linked.items()})
     incoming = {key: outputs[key] if key in _BOUNDARY else key for key in child.inputs}
-    incoming.update(cloth_seam_active='commanded', cloth_enabled='stepping')
+    incoming.update(cloth_enabled='stepping', **({'cloth_seam_active': 'commanded'} if 'commanded' in flags else {}))
     reads = {key: linked.get(key, 'stepping' if key == 'cloth_enabled' else key) for key in project.reads}
     steps = (
         resident.Stage('boundary', boundary, {key: key for key in boundary.reads},
-                       {key: outputs.get(key, key) for key in boundary.writes},
-                       auxiliary={'commanded': 'cloth_seam_active', 'stepping': 'cloth_enabled', 'body_finite': _FLAG}),
+                       {key: outputs.get(key, key) for key in boundary.writes}, auxiliary=flags),
         resident.Stage('cloth', child, incoming, {key: linked.get(key, outputs[key]) for key in child.outputs}),
         resident.Stage('project', project, reads, {key: outputs[key] for key in project.writes},
                        auxiliary={'body_finite': _FLAG}),

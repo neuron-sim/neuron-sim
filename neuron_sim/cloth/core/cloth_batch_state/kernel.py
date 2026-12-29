@@ -239,67 +239,120 @@ def _gather(cx, data, rows, width=None):
     if width is not None and data.shape[1] != 1:
         raise ValueError('a grouped cloth gather reads a column')
     data, copied = _whole(cx, data)
-    count, width = rows.shape[0], width or data.shape[1]
-    base = data.first * data.shape[1]
-    words = cx.temp(count, width, nl.uint32)
-    if width == 1 and not base:
-        # row numbers are the element numbers
-        cx.issue('copy', words, rows)
-    else:
-        index = cx.temp(count, width)
-        for column in range(width):
-            target = index.cols(column)
-            cx.issue('scale', target, rows, float(width))
-            if base + column:
-                cx.issue('offset', target, target, float(base + column))
-        cx.issue('copy', words, index)
-        cx.release(index)
-    result = cx.temp(count, width)
-    cx.ops.append(('gather', result.ref(), data.ref(), words.ref()))
-    cx.instructions['GpSimd'] += cx.G
+    width = width or data.shape[1]
+    words = _words(cx, rows, width, data.first * data.shape[1])
+    result = _gather_words(cx, data, words)
     cx.release(words)
     if copied:
         cx.release(data)
     return result
 
 
-def _inside(cx, rows, start, count):
-    """``(local, inside)``: ``rows - start``, and 1.0 where it is in 0 .. count - 1, else 0.0."""
-    local = cx.binary('offset', rows, float(-start)) if start else cx.binary('copy', rows)
-    inside = cx.binary('ge', local, 0.)
-    below = cx.binary('lt', local, float(count))
-    cx.issue('mul', inside, inside, below)
-    cx.release(below)
-    return local, inside
+def _words(cx, rows, width, base=0):
+    """The element numbers ``_gather`` reads (uint32, rows x width): element ``base + row * width + column``."""
+    count = rows.shape[0]
+    words = cx.temp(count, width, nl.uint32)
+    if width == 1 and not base:
+        # row numbers are the element numbers
+        cx.issue('copy', words, rows)
+    else:
+        # column c is rows x width + base + c: the scaled rows once, then one offset a column (the same two
+        # roundings as scaling each column)
+        index = cx.temp(count, width)
+        first = index.cols(0)
+        cx.issue('scale', first, rows, float(width))
+        for column in range(width - 1, -1, -1):
+            if base + column:
+                cx.issue('offset', index.cols(column), first, float(base + column))
+        cx.issue('copy', words, index)
+        cx.release(index)
+    return words
+
+
+def _gather_words(cx, data, words):
+    """One gather of the elements ``words`` (``_words``) of the whole tile ``data``."""
+    result = cx.temp(*words.shape)
+    cx.ops.append(('gather', result.ref(), data.ref(), words.ref()))
+    cx.instructions['GpSimd'] += cx.G
+    return result
+
+
+def _block_rows(cx, rows, blocks):
+    """For each block ``(start, length)`` of ``blocks`` (``_chunks``, more than one) yield ``(safe, inside)``:
+    ``inside`` 1.0 for the rows of ``rows`` from ``start`` up to the next block's start (to the end for the last),
+    else 0.0, so every row lies in exactly one block (a row the moved-back last block shares with the one before
+    is the last block's); ``safe`` the row's number in the block there and 0 elsewhere (``(rows - start) x
+    inside``, an in-range row for a gather). Two Vector instructions a block for ``inside`` (one ``ge`` reused by
+    the next block) and two for ``safe``; both are released when the next block is asked for."""
+    above = None
+    for index, (start, _) in enumerate(blocks):
+        last = index == len(blocks) - 1
+        below = None if last else cx.binary('ge', rows, float(blocks[index + 1][0]))
+        if above is None:
+            inside = cx.binary('lt', rows, float(blocks[index + 1][0]))
+        elif below is None:
+            inside = above
+        else:
+            inside = cx.binary('sub', above, below)
+            cx.release(above)
+        if start:
+            safe = cx.binary('offset', rows, float(-start))
+            cx.issue('mul', safe, safe, inside)
+        else:
+            safe = cx.binary('mul', rows, inside)
+        yield safe, inside
+        _release(cx, safe, inside)
+        above = below
 
 
 def _gather_blocks(cx, table, rows, width=None):
-    """``_gather`` from a table in HBM: one block of ``cx.block`` rows (or groups of ``width``) at a time.
-
-    Each block is loaded once (``_load``); a row of ``rows`` in the block is gathered from it at its local number
-    and committed to the result, a row outside it keeps what it has. Every row lies in exactly one block (the
-    last block moved back over rows of the one before holds the same values), so each result row is the bits of
-    the gather from the whole table. A table that fits one block is loaded whole and gathered once."""
-    group = width or 1
+    """``_gather`` from a table in HBM: one block of ``cx.block`` rows (or groups of ``width``) at a time
+    (``_gather_many``)."""
     if width is not None and table.width != 1:
         raise ValueError('a grouped cloth gather reads a column')
-    count = table.rows // group
-    size = _block(cx) or count
-    if count <= size:
-        data = _load(cx, table)
-        result = _gather(cx, data, rows, width)
-        cx.release(data)
-        return result
-    result = cx.temp(rows.shape[0], width or table.width)
-    cx.issue('fill', result, result, 0.)
-    for start, length in _chunks(count, size):
-        data = _load(cx, table, start * group, length * group)
-        local, inside = _inside(cx, rows, start, length)
-        safe = cx.select(inside, local, 0.)
-        part = _gather(cx, data, safe, width)
-        _issue(cx, 'commit', result, part, inside)
-        _release(cx, data, local, inside, safe, part)
-    return result
+    return _gather_many(cx, [table], rows, width)[0]
+
+
+def _gather_many(cx, sources, rows, width=None):
+    """``[_gather(cx, data, rows, width) for data in sources]``, a table in HBM read one block of ``cx.block`` rows
+    (or groups of ``width``) at a time.
+
+    Each block is loaded once (``_load``); a row of ``rows`` in the block (``_block_rows``) is gathered from it at
+    its local number and committed to the result, a row outside it keeps what it has. Every row is taken from one
+    block, and the moved-back last block holds the same values for the rows it shares with the one before, so each
+    result row is the bits of the gather from the whole table. A table that fits one block is loaded whole and
+    gathered once. The tables of one row count are read together: the rows of each block and their element numbers
+    (``_words``) are computed once for all of them."""
+    group = width or 1
+    results = [None] * len(sources)
+    shared = {}
+    for index, data in enumerate(sources):
+        if not isinstance(data, Table):
+            results[index] = _gather(cx, data, rows, width)
+        elif data.rows // group <= (_block(cx) or data.rows):
+            whole = _load(cx, data)
+            results[index] = _gather(cx, whole, rows, width)
+            cx.release(whole)
+        else:
+            shared.setdefault(data.rows // group, []).append(index)
+    for count, members in shared.items():
+        for index in members:
+            results[index] = cx.temp(rows.shape[0], width or sources[index].width)
+            cx.issue('fill', results[index], results[index], 0.)
+        blocks = _chunks(count, _block(cx))
+        for (start, length), (safe, inside) in zip(blocks, _block_rows(cx, rows, blocks), strict=True):
+            words = {}
+            for index in members:
+                table = sources[index]
+                data = _load(cx, table, start * group, length * group)
+                columns = width or table.width
+                if columns not in words:
+                    words[columns] = _words(cx, safe, columns)
+                part = _gather_words(cx, data, words[columns])
+                _issue(cx, 'commit', results[index], part, inside)
+                _release(cx, data, part)
+            _release(cx, *words.values())
+    return results
 
 
 def _inverse(cx, ids, start=0, count=None):
@@ -390,24 +443,20 @@ def _fan_sums(cx, model, group, values, endpoints, slots, vertex, known, nodes):
     totals = [None] * len(values)
     for column in range(tables[group + '_fan'].shape[1]):
         # one fan column (V, 1) at a time: the constants take V rows, not V x K
-        picked = []
-        for name in ('_fan', '_fan_end'):
-            fan = _constant(cx, tables[group + name][:, column])
-            picked.append(_gather(cx, fan, vertex))
-            _release(cx, fan)
-        element, end = picked
+        fans = [_constant(cx, tables[group + name][:, column]) for name in ('_fan', '_fan_end')]
+        element, end = _gather_many(cx, fans, vertex)
+        _release(cx, *fans)
         hit = cx.binary('ge', element, 0.)
         cx.issue('mul', hit, hit, known)
         safe = cx.select(hit, element, 0.)
         row = _gather(cx, slots, safe)
         cx.issue('scale', row, row, float(width))
         cx.issue('add', row, row, end)
-        owner = _gather(cx, endpoints, row)
+        owner, *parts = _gather_many(cx, (endpoints, *values), row)
         same = _issue(cx, 'same', cx.temp(*owner.shape), owner, nodes)
         cx.issue('mul', hit, hit, same)
         _release(cx, element, end, safe, owner, same)
-        for index, value in enumerate(values):
-            part = _gather(cx, value, row)
+        for index, part in enumerate(parts):
             kept = _choose(cx, hit, part, 0.)
             cx.release(part)
             if totals[index] is None:
@@ -734,9 +783,9 @@ def _canonical(cx, mesh, wanted, canon, keys, count):
     slot = _clamp(cx, vertex, mesh.capacity)
     if canon is not None:
         row = _clamp(cx, face, mesh.corners // 3)
-        table = _static(cx, mesh.vertex)
+        table = _constant(cx, mesh.vertex)
         corners = _gather(cx, table, row, 3)
-        cx.release(table)
+        _release(cx, table)
         corner = cx.binary('scale', row, 3.)
         cx.release(row)
         for column in (1, 2):
@@ -888,9 +937,9 @@ def _expected(cx, mesh, name, ids, canon, node, live, side):
         slots = _flat(cx, picked)
         cx.release(picked)
     else:
-        table = _static(cx, corners)
+        table = _constant(cx, corners)
         picked = _gather(cx, table, ids, 4)
-        cx.release(table)
+        _release(cx, table)
         flat = _flat(cx, picked)
         cx.release(picked)
         slots = _gather(cx, canon, flat)
@@ -1198,10 +1247,14 @@ def emit(cx, model, chunk=None):
 
 
 def build(m, G=1):
-    """The restore kernel of a binding: the first layout of ``_CHUNKS`` that fits one partition (``_fit``)."""
+    """The restore kernel of a binding: the first layout of ``_CHUNKS`` that fits one partition (``_fit``), else
+    the restore as a sequence of leaf kernels (``_leaves``, a ``LocalPlan``)."""
     if isinstance(m, Bound):
         return m.cache((__name__, G), lambda: build(m.model, G))
-    return _fit(lambda layout: _restore_program(m, G, layout))
+    try:
+        return _fit(lambda layout: _restore_program(m, G, layout))
+    except _conv.CapacityError:
+        return _leaves(m, G)
 
 
 def _pack(specs, values, size):
@@ -1267,6 +1320,8 @@ def prepare(model, target, dst_ids, source=None, src_ids=None):
 
 
 def _run(program, data, launch):
+    if isinstance(program, _Leaves):
+        return program.run.values(data, launch)
     chunks = {name: [] for name in program.writes}
     for args in program.batches(data):
         outputs = program.simulate_batch(*args) if launch is None else launch(program, *args)
@@ -1298,6 +1353,711 @@ def restore(model, target, dst_ids, source=None, src_ids=None, *, program=None, 
     return _unpack(target, values), values['accepted'].reshape(-1).astype(bool)
 
 
+# The restore as leaves. A sheet whose restore kernel fits no layout of ``_CHUNKS`` (above 21 x 21 vertices) runs
+# the same transaction as a sequence of leaf kernels (``_leaves``) that pass their intermediate columns through
+# device memory, as the resident cloth step does: every column of a corner, face or hinge (``canon``, the fan
+# labels, the ranks, the slots of each identity, ``live``, ``side``) is a table in HBM, read and written a block
+# of ``chunk`` rows at a time, and gathered from a block of ``block`` rows at a time (``_gather_blocks``); only
+# columns of the node capacity are held whole. Each leaf computes values of the single kernel, so the outputs are
+# its bits and the reference's:
+# - ids: the slot of each material face, hinge and seam (a blocked search, ``_search``), ``live`` and the checks of
+#   the identities, the released hinges and the seams (``_restore_verify``);
+# - labels: the fan labels, one leaf per round. A round takes, for every corner, the lowest of its label and the
+#   labels across each live link of the round before. A fan of k corners is a path or cycle of at most k - 1
+#   links, so ``mesh.rounds`` rounds reach the lowest corner of every component: the fixed point
+#   ``_fan_labels`` reaches (it takes the link columns in turn within a round, which only reaches it sooner);
+# - rank: the claimed fan roots in fan-key order, ranked by an exclusive prefix sum a block at a time with the
+#   running total carried, and the node count;
+# - canon: the canonical slot of each corner, the boundary flag of each corner (``side``) and the keys of the
+#   new slots;
+# - node: the stored slot of each canonical slot and the checks of the stored keys and count;
+# - refs: the checks of the stored faces, boundaries, hinges and seam edges;
+# - the two verifications (destination, source) are followed by assign (the destination slot of each canonical
+#   slot and the commit mask), nodes (the node fields) and one leaf per group (its fields).
+_LEAF_LAYOUTS = ((2048, 4096), (1024, 4096), (1024, 2048), (512, 2048), (512, 1024), (256, 1024), (256, 512),
+                 (128, 512), (128, 256))
+_REFERENCES = ('faces', 'boundary', 'hinges', 'seam_edges')
+
+
+def _spans(count, size):
+    """``(start, rows)`` blocks of at most ``size`` rows that do not overlap."""
+    return tuple((start, min(size, count - start)) for start in range(0, count, size))
+
+
+def _search(cx, blocks, wanted):
+    """``(position, hit)``: the first position of each value of ``wanted`` (m, 1) in a column given a block at a
+    time, as ``_find`` gives it for the whole column (0 where absent; 1.0 where found). ``blocks`` is a sequence of
+    ``(start, length, make)``: ``make()`` returns ``(tile, release)``, the column's rows ``start`` on. A value is
+    taken from the first block that holds it, at its first position there: its first position in the column."""
+    position = hit = None
+    for start, _, make in blocks:
+        data, owned = make()
+        local, found = _find(cx, data, wanted)
+        if owned:
+            cx.release(data)
+        if position is None:
+            if start:
+                cx.issue('offset', local, local, float(start))
+            position, hit = local, found
+            continue
+        fresh = cx.binary('lt', hit, .5)
+        cx.issue('mul', fresh, fresh, found)
+        if start:
+            cx.issue('offset', local, local, float(start))
+        _issue(cx, 'commit', position, local, fresh)
+        cx.issue('add', hit, hit, fresh)
+        _release(cx, local, found, fresh)
+    return position, hit
+
+
+def _table_blocks(cx, table, size):
+    """The blocks of a column ``table`` (or tile) for ``_search``: rows of at most ``size`` (and ``_SEARCH``)."""
+    if not isinstance(table, Table):
+        return ((0, table.shape[0], lambda: (table, False)),)
+    size = min(size or table.rows, _SEARCH)
+    return tuple((start, rows, partial(lambda start, rows: (_load(cx, table, start, rows), True), start, rows))
+                 for start, rows in _chunks(table.rows, size))
+
+
+def _column(cx, rows, start, count):
+    """Rows ``start`` to ``start + count - 1`` of ``rows`` (a tile or table) as a new tile."""
+    if isinstance(rows, Table):
+        return _load(cx, rows, start, count)
+    return cx.binary('copy', rows.rows(start, count))
+
+
+def _below_rows(cx, start, rows, count):
+    """1.0 for the slots ``start`` to ``start + rows - 1`` below ``count`` (1, 1), else 0.0."""
+    slots = _index(cx, rows)
+    if start:
+        cx.issue('offset', slots, slots, float(start))
+    result = _below(cx, slots, count)
+    cx.release(slots)
+    return result
+
+
+def _owned(cx, mesh, chunk, wanted, canon, keys, count):
+    """``(owned, found)``, whole tiles (C, 1): the canonical slot (``_canonical``) of each stored key, -1 and 0.0
+    where none is. ``wanted(start, rows)`` gives the stored keys of slots ``start`` on, -2 where a slot is unused;
+    the lookups run ``chunk`` slots at a time."""
+    capacity = mesh.capacity
+    owned, found = cx.temp(capacity, 1), cx.temp(capacity, 1)
+    for start, rows in _chunks(capacity, chunk):
+        borrowed = set(range(len(cx.shapes))) - cx.free
+        slot, hit = _canonical(cx, mesh, wanted(start, rows), canon, keys, count)
+        cx.issue('copy', found.rows(start, rows), hit)
+        value = cx.select(hit, slot, -1.)
+        cx.issue('copy', owned.rows(start, rows), value)
+        _release_except(cx, borrowed)
+    return owned, found
+
+
+def _keys_table(cx, mesh, keys):
+    """The canonical keys (C, 2) as a table: the table ``keys`` or, without a released hinge, the static keys (-1
+    past the vertices) among the kernel's constants."""
+    if keys is not None:
+        return keys
+    values = np.full((mesh.capacity, 2), -1, np.float32)
+    values[:mesh.vertices] = mesh.keys.reshape(-1, 2)
+    return Table(_hbm(cx, ('constant', values.reshape(-1))), 0, mesh.capacity, 2)
+
+
+def _keys_tile(cx, mesh, keys):
+    """The canonical keys (C, 2) as a tile: the table ``keys`` or, without a released hinge, the static keys."""
+    if keys is not None:
+        return _load(cx, keys)
+    tile = cx.temp(mesh.capacity, 2)
+    cx.issue('fill', tile, tile, -1.)
+    if mesh.vertices:
+        static = _static(cx, mesh.keys)
+        pairs = _issue(cx, 'reshape', cx.temp(mesh.vertices, 2), static)
+        cx.issue('copy', tile.rows(0, mesh.vertices), pairs)
+        _release(cx, static, pairs)
+    return tile
+
+
+def _count_tile(cx, mesh, count):
+    if count is not None:
+        return _load(cx, count)
+    tile = cx.temp(1, 1)
+    cx.issue('fill', tile, tile, float(mesh.vertices))
+    return tile
+
+
+def _leaf_ids(cx, mesh, chunk, side, prefix, reset):
+    """The ids leaf of one state (``side`` '' or 'src_'): the slot of each material element, ``live`` and the checks
+    of ``_restore_verify`` that read them."""
+    fields = cx.fields
+    valid = cx.temp(1, 1)
+    cx.issue('fill', valid, valid, 1.)
+    flag = _load(cx, fields['reset']) if reset else None
+    outputs = {}
+    for group, identity, _ in _GROUPS:
+        if side + identity not in fields:
+            continue
+        ids = fields[side + identity]
+        total = ids.rows
+        position = outputs[f'{prefix}_position_{group}'] = _output(cx, total, 1)
+        if group == 'hinge':
+            live_table = outputs[f'{prefix}_live'] = _output(cx, total, 1)
+        for start, rows in _chunks(total, chunk):
+            borrowed = set(range(len(cx.shapes))) - cx.free
+            wanted = _index(cx, rows)
+            if start:
+                cx.issue('offset', wanted, wanted, float(start))
+            slot, found = _search(cx, _table_blocks(cx, ids, _block(cx)), wanted)
+            _all(cx, valid, found)
+            _store(cx, position, start, slot)
+            if group == 'hinge':
+                live = _gather(cx, fields[side + 'active'], slot)
+                if flag is not None:
+                    ones = cx.binary('fill', live, 1.)
+                    _issue(cx, 'commit', live, ones, flag)
+                _store(cx, live_table, start, live)
+            if group == 'seam':
+                active = _gather(cx, fields[side + 'seam_active'], slot)
+                base = _load(cx, fields['base_seam_active'], start, rows)
+                masked = cx.binary('mul', active, base)
+                _same(cx, valid, active, masked)
+            _release_except(cx, borrowed)
+        if group == 'hinge':
+            for start, rows in _chunks(total, chunk):
+                borrowed = set(range(len(cx.shapes))) - cx.free
+                active = _load(cx, fields[side + 'active'], start, rows)
+                angle = _load(cx, fields[side + 'rest_angle'], start, rows)
+                dead = cx.binary('lt', active, .5)
+                kept = cx.select(dead, angle, 0.)
+                _zero(cx, valid, kept)
+                _release_except(cx, borrowed)
+    outputs[f'{prefix}_valid'] = valid
+    return outputs
+
+
+def _leaf_labels(cx, mesh, chunk, prefix, first):
+    """One round of fan labels (``_leaves``): the first round reads ``live`` and writes the link columns too."""
+    fields = cx.fields
+    outputs = {}
+    labels = outputs[f'{prefix}_labels'] = _output(cx, mesh.corners, 1)
+    if first:
+        links = []
+        for column in range(len(mesh.links)):
+            links.append(_output(cx, mesh.corners, 1))
+            outputs[f'{prefix}_link{column}'] = links[-1]
+        statics = [(_constant(cx, neighbor), _constant(cx, edge)) for neighbor, edge in mesh.links]
+    else:
+        links = [fields[f'{prefix}_link{column}'] for column in range(len(mesh.links))]
+    previous = None if first else fields[f'{prefix}_labels']
+    for start, rows in _chunks(mesh.corners, chunk):
+        borrowed = set(range(len(cx.shapes))) - cx.free
+        if first:
+            label = _index(cx, rows)
+            if start:
+                cx.issue('offset', label, label, float(start))
+            own = cx.binary('copy', label)
+            for (neighbor, edge), table in zip(statics, links, strict=True):
+                link = _column(cx, neighbor, start, rows)
+                hinge = _column(cx, edge, start, rows)
+                closed = _gather(cx, fields[f'{prefix}_live'], hinge)
+                cx.issue('lt', closed, closed, .5)
+                cx.issue('copy_if', link, own, closed)
+                _store(cx, table, start, link)
+                _issue(cx, 'minimum', label, label, link)
+        else:
+            label = _load(cx, previous, start, rows)
+            for table in links:
+                link = _load(cx, table, start, rows)
+                other = _gather(cx, previous, link)
+                _issue(cx, 'minimum', label, label, other)
+                _release(cx, link, other)
+        _store(cx, labels, start, label)
+        _release_except(cx, borrowed)
+    return outputs
+
+
+def _claimed(cx, mesh, labels, corners, firsts):
+    """1.0 at the corners ``corners`` (a column tile) that root a fan other than their vertex's first (``_claims``),
+    with ``labels`` the label table and ``firsts`` the first corner at the vertex of each."""
+    label = _gather(cx, labels, corners)
+    claim = _issue(cx, 'same', cx.temp(*label.shape), label, corners)
+    extra = cx.binary('greater', label, firsts)
+    cx.issue('mul', claim, claim, extra)
+    _release(cx, label, extra)
+    return claim
+
+
+def _leaf_rank(cx, mesh, chunk, prefix):
+    """The exclusive rank of each claimed fan root in fan-key order (``mesh.order``) and the node count."""
+    labels = cx.fields[f'{prefix}_labels']
+    ranked = _output(cx, mesh.corners, 1)
+    order = _constant(cx, mesh.order)
+    firsts = _constant(cx, mesh.first[mesh.order.astype(int)])
+    carry = cx.temp(1, 1)
+    cx.issue('fill', carry, carry, 0.)
+    done = 0
+    for start, rows in _chunks(mesh.corners, chunk):
+        borrowed = set(range(len(cx.shapes))) - cx.free
+        corners = _column(cx, order, start, rows)
+        first = _column(cx, firsts, start, rows)
+        values = _claimed(cx, mesh, labels, corners, first)
+        rank = _exclusive(cx, values)
+        # rows before ``done`` belong to the block before too (the last block moved back): the running total
+        # counts them already
+        repeated = done - start
+        base = cx.binary('copy', carry)
+        if repeated > 0:
+            cx.issue('sub', base, base, values.rows(repeated - 1, 1))
+        offset = _issue(cx, 'expand', cx.temp(rows, 1), base)
+        cx.issue('add', rank, rank, offset)
+        _store(cx, ranked, start, rank)
+        cx.issue('copy', carry, base)
+        cx.issue('add', carry, carry, values.rows(rows - 1, 1))
+        done = start + rows
+        _release_except(cx, borrowed, carry)
+    count = cx.binary('offset', carry, float(mesh.vertices))
+    return {f'{prefix}_ranked': ranked, f'{prefix}_count': count}
+
+
+def _leaf_canon(cx, mesh, chunk, prefix):
+    """The canonical slot and boundary flag of each corner and the keys of the canonical slots."""
+    fields = cx.fields
+    labels, ranked, live = (fields[f'{prefix}_{name}'] for name in ('labels', 'ranked', 'live'))
+    canon, side = _output(cx, mesh.corners, 1), _output(cx, mesh.corners, 1)
+    statics = {name: _constant(cx, getattr(mesh, name)) for name in ('first', 'place', 'vertex', 'side')}
+    hinges = live.rows
+    for start, rows in _chunks(mesh.corners, chunk):
+        borrowed = set(range(len(cx.shapes))) - cx.free
+        label = _load(cx, labels, start, rows)
+        extra = cx.binary('greater', label, _column(cx, statics['first'], start, rows))
+        place = _gather(cx, statics['place'], label)
+        new = _gather(cx, ranked, place)
+        cx.issue('offset', new, new, float(mesh.vertices))
+        value = _column(cx, statics['vertex'], start, rows)
+        cx.issue('copy_if', value, new, extra)
+        _store(cx, canon, start, value)
+        # _boundary_flags: 0.0 at a corner whose edge has a live hinge, else 1.0 (a boundary edge: hinge H)
+        edge = _column(cx, statics['side'], start, rows)
+        inner = cx.binary('lt', edge, float(hinges))
+        safe = cx.select(inner, edge, 0.)
+        flag = _gather(cx, live, safe)
+        cx.issue('lt', flag, flag, .5)
+        ones = cx.binary('fill', flag, 1.)
+        outer = cx.binary('lt', inner, .5)
+        _issue(cx, 'commit', flag, ones, outer)
+        _store(cx, side, start, flag)
+        _release_except(cx, borrowed)
+    keys = _keys_tile(cx, mesh, None)
+    spare = mesh.capacity - mesh.vertices
+    if spare:
+        # each new slot's key: the vertex and face of the claimed root of its rank (``_restore_fans``)
+        def numbered(start, rows):
+            corners = _index(cx, rows)
+            if start:
+                cx.issue('offset', corners, corners, float(start))
+            claim = _claimed(cx, mesh, labels, corners, _column(cx, statics['first'], start, rows))
+            place = _column(cx, statics['place'], start, rows)
+            rank = _gather(cx, ranked, place)
+            cx.issue('offset', rank, rank, 1.)
+            cx.issue('mul', rank, rank, claim)
+            cx.issue('offset', rank, rank, -1.)
+            _release(cx, corners, claim, place)
+            return rank, True
+
+        wanted = _index(cx, spare)
+        size = min(_block(cx) or mesh.corners, _SEARCH)
+        blocks = tuple((start, rows, partial(numbered, start, rows)) for start, rows in _chunks(mesh.corners, size))
+        root, hit = _search(cx, blocks, wanted)
+        block = keys.rows(mesh.vertices, spare)
+        for column, values in enumerate((mesh.vertex, mesh.face)):
+            table = _constant(cx, values)
+            value = _gather(cx, table, root)
+            cx.issue('copy_if', block.cols(column), value, hit)
+            _release(cx, table, value)
+        _release(cx, wanted, root, hit)
+    return {f'{prefix}_canon': canon, f'{prefix}_side': side, f'{prefix}_keys': keys}
+
+
+def _leaf_node(cx, mesh, chunk, side, prefix, fans):
+    """The stored slot of each canonical slot (``node``) and the checks of the stored count and keys."""
+    fields = cx.fields
+    valid = cx.binary('copy', _load(cx, fields[f'{prefix}_valid']))
+    count = _count_tile(cx, mesh, fields[f'{prefix}_count'] if fans else None)
+    canon = fields[f'{prefix}_canon'] if fans else (_constant(cx, mesh.vertex) if mesh.corners else None)
+    keys = _keys_table(cx, mesh, fields[f'{prefix}_keys'] if fans else None)
+    capacity = mesh.capacity
+    fits = cx.binary('le', count, float(capacity))
+    cx.issue('mul', valid, valid, fits)
+    cx.release(fits)
+    stored = _load(cx, fields[side + 'count'])
+    _same(cx, valid, count, stored)
+    cx.release(stored)
+
+    def wanted(start, rows):
+        present = _below_rows(cx, start, rows, count)
+        return _choose(cx, present, _load(cx, fields[side + 'node_id'], start, rows), -2.)
+
+    owned, found = _owned(cx, mesh, chunk, wanted, canon, keys, count)
+    node = _output(cx, capacity, 1)
+    for start, rows in _chunks(capacity, chunk):
+        borrowed = set(range(len(cx.shapes))) - cx.free
+        present = _below_rows(cx, start, rows, count)
+        missing = cx.binary('sub', present, found.rows(start, rows))
+        _zero(cx, valid, missing)
+        wanted = _index(cx, rows)
+        if start:
+            cx.issue('offset', wanted, wanted, float(start))
+        position, hit = _find(cx, owned, wanted)
+        _store(cx, node, start, position)
+        cx.issue('mul', hit, hit, present)
+        cx.issue('sub', hit, present, hit)
+        _zero(cx, valid, hit)
+        _release_except(cx, borrowed)
+    return {f'{prefix}_valid': valid, f'{prefix}_node': node}
+
+
+def _leaf_refs(cx, mesh, chunk, side, prefix, fans):
+    """The checks of the stored references (faces, boundaries, hinges, seam edges) of one state."""
+    fields = cx.fields
+    valid = cx.binary('copy', _load(cx, fields[f'{prefix}_valid']))
+    canon = fields[f'{prefix}_canon'] if fans else (_constant(cx, mesh.vertex) if mesh.corners else None)
+    flags = fields[f'{prefix}_side'] if fans else (_constant(cx, np.ones(mesh.corners)) if mesh.corners else None)
+    live = fields.get(f'{prefix}_live')
+    node = _load(cx, fields[f'{prefix}_node'])
+    for _, identity, names in _GROUPS:
+        if side + identity not in fields:
+            continue
+        ids = fields[side + identity]
+        for start, rows in _chunks(ids.rows, chunk):
+            borrowed = set(range(len(cx.shapes))) - cx.free
+            order = _clamp(cx, _load(cx, ids, start, rows), ids.rows)
+            for name in names:
+                if name not in _REFERENCES:
+                    continue
+                expected = _expected(cx, mesh, name, order, canon, node, live, flags)
+                actual = _load(cx, fields[side + name], start, rows)
+                _same(cx, valid, actual, expected)
+                _release(cx, expected, actual)
+            _release_except(cx, borrowed)
+    return {f'{prefix}_valid': valid}
+
+
+def _leaf_assign(cx, mesh, chunk, fans):
+    """The commit mask and the destination slot of each canonical slot (``_restore_assign``), and the canonical
+    slot of each destination slot (``owner``). Only the columns ``_restore_assign`` searches are held whole; the
+    rest are made a block of ``chunk`` slots at a time, and the ranks carry their running total over the blocks."""
+    fields = cx.fields
+    reset = _load(cx, fields['reset'])
+    good = cx.binary('copy', _load(cx, fields['new_valid']))
+    cx.issue('copy_if', good, reset, reset)
+    accepted = cx.binary('mul', _load(cx, fields['old_valid']), good)
+    cx.issue('mul', accepted, accepted, _load(cx, fields['selected']))
+    capacity = mesh.capacity
+    count = _count_tile(cx, mesh, fields['new_count'] if fans else None)
+    old = _count_tile(cx, mesh, fields['old_count'] if fans else None)
+    canon = fields['new_canon'] if fans else (_constant(cx, mesh.vertex) if mesh.corners else None)
+    keys = _keys_table(cx, mesh, fields['new_keys'] if fans else None)
+
+    def wanted(start, rows):
+        # _restore: the destination's keys, -2 past its count; _restore_assign: -2 past the new count
+        previous = _choose(cx, _below_rows(cx, start, rows, old), _load(cx, fields['node_id'], start, rows), -2.)
+        return _choose(cx, _below_rows(cx, start, rows, count), previous, -2.)
+
+    owned, kept = _owned(cx, mesh, chunk, wanted, canon, keys, count)
+    position, hit, needed = (cx.temp(capacity, 1) for _ in range(3))
+    carries = [cx.temp(1, 1) for _ in range(2)]
+    for carry in carries:
+        cx.issue('fill', carry, carry, 0.)
+    free = kept
+    for start, rows in _spans(capacity, chunk):
+        borrowed = set(range(len(cx.shapes))) - cx.free
+        present = _below_rows(cx, start, rows, count)
+        numbers = _index(cx, rows)
+        if start:
+            cx.issue('offset', numbers, numbers, float(start))
+        place, found = _find(cx, owned, numbers)
+        cx.issue('copy', position.rows(start, rows), place)
+        cx.issue('copy', hit.rows(start, rows), found)
+        missing = cx.binary('mul', found, present)
+        cx.issue('sub', missing, present, missing)
+        empty = cx.binary('sub', present, kept.rows(start, rows))
+        for flags, marker, target, carry in ((missing, -1., needed, carries[0]), (empty, -2., free, carries[1])):
+            total = cx.binary('copy', flags)
+            rank = _exclusive(cx, total)
+            offset = _issue(cx, 'expand', cx.temp(rows, 1), carry)
+            cx.issue('add', rank, rank, offset)
+            cx.issue('add', carry, carry, total.rows(rows - 1, 1))
+            numbered = cx.select(flags, rank, marker)
+            cx.issue('copy', target.rows(start, rows), numbered)
+        _release_except(cx, borrowed, *carries)
+    cx.release(owned)
+    outputs = {'accepted': accepted}
+    node = cx.temp(capacity, 1)
+    for start, rows in _chunks(capacity, chunk):
+        borrowed = set(range(len(cx.shapes))) - cx.free
+        value, _ = _find(cx, free, needed.rows(start, rows))
+        cx.issue('copy_if', value, position.rows(start, rows), hit.rows(start, rows))
+        cx.issue('copy', node.rows(start, rows), value)
+        _release_except(cx, borrowed)
+    outputs['dst_node'] = _output(cx, capacity, 1)
+    _store(cx, outputs['dst_node'], 0, node)
+    _release(cx, position, hit, needed, free)
+    outputs['owner'] = _output(cx, capacity, 1)
+    present = _below_rows(cx, 0, capacity, count)
+    owned = cx.select(present, node, -1.)
+    _release(cx, present, node)
+    for start, rows in _chunks(capacity, chunk):
+        borrowed = set(range(len(cx.shapes))) - cx.free
+        numbers = _index(cx, rows)
+        if start:
+            cx.issue('offset', numbers, numbers, float(start))
+        owner, _ = _find(cx, owned, numbers)
+        _store(cx, outputs['owner'], start, owner)
+        _release_except(cx, borrowed)
+    return outputs
+
+
+def _write(cx, outputs, target, accepted, integers, name, start, value, total):
+    """``_restore``'s write: ``value`` where the restore is accepted, else the destination's rows."""
+    rows, width = value.shape
+    if name not in outputs:
+        outputs[name] = _output(cx, total, width, name in integers)
+    kept = _load(cx, target[name], start, rows)
+    _issue(cx, 'commit', kept, value, accepted)
+    _store(cx, outputs[name], start, kept)
+    _release(cx, kept, value)
+
+
+def _leaf_nodes(cx, mesh, chunk, fans):
+    """The node fields and the count (``_restore``)."""
+    fields = cx.fields
+    integers = set(BINDING.writes) - set(_REAL)
+    accepted, reset = _load(cx, fields['accepted']), _load(cx, fields['reset'])
+    count = _count_tile(cx, mesh, fields['new_count'] if fans else None)
+    keys = _keys_table(cx, mesh, fields['new_keys'] if fans else None)
+    capacity = mesh.capacity
+    outputs = {}
+    write = partial(_write, cx, outputs, fields, accepted, integers)
+    for start, rows in _chunks(capacity, chunk):
+        borrowed = set(range(len(cx.shapes))) - cx.free
+        part = _load(cx, fields['owner'], start, rows)
+        slots = _index(cx, rows)
+        if start:
+            cx.issue('offset', slots, slots, float(start))
+        live_slot = _below(cx, slots, count)
+        key = _gather(cx, keys, part)
+        write('node_id', start, _choose(cx, live_slot, key, -1.), capacity)
+        origin = _gather(cx, fields['new_node'], part)
+        for name in _NODE:
+            migrated = _gather(cx, fields['src_' + name], origin)
+            initial = _gather(cx, fields['base_' + name], part)
+            _issue(cx, 'commit', migrated, initial, reset)
+            write(name, start, _choose(cx, live_slot, migrated, 0.), capacity)
+            _release(cx, migrated, initial)
+        _release_except(cx, borrowed, accepted, reset, count)
+    outputs['count'] = _choose(cx, accepted, count, _load(cx, fields['count']))
+    return {name: outputs[name] for name in ('count', 'node_id', *_NODE) if name in outputs}
+
+
+def _leaf_group(cx, mesh, chunk, fans, group):
+    """The fields of one group (faces, hinges or seams) (``_restore``)."""
+    fields = cx.fields
+    integers = set(BINDING.writes) - set(_REAL)
+    _, identity, names = next(item for item in _GROUPS if item[0] == group)
+    accepted, reset = _load(cx, fields['accepted']), _load(cx, fields['reset'])
+    canon = fields['new_canon'] if fans else (_constant(cx, mesh.vertex) if mesh.corners else None)
+    flags = fields['new_side'] if fans else (_constant(cx, np.ones(mesh.corners)) if mesh.corners else None)
+    live = fields.get('new_live')
+    node = _load(cx, fields['dst_node'])
+    ids = fields[identity]
+    total = ids.rows
+    outputs = {}
+    write = partial(_write, cx, outputs, fields, accepted, integers)
+    for start, rows in _chunks(total, chunk):
+        borrowed = set(range(len(cx.shapes))) - cx.free
+        part = _clamp(cx, _load(cx, ids, start, rows), total)
+        write(identity, start, _load(cx, ids, start, rows), total)
+        origin = _gather(cx, fields[f'new_position_{group}'], part)
+        for name in names:
+            if name in _REFERENCES:
+                write(name, start, _expected(cx, mesh, name, part, canon, node, live, flags), total)
+                continue
+            value = _gather(cx, fields['src_' + name], origin)
+            if 'base_' + name in fields:
+                initial = _gather(cx, fields['base_' + name], part)
+            else:
+                initial = cx.binary('fill', value, float(name == 'active'))
+            _issue(cx, 'commit', value, initial, reset)
+            cx.release(initial)
+            write(name, start, value, total)
+        _release_except(cx, borrowed, accepted, reset, node)
+    return {name: outputs[name] for name in (identity, *names) if name in outputs}
+
+
+def _leaf_kernel(name, G, specs, extra, emit, layout):
+    """One restore leaf: the packed ``reals`` and ``indices`` (``specs``, as ``_table_program`` reads them) and the
+    intermediate columns ``extra`` {name: (rows, width, integer)}, all tables in HBM; ``emit(cx, chunk)`` returns
+    {output: table or tile}."""
+    chunk, block = layout
+    cx = _conv.Context(G)
+    cx.block = block
+    ports = [_hbm(cx, ('input', index)) for index in range(2)]
+    offsets = [0, 0]
+    fields = {}
+    for key, (rows, width, integer) in specs.items():
+        fields[key] = Table(ports[integer], offsets[integer], rows, width, integer)
+        offsets[integer] += rows * width
+    for index, (key, (rows, width, integer)) in enumerate(extra.items()):
+        fields[key] = Table(_hbm(cx, ('input', 2 + index)), 0, rows, width, integer)
+    cx.fields = fields
+    outputs = emit(cx, chunk)
+    integers = set(BINDING.writes) - set(_REAL)
+    results = []
+    for key, value in outputs.items():
+        if isinstance(value, _conv.Tile):
+            dtype = nl.int32 if key in integers else nl.float32
+            if cx.dtypes[value.slot] != dtype or value.ref()[1:] != (0, value.shape[0], 0, value.shape[1]):
+                converted = cx.temp(*value.shape, dtype)
+                cx.issue('copy', converted, value)
+                value = converted
+            cx.instructions['DMA'] += 1
+        results.append(value)
+    if cx.slot_bytes > _conv.CAPACITY:
+        raise _conv.CapacityError(f'cloth_restore_{name}: {cx.slot_bytes} bytes per partition')
+    count = 2 + len(extra)
+    if count > 16:
+        raise ValueError(f'cloth_restore_{name}: {count} inputs, the kernel takes at most 16')
+    entries, shapes, types, ops = tuple(cx.hbm), tuple(cx.shapes), tuple(cx.dtypes), tuple(cx.ops)
+    plan = tuple(('table', value.source) if isinstance(value, Table) else ('tile', value.slot) for value in results)
+
+    @nki.jit
+    def kernel(arg0, arg1, arg2=None, arg3=None, arg4=None, arg5=None, arg6=None, arg7=None, arg8=None, arg9=None,
+               arg10=None, arg11=None, arg12=None, arg13=None, arg14=None, arg15=None):
+        args = (arg0, arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8, arg9, arg10, arg11, arg12, arg13, arg14, arg15)
+        tensors = _hbm_tensors(entries, args, G)
+        slots = [nl.ndarray(shapes[index], types[index], buffer=nl.sbuf) for index in range(len(shapes))]
+        _execute_ops(slots, ops, tensors)
+        returned = []
+        for kind, index in plan:
+            if kind == 'table':
+                returned.append(tensors[index])
+            else:
+                out = nl.ndarray(shapes[index], types[index], buffer=nl.shared_hbm)
+                nisa.dma_copy(dst=out, src=slots[index])
+                returned.append(out)
+        return tuple(returned)
+
+    sizes = ((128, G, offsets[0], 1), (128, G, offsets[1], 1),
+             *((128, G, rows, width) for rows, width, _ in extra.values()))
+    dtypes = (np.float32, np.int32, *(np.int32 if integer else np.float32 for _, _, integer in extra.values()))
+    result = _conv.Kernel('cloth_restore_' + name, tuple(f'arg{index}' for index in range(count)), tuple(outputs), G,
+                          cx.instructions, cx.slot_bytes, kernel, sizes, dtypes,
+                          input_names=('reals', 'indices', *extra))
+    result.cloth_layout = layout
+    result.cloth_outputs = {key: ((value.rows, value.width, value.integer) if isinstance(value, Table)
+                                  else (value.shape[0], value.shape[1], key in integers))
+                            for key, value in zip(outputs, results, strict=True)}
+    return result
+
+
+class _Sequence:
+    """Run restore leaves on packed Data: each leaf launched on every physical batch of ``128 * G`` environments,
+    its outputs kept on the host for the leaves after it."""
+
+    def __init__(self, leaves, writes, G):
+        self.leaves, self.writes, self.G = leaves, writes, G
+
+    def values(self, data, launch):
+        values = {'reals': data.reals, 'indices': data.indices}
+        size = 128 * self.G
+        for leaf in self.leaves:
+            parts = {name: [] for name in leaf.writes}
+            for start in range(0, data.nenv, size):
+                rows = np.arange(start, start + size)
+                rows[rows >= data.nenv] = 0
+                args = tuple(np.ascontiguousarray(values[name][rows], dtype).reshape(shape)
+                             for name, shape, dtype in zip(leaf.input_names, leaf.shapes, leaf.dtypes, strict=True))
+                outputs = leaf.simulate_batch(*args) if launch is None else launch(leaf, *args)
+                outputs = outputs if isinstance(outputs, tuple) else (outputs,)
+                for name, output in zip(leaf.writes, outputs, strict=True):
+                    parts[name].append(np.asarray(output).reshape(size, -1))
+            for name, chunks in parts.items():
+                values[name] = np.concatenate(chunks)[:data.nenv]
+        return {name: values[name] for name in self.writes}
+
+    def __call__(self, data, launch):
+        values = self.values(data, launch)
+        return data.replace(**{name: value.reshape(getattr(data, name).shape).astype(getattr(data, name).dtype)
+                               for name, value in values.items()})
+
+
+@dataclass(frozen=True)
+class _Leaves(_conv.LocalPlan):
+    """The restore of a large sheet as a sequence of leaf kernels (``_leaves``); ``run(data, launch)`` as a
+    ``LocalPlan``."""
+
+    leaves: tuple = ()
+    writes: tuple = ()
+    G: int = 1
+    segment: str = BINDING.segment
+
+    @property
+    def sbuf_estimate(self):
+        return max(leaf.sbuf_estimate for leaf in self.leaves)
+
+    @property
+    def instructions(self):
+        total = {}
+        for leaf in self.leaves:
+            for key, count in leaf.instructions.items():
+                total[key] = total.get(key, 0) + count
+        return total
+
+
+def _leaves(model, G=1, layouts=None):
+    """The restore of ``model`` as leaf kernels (the comment above ``_LEAF_LAYOUTS``); each leaf takes the first
+    layout of ``layouts`` that fits one partition."""
+    mesh = _mesh(model)
+    specs = _specs(model)
+    fans = 'hinge_id' in specs and bool(mesh.corners)
+    rounds = max(mesh.rounds, 1)
+    layouts = _LEAF_LAYOUTS if layouts is None else layouts
+    sizes = {}
+    leaves = []
+
+    def leaf(name, inputs, emit):
+        kernel = _fit(lambda layout: _leaf_kernel(name, G, specs, {key: sizes[key] for key in inputs},
+                                                  lambda cx, chunk: emit(cx, mesh, chunk), layout), layouts)
+        sizes.update(kernel.cloth_outputs)
+        leaves.append(kernel)
+
+    for side, prefix in (('', 'old'), ('src_', 'new')):
+        leaf(f'{prefix}_ids', (), partial(_leaf_ids, side=side, prefix=prefix, reset=prefix == 'new'))
+        if fans:
+            for round_ in range(rounds):
+                inputs = ((f'{prefix}_live',) if not round_ else
+                          (f'{prefix}_labels', *(f'{prefix}_link{column}' for column in range(len(mesh.links)))))
+                leaf(f'{prefix}_labels{round_ + 1}', inputs, partial(_leaf_labels, prefix=prefix, first=not round_))
+            leaf(f'{prefix}_rank', (f'{prefix}_labels',), partial(_leaf_rank, prefix=prefix))
+            leaf(f'{prefix}_canon', tuple(f'{prefix}_{name}' for name in ('labels', 'ranked', 'live')),
+                 partial(_leaf_canon, prefix=prefix))
+        tables = tuple(f'{prefix}_{name}' for name in ('count', 'canon', 'keys')) if fans else ()
+        leaf(f'{prefix}_node', (f'{prefix}_valid', *tables), partial(_leaf_node, side=side, prefix=prefix, fans=fans))
+        tables = (*(f'{prefix}_{name}' for name in ('canon', 'side', 'live') if fans), f'{prefix}_node')
+        leaf(f'{prefix}_refs', (f'{prefix}_valid', *tables), partial(_leaf_refs, side=side, prefix=prefix, fans=fans))
+    tables = tuple(f'{prefix}_{name}' for prefix in ('old', 'new') for name in ('count',)) if fans else ()
+    tables += ('new_canon', 'new_keys') if fans else ()
+    leaf('assign', ('old_valid', 'new_valid', *tables), partial(_leaf_assign, fans=fans))
+    leaf('nodes', ('accepted', 'owner', 'new_node', *(('new_count', 'new_keys') if fans else ())),
+         partial(_leaf_nodes, fans=fans))
+    for group, identity, _ in _GROUPS:
+        if identity in specs:
+            tables = ('new_canon', 'new_side', 'new_live') if fans else ()
+            leaf(group + 's', ('accepted', 'dst_node', f'new_position_{group}', *tables),
+                 partial(_leaf_group, fans=fans, group=group))
+    produced = {name for leaf_ in leaves for name in leaf_.writes}
+    writes = tuple(name for name in (*_STATE, 'accepted') if name in produced)
+    return _Leaves(_Sequence(tuple(leaves), writes, G), tuple(leaves), writes, G)
+
+
 _CREASE = ('yield_min', 'yield_max', 'stiffness', 'damping')
 _SEAM = ('coordinate', 'stiffness', 'damping', 'strength', 'rate', 'dt', 'rest_gap')
 
@@ -1318,12 +2078,14 @@ def _load_specs(model):
 # The loads the cloth step reads (``_emit_loads(keep=...)``), and the layouts a step build tries, in order, until
 # its kernel fits a partition (``_fit``): ``(chunk, block)``, with ``chunk`` the elements (or nodes) a kernel
 # evaluates at a time (None: all) and ``block`` the most rows it keeps of one table (None: every table in SBUF;
-# else larger tables stay in HBM, ``Table``). Neither changes a value.
+# else larger tables stay in HBM, ``Table``). Neither changes a value. A blocked layout costs instructions for
+# each block of elements times each block of a table it gathers from, so the larger element blocks come first, with
+# a smaller table block where that is what lets them fit.
 _STEP_LOADS = ('hinge_force', 'hinge_rest_angle', 'hinge_node_force', 'seam_point_force', 'seam_active',
               'seam_damage', 'seam_node_force')
 _RESIDENT = ((None, None), (256, None), (128, None), (64, None), (32, None), (16, None))
-_CHUNKS = _RESIDENT + ((512, 4096), (256, 4096), (256, 2048), (128, 2048), (128, 1024), (64, 1024), (64, 512),
-                       (32, 512), (32, 256), (16, 256))
+_CHUNKS = _RESIDENT + ((1024, 2048), (512, 4096), (512, 2048), (256, 4096), (256, 2048), (256, 1024), (128, 2048),
+                       (128, 1024), (64, 1024), (64, 512), (32, 512), (32, 256), (16, 256))
 
 
 def _fit(build, layouts=None):
@@ -1388,6 +2150,41 @@ def _endpoints(cx, references):
     return references.column() if isinstance(references, Table) else _flat(cx, references)
 
 
+def _corner_major(cx, tile):
+    """An (n, k) tile as one (k n, 1) float32 column, column j at rows j n to j n + n - 1: k copies."""
+    count, width = tile.shape
+    result = cx.temp(count * width, 1)
+    for column in range(width):
+        cx.issue('copy', result.rows(column * count, count), tile.cols(column))
+    return result
+
+
+def _corner_ends(cx, references, start, count):
+    """The endpoint node slots of elements ``start`` to ``start + count - 1`` of a (rows, k) slot table (a tile or
+    a table in HBM) as one column in endpoint-major order (``_corner_major``): endpoint j of element s at row
+    j count + s, so the endpoints of one kind are a run of rows."""
+    block = _rows(cx, references, start, count)
+    ends = _corner_major(cx, block)
+    _drop(cx, references, block)
+    return ends
+
+
+def _interleave(cx, tile, width):
+    """A float32 tile of ``width`` endpoints per element in endpoint-major order (``_corner_ends``) in storage
+    order: row j n + s to row s width + j, by ``width`` copies into an (n, width x columns) tile and one reshape
+    (the same elements in the same order); no value changes. ``tile``, when a whole slot, is released."""
+    rows, columns = tile.shape
+    count = rows // width
+    packed = cx.temp(count, width * columns)
+    for column in range(width):
+        cx.issue('copy', packed.cols(column * columns, columns), tile.rows(column * count, count))
+    if tile.ref()[1:] == (0, *cx.shapes[tile.slot][2:3], 0, *cx.shapes[tile.slot][3:]):
+        cx.release(tile)
+    result = _flat(cx, packed, columns)
+    cx.release(packed)
+    return result
+
+
 def _block_ends(cx, references, endpoints, start, count):
     """Endpoint rows of elements ``start`` to ``start + count - 1``: rows of ``endpoints`` (``_endpoints``), or
     a block of the table ``references`` flattened."""
@@ -1416,19 +2213,22 @@ def _load_pass(cx, model, keep=None, chunk=None, enable=None, store=None):
         ids = state[group + '_id']
         endpoints = _endpoints(cx, state[references])
 
-        def emit(start, count, group=group, params=params, ids=ids, references=references, endpoints=endpoints):
+        def emit(start, count, group=group, params=params, ids=ids, references=references):
             part = _rows(cx, ids, start, count)
-            ends = _block_ends(cx, state[references], endpoints, start, count)
-            cx.fields = {name: _gather(cx, state[group + '_' + name], part) for name in params}
-            for name in ('position', 'velocity'):
-                cx.fields[name] = _gather(cx, state[name], ends)
-            virtual = np.arange(4 * count).reshape(count, 4)
+            # the four endpoints of each element as private nodes in endpoint-major order (``_corner_ends``): the
+            # emitters read and sum each endpoint as one run of rows
+            ends = _corner_ends(cx, state[references], start, count)
+            # the gathers by one row tile from tables of one row count share their block masks (_gather_many)
+            cx.fields = dict(zip(params, _gather_many(cx, [state[group + '_' + name] for name in params], part),
+                                 strict=True))
+            nodes = ('position', 'velocity', 'fixed') if group == 'hinge' else ('position', 'velocity')
+            cx.fields.update(zip(nodes, _gather_many(cx, [state[name] for name in nodes], ends), strict=True))
+            virtual = np.arange(4 * count).reshape(4, count).T
             if group == 'hinge':
                 active = _rows(cx, state['active'], start, count)
                 if enable is not None:
                     active = cx.binary('mul', active, enable(part))
-                cx.fields.update(fixed=_gather(cx, state['fixed'], ends), active=active,
-                                 rest_angle=_rows(cx, state['rest_angle'], start, count))
+                cx.fields.update(active=active, rest_angle=_rows(cx, state['rest_angle'], start, count))
                 cloth_crease_history.emit(cx, virtual)
                 outputs = {name: cx.fields[name] for name in cloth_crease_history.BINDING.writes}
             else:
@@ -1440,8 +2240,9 @@ def _load_pass(cx, model, keep=None, chunk=None, enable=None, store=None):
                 failed = cx.binary('copy', outputs['failed'])
                 outputs['active'] = cx.binary('mul', active, cx.binary('lt', failed, .5))
             cx.fields = state
-            # the endpoint forces are kept for the sums
-            return {name: tile for name, tile in outputs.items()
+            # the endpoint forces are kept for the sums, in storage order
+            return {name: _interleave(cx, tile, 4) if tile.shape[0] == 4 * count else tile
+                    for name, tile in outputs.items()
                     if keep is None or name == 'node_force' or group + '_' + name in keep}
 
         saved = None if store is None else (lambda name, rows, width, group=group: store(group, name, rows, width))

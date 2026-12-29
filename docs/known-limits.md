@@ -249,11 +249,13 @@ is a way. The topic and guide pages give more detail.
 - On the simulator and trainium the cloth program runs one environment's cloth in one SBUF partition and keeps
   the tables of a large sheet in device memory, read a block at a time. Flat sheets of up to 64 x 64 vertices
   (4,096 vertices, 7,938 triangles) are checked, with and without weight; 128 x 128 builds. A larger sheet costs
-  more instructions per step: about 0.65 million per launch batch for 64 x 64, 3.1 million for 128 x 128. A
+  more instructions per step: about 0.13 million per launch batch for 64 x 64, 1.6 million for 128 x 128. A
   cloth with a step variant runs the host step on the simulator and has no such limit there. Cloth on trainium
   is checked on the NKI simulator only; the chip tests have not run yet.
-- The cloth restore kernel (`cloth_batch_state.restore` on the simulator and trainium) fits sheets of up to
-  20 x 20 vertices; a larger one is refused with `CapacityError` when it is built.
+- The cloth restore kernel (`cloth_batch_state.restore` on the simulator and trainium) is one kernel for sheets
+  of up to 21 x 21 vertices. A larger sheet runs as a sequence of leaf kernels (about 30 launches per batch)
+  that keep its tables in device memory; 64 x 64 gives the reference's bits on the NKI simulator (about ten
+  minutes there). The chip test has not run yet.
 - Cables run in float32 only. A cable takes new positions and velocities only as a new frame target of its
   solver; the handle's `set_positions` and `set_velocities` raise.
 - The cable step variants (`ns.cable.Options` `axial`, `node_step`, `chain`, `bending` and `reel` other than their
@@ -274,10 +276,10 @@ is a way. The topic and guide pages give more detail.
 ## Coupling
 
 - The terms, temperature, variant and slider of a link with a coupling step are refused on trainium.
-- The cloth-rigid link (`attach=` on a cloth) on trainium needs a cloth with at least one seam: a sheet without
-  seams, such as every sheet `add_deformable` makes, is refused with `ValueError` ("expected positive face, seam,
-  body and attachment capacities") when the Sim is built. It runs on cpu and the simulator. With a seam, sheets
-  of up to 64 x 64 vertices are checked on trainium code in the NKI simulator.
+- The cloth-rigid link (`attach=` on a cloth) on trainium takes sheets of up to 64 x 64 vertices, with or without
+  seams (a sheet from `add_deformable` has none). That is checked on trainium code in the NKI simulator; the chip
+  tests have not run yet. A NaN on a link to a body without degrees of freedom is quieted by the simulator's
+  commit but not by trainium's.
 - Every term of a joined link runs on trainium. That is checked on the simulator, and the chip test has not run
   yet. `rigid_fem_cable_joint` and `rigid_cloth_cable_joint` were also checked over twenty coupled steps on
   trainium code whose launches ran in the NKI simulator (`tests/support/simulated_trainium.py`).
