@@ -45,3 +45,4 @@ def test_sleep_term_on_simulated_trainium(term, monkeypatch):
     with trainium() as runtime:
         getattr(import_module(f'tests.solver.wiring.test_{term}'), f'test_{term}_on_simulator')()
     assert 'step_sleep' in runtime.executed and runtime.operators >= 1, (runtime.executed, runtime.operators)
+    assert not runtime.recompiled(), f'{term}: compiled again after the first step {runtime.recompiled()}'

@@ -59,8 +59,10 @@ Known limits:
 - One core (core 0) and no sharding.
 - A kernel compiled with an in-place output (an input key ending in ``.must_alias_input``) is
   refused; such kernels need resident execution.
-- Compiled programs are cached per ``Kernel.build_key`` for the life of the process. A unit whose
-  ``build`` is not cached makes a new kernel function on every call and is compiled every time.
+- Compiled programs are cached per ``Kernel.build_key`` for the life of the process. The key compares
+  the kernel function by what its trace reads (``program_key``): a unit whose ``build`` is not
+  cached makes a new kernel function on every call and is compiled once, unless the function closes
+  over a value that is compared by identity (an object that is no dataclass, the engine ``Model``).
 - Six kernels call the simulator themselves instead of ``Kernel.simulate_batch`` and never
   reach this module: ``cloth_step_entry``, ``constraint_limit_joint``, ``constraint_limit_tendon``,
   ``fem_cloth_advance``, ``raster_setup`` (its own ``simulate``) and ``ray``.
@@ -72,6 +74,11 @@ Known limits:
   does not inherit it and launches in the simulator.
 """
 
+import dataclasses
+import enum
+import functools
+import marshal
+import types
 from contextlib import contextmanager
 from contextvars import ContextVar
 from threading import Lock
@@ -146,14 +153,23 @@ def transfers():
 
 
 def _compiled(kernel):
-    """Compile ``kernel`` for the device once per build key and return ``(model, sources, targets)``."""
+    """Compile ``kernel`` for the device once per build key and return ``(model, sources, targets)``.
+
+    The build key compares the kernel function by what its trace reads (``program_key``), so an operator
+    that makes a new kernel function on every call launches the program compiled for the first.
+    """
     from neuron_sim.runtime import device as adapter
 
     key = kernel.build_key
     with _LOCK:
         if key not in _COMPILED:
             _COMPILED[key] = adapter._compile(kernel)
-        return _COMPILED[key]
+        executable = _COMPILED[key]
+    allocations = getattr(kernel, '_allocations', None)
+    allocated = getattr(executable, 'sbuf_allocated', None)
+    if isinstance(allocations, dict) and allocated is not None:
+        allocations.setdefault(key, allocated)
+    return executable
 
 
 def _launch_on_device(kernel, args):
@@ -212,3 +228,141 @@ def _declared(array, shape):
     if array.size != int(np.prod(shape)):
         raise RuntimeError(f'an output of {array.size} elements cannot take the declared shape {tuple(shape)}')
     return array.reshape(shape)
+
+
+# ----------------------------------------------------------------------------------------------- program keys
+#
+# The program a kernel function traces, as a hashable key: equal for two functions that trace the same program.
+#
+# ``conv.Kernel.build_key`` names the compiled program of a kernel, and every compile cache of the device path is keyed
+# by it (the standalone launches of this module, the resident segments and leaves of ``runtime.device`` and
+# ``runtime.launcher``). Many operators make their ``nki.jit`` function inside ``build`` and do not cache the build
+# (``drive_slew.run`` calls ``build(nu)``; ``tgs_compliance`` builds per call), so each call makes a new function.
+# Keyed by the function object, every such call compiled and loaded the program again: on the chip about 1.5 s a
+# compile, every step of a host stage. :func:`program_key` keys the function by what its trace reads instead: its code, its
+# module globals, its defaults and the content of every value it closes over, and the options of the ``nki.jit``
+# object around it.
+#
+# What is compared by content (:func:`structure`): scalars by type and bits; containers of plain values by their
+# ``marshal`` bytes (fast; a tuple of thousands of emitted ops); other tuples, lists, dicts and sets item by item in
+# iteration order; numpy arrays, scalars and dtypes by dtype, shape and bytes; functions as above; dataclass instances
+# (the ``nki.jit`` object) by type and every field. Classes, modules, enum members, code objects and builtins are
+# themselves. Everything else is kept by identity (:class:`Same`, which holds the object, so its ``id`` is never
+# reused while a key exists): the engine ``Model`` (a Sim keeps one, and its ``stat`` table is filled after build), an
+# object that is no dataclass, and a value that contains itself. Identity is what the key held before for the whole
+# function, so a value kept by identity can only make two builds miss each other, never match wrongly.
+
+_SCALARS = frozenset((type(None), bool, int, float, complex, str, bytes))
+_PLAIN = (tuple, list, dict, set, frozenset)
+_UNSET = ('unset field',)
+
+
+class Same:
+    """``value`` compared by identity, held so that its ``id`` stays its own while the key lives."""
+
+    __slots__ = ('value',)
+
+    def __init__(self, value):
+        self.value = value
+
+    def __eq__(self, other):
+        return isinstance(other, Same) and other.value is self.value
+
+    def __hash__(self):
+        return id(self.value)
+
+    def __repr__(self):
+        return f'Same({type(self.value).__qualname__} at {id(self.value):#x})'
+
+
+def program_key(function):
+    """The key of kernel function ``function`` (an ``nki.jit`` object or a plain function)."""
+    return structure(function)
+
+
+def structure(value, active=None):
+    """A hashable key of ``value``, equal for two values a kernel trace cannot tell apart (see the comment above
+    :class:`Same`)."""
+    kind = type(value)
+    if kind in _SCALARS:
+        if kind is float:
+            return kind, np.float64(value).tobytes()
+        if kind is complex:
+            return kind, np.complex128(value).tobytes()
+        return kind, value
+    if isinstance(value, (type, types.ModuleType, types.CodeType, types.BuiltinFunctionType, enum.Enum)):
+        return value
+    if isinstance(value, np.dtype):
+        return 'dtype', value.str, value.descr if value.fields else None
+    if isinstance(value, (np.ndarray, np.generic)) and np.asarray(value).dtype != object:
+        array = np.asarray(value)
+        return kind, array.dtype.str, array.shape, np.ascontiguousarray(array).tobytes()
+    if kind in _PLAIN and _plain(value):
+        # version 2 writes no back-references, so equal plain values give equal bytes; the bytes load back into the
+        # value with its types, so unequal values never give equal bytes
+        return 'marshal', marshal.dumps(value, 2)
+    active = set() if active is None else active
+    marker = id(value)
+    if marker in active:
+        return Same(value)
+    active.add(marker)
+    try:
+        return _composite(value, kind, active)
+    finally:
+        active.discard(marker)
+
+
+def _composite(value, kind, active):
+    from neuron_sim.types import Model
+
+    if kind in _PLAIN or (isinstance(value, tuple) and hasattr(value, '_fields')):
+        if kind is dict:
+            return kind, tuple((structure(name, active), structure(item, active)) for name, item in value.items())
+        return kind, tuple(structure(item, active) for item in value)
+    if isinstance(value, types.FunctionType):
+        # not the function's attributes: the compilers keep their caches there (``_nki_compile_cache``)
+        cells = tuple(structure(cell.cell_contents, active) if _filled(cell) else _UNSET
+                      for cell in value.__closure__ or ())
+        return (kind, value.__code__, Same(value.__globals__), cells, structure(value.__defaults__, active),
+                structure(value.__kwdefaults__, active))
+    if isinstance(value, types.MethodType):
+        return kind, structure(value.__func__, active), structure(value.__self__, active)
+    if isinstance(value, functools.partial):
+        return kind, structure(value.func, active), structure(value.args, active), structure(value.keywords, active)
+    if dataclasses.is_dataclass(value) and not isinstance(value, Model):
+        # every field, those the dataclass leaves out of its comparison too
+        return kind, tuple((item.name, structure(getattr(value, item.name, _UNSET), active))
+                           for item in dataclasses.fields(value))
+    return Same(value)
+
+
+def _plain(value):
+    """True when ``value`` holds only exact scalars and exact containers: what ``marshal`` writes with its type.
+    (It writes any other object with the buffer protocol, a numpy array, as bare bytes.)"""
+    stack, mutable = [value], set()
+    pop, extend = stack.pop, stack.extend
+    while stack:
+        item = pop()
+        kind = type(item)
+        if kind is tuple or kind is frozenset:
+            extend(item)
+        elif kind is list or kind is set or kind is dict:
+            # only a mutable container can contain itself
+            if id(item) in mutable:
+                return False
+            mutable.add(id(item))
+            extend(item.values() if kind is dict else item)
+            if kind is dict:
+                extend(item.keys())
+        elif kind not in _SCALARS:
+            return False
+    return True
+
+
+def _filled(cell):
+    """False for a closure cell whose variable is not assigned yet."""
+    try:
+        cell.cell_contents  # noqa: B018 - reading it is the test
+    except ValueError:
+        return False
+    return True
