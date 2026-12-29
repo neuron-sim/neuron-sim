@@ -11,6 +11,7 @@ import pytest
 import neuron_sim as ns
 from neuron_sim.render.core.batch_camera import host as batch_camera
 from neuron_sim.runtime import loader
+from tests.support import fixtures as testing
 from tests.support import raster_ambiguity
 
 pytestmark = pytest.mark.simulator
@@ -36,12 +37,17 @@ def spread_hand(resolution, nenv):
 def test_the_bound_holds_on_the_simulator():
     model, data = spread_hand((96, 72), 8)
     expected, _ = batch_camera.run(model, data)
-    mask, allowed = raster_ambiguity.ambiguous(model, data, expected)
+    mask, allowed, normal = raster_ambiguity.ambiguous(model, data, expected)
     actual, record = batch_camera.run(model, data, device='sim')
     assert record['executed'] == 'simulator'
     reference = np.asarray(expected.raster_geomid).reshape(mask.shape)
     shown = np.asarray(actual.raster_geomid).reshape(mask.shape)
     assert np.take_along_axis(allowed, np.where(shown >= 0, shown, model.ngeom)[..., None], -1).all()
     assert np.array_equal(shown[~mask], reference[~mask])
+    images = ('raster_rgb', 'raster_depth', 'raster_geomid', 'raster_normal')
+    assert raster_ambiguity.check_images(
+        {name: getattr(actual, name) for name in images}, {name: getattr(expected, name) for name in images},
+        model, data, expected, lambda got, want: testing.assert_fields(got, want, 'raster', dtype=np.float32)) == mask.sum()
+    assert normal.max() < 1 and (normal > 0).sum() > 0
     hand = np.isin(model.geom_type[np.maximum(reference, 0)], (2, 3, 5)) & (reference >= 0)
     assert hand.sum() > 100 and mask.sum() <= 0.02 * hand.sum()

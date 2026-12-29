@@ -32,6 +32,14 @@ The bound, first order in the unit roundoff ``u = 2**-24`` (``gamma(n) = n u / (
 5. A cylinder cap is a plane: ``t = (+-h - p_z) / v_z`` with error
    ``(u (h + |p_z|) + e_p_z + |t| e_v_z) / |v_z| + 5 u |t|``.
 
+6. The normal is the direction of the hit point ``p + t v`` (less the capsule's clamped axis point, over the
+   ellipsoid's squared half-axes). The point moves by ``e_p + |t| e_v + |v| B + gamma(2) (|p| + |t v|)`` per axis,
+   a unit vector ``x / |x|`` by at most ``|dx| / |x|``, and normalising and rotating it to world add
+   ``gamma(12)``: ``B_n``. Each evaluation is within ``B_n`` of the exact normal, so two differ by at most
+   ``2 B_n``, and their rgb by ``0.7 rgba 2 B_n`` (the shade is ``0.3 + 0.7 max(0, n.l)``, ``|l| = 1``). A
+   cylinder's cap normal is exact, but where its side and a cap both reach a pixel (the rim) the normal may be
+   either.
+
 Flat primitives (planes, boxes, meshes) give the same float32 depth on both (camsplitdiag2: 0 difference), so
 they enter with ``B = 0``. A pixel is ambiguous when more than one geom has a possible hit whose interval
 ``[t - B, t + B]`` reaches below the smallest upper end ``t + B`` of the certain hits; the geoms it may show are
@@ -86,12 +94,24 @@ class _Roots:
     def __init__(self):
         self.items = []
 
-    def add(self, t, bound, possible, certain):
-        self.items.append((t, bound, possible, certain & possible))
+    def add(self, t, bound, possible, certain, normal=None, surface=0):
+        normal = np.zeros_like(t) if normal is None else normal
+        self.items.append((t, bound, possible, certain & possible, normal, surface))
 
 
-def _quadratic(roots, axes, p, e_p, v, e_v, radius, shift, extra_c=None, valid=None):
-    """Both roots of the quadric over ``axes``; ``valid(t, bound)`` gives (possible, certain) of a root."""
+def _normal_bound(p, e_p, v, e_v, t, bound, point):
+    """Bound on the unit normal ``point / |point|`` of a root: the point ``p + t v`` moves by its rounding and by
+    ``|v| bound``; a unit vector moves by at most ``|d point| / |point|``; normalising and rotating it to world add
+    ``gamma(12)`` (three squares and their sum, an rsqrt of 1 to 2 ulp, the scale, a three-term rotation)."""
+    error = np.sqrt(sum((e_p[..., i] + abs(t) * e_v[..., i] + abs(v[..., i]) * bound
+                         + gamma(2) * (abs(p[..., i]) + abs(t * v[..., i]))) ** 2 for i in range(3)))
+    length = np.sqrt(sum(x * x for x in point))
+    return np.where(length > 0, error / np.where(length > 0, length, 1.), 2.) + gamma(12)
+
+
+def _quadratic(roots, axes, p, e_p, v, e_v, radius, shift, extra_c=None, valid=None, normal=None, surface=0):
+    """Both roots of the quadric over ``axes``; ``valid(t, bound)`` gives (possible, certain) of a root and
+    ``normal(t)`` the point whose direction is the surface normal there."""
     n = len(axes)
     q, e_q = [p[..., i] for i in axes], [e_p[..., i] for i in axes]
     if extra_c is not None:
@@ -121,7 +141,9 @@ def _quadratic(roots, axes, p, e_p, v, e_v, radius, shift, extra_c=None, valid=N
         wide = np.sqrt(np.maximum(det, 0.) + e_det) / a_safe + 5 * U * abs(t) + U * abs(depth)
         bound = np.where(certain_hit, bound, wide)
         possible, certain = valid(t, bound) if valid is not None else (np.ones_like(certain_hit), certain_hit)
-        roots.add(depth, bound, possible_hit & possible & (depth + bound >= 0), certain_hit & certain & (depth - bound >= 0))
+        point = normal(t) if normal is not None else [p[..., i] + t * v[..., i] for i in range(3)]
+        roots.add(depth, bound, possible_hit & possible & (depth + bound >= 0),
+                  certain_hit & certain & (depth - bound >= 0), _normal_bound(p, e_p, v, e_v, t, bound, point), surface)
 
 
 def _coordinate(p, e_p, v, e_v, t, bound, axis):
@@ -139,7 +161,8 @@ def _geom_roots(kind, size, p, e_p, v, e_v, shift):
         scale = np.asarray(size[:3], np.float64)
         q, e_q = p / scale, e_p / scale + U * abs(p / scale)
         w, e_w = v / scale, e_v / scale + U * abs(v / scale)
-        _quadratic(roots, (0, 1, 2), q, e_q, w, e_w, 1.0, shift)
+        _quadratic(roots, (0, 1, 2), q, e_q, w, e_w, 1.0, shift,
+                   normal=lambda t: [(q[..., i] + t * w[..., i]) / scale[i] for i in range(3)])
     elif kind == GeomType.CAPSULE:
         radius, half = size[0], size[1]
 
@@ -147,7 +170,8 @@ def _geom_roots(kind, size, p, e_p, v, e_v, shift):
             z, e_z = _coordinate(p, e_p, v, e_v, t, bound, 2)
             return abs(z) <= half + e_z, abs(z) < half - e_z
 
-        _quadratic(roots, (0, 1), p, e_p, v, e_v, radius, shift, valid=side)
+        _quadratic(roots, (0, 1), p, e_p, v, e_v, radius, shift, valid=side,
+                   normal=lambda t: [p[..., 0] + t * v[..., 0], p[..., 1] + t * v[..., 1], 0. * t])
         for sign in (1., -1.):
             def cap_axis(z, e_z, sign=sign):
                 return z - sign * half, e_z + U * (abs(z) + half)
@@ -156,7 +180,11 @@ def _geom_roots(kind, size, p, e_p, v, e_v, shift):
                 z, e_z = _coordinate(p, e_p, v, e_v, t, bound, 2)
                 return sign * z >= half - e_z, sign * z > half + e_z
 
-            _quadratic(roots, (0, 1, 2), p, e_p, v, e_v, radius, shift, extra_c=cap_axis, valid=cap)
+            def cap_point(t, sign=sign):
+                return [p[..., 0] + t * v[..., 0], p[..., 1] + t * v[..., 1], p[..., 2] + t * v[..., 2] - sign * half]
+
+            _quadratic(roots, (0, 1, 2), p, e_p, v, e_v, radius, shift, extra_c=cap_axis, valid=cap,
+                       normal=cap_point)
     elif kind == GeomType.CYLINDER:
         radius, half = size[0], size[1]
 
@@ -164,7 +192,8 @@ def _geom_roots(kind, size, p, e_p, v, e_v, shift):
             z, e_z = _coordinate(p, e_p, v, e_v, t, bound, 2)
             return abs(z) <= half + e_z, abs(z) < half - e_z
 
-        _quadratic(roots, (0, 1), p, e_p, v, e_v, radius, shift, valid=side)
+        _quadratic(roots, (0, 1), p, e_p, v, e_v, radius, shift, valid=side, surface=1,
+                   normal=lambda t: [p[..., 0] + t * v[..., 0], p[..., 1] + t * v[..., 1], 0. * t])
         vz = v[..., 2]
         moving = abs(vz) > 0
         vz_safe = np.where(moving, vz, 1.)
@@ -179,28 +208,33 @@ def _geom_roots(kind, size, p, e_p, v, e_v, shift):
             e_radial = e_radial + gamma(2) * (radial + radius ** 2)
             possible = moving & (radial <= radius ** 2 + e_radial) & (depth + bound >= 0)
             certain = moving & (radial < radius ** 2 - e_radial) & (depth - bound >= 0)
-            roots.add(depth, bound, possible, certain)
+            # A cap's normal is the axis, exact; where a side root and a cap root of the cylinder both reach the
+            # pixel (its rim), the normal may be either (surface 2 against 1).
+            roots.add(depth, bound, possible, certain, np.zeros_like(depth), 2)
     else:
         raise ValueError(f'not a curved geom: {kind}')
     return roots
 
 
 def ambiguous(model, data, expected=None):
-    """``(mask, allowed)`` over (nenv, ncam, pixels): ``mask`` marks the ambiguous pixels and ``allowed`` (the
-    same shape plus one slot per geom and a last one for no geom) the geoms each may show. ``data`` holds the
-    float32 poses; ``expected`` (the reference's batch camera result) is checked against ``allowed``."""
+    """``(mask, allowed, normal)`` over (nenv, ncam, pixels): ``mask`` marks the ambiguous pixels, ``allowed`` (the
+    same shape plus one slot per geom and a last one for no geom) the geoms each may show, and ``normal`` the
+    bound on each evaluation's unit normal of the geom ``expected`` shows there (0 on flat primitives, 2 where a
+    cylinder's side and cap both reach). ``data`` holds the float32 poses; ``expected`` (the reference's batch
+    camera result) is checked against ``allowed``."""
     from neuron_sim.render.core.raster.static import candidates
 
     model = model.cast(np.float32)
     rays = _image_rays(model)
     nenv, ncam, npix = data.nenv, model.ncam, rays.shape[1]
     flat_depth, flat_geom = _flat(model, data)
-    lows, highs, geoms, certains = [], [], [], []
+    lows, highs, geoms, normals, surfaces = [], [], [], [], []
     hit = flat_depth > 0
     lows.append(np.where(hit, flat_depth, np.inf))
     highs.append(np.where(hit, flat_depth, np.inf))
     geoms.append(np.where(hit, flat_geom, model.ngeom))
-    certains.append(hit)
+    normals.append(np.zeros(hit.shape))
+    surfaces.append(np.zeros(hit.shape, np.int8))
     cam_pos = np.asarray(data.cam_xpos, np.float64)
     cam_mat = np.asarray(data.cam_xmat, np.float64).reshape(nenv, ncam, 3, 3)
     world = np.einsum('ecij,cpj->ecpi', cam_mat, rays)
@@ -224,11 +258,12 @@ def ambiguous(model, data, expected=None):
             start = origin + shift[..., None] * vec
             e_start = e_origin + shift[..., None] * e_vec + gamma(2) * (abs(origin) + abs(shift[..., None] * vec))
             roots = _geom_roots(kind, model.geom_size[geom], start, e_start, vec, e_vec, shift)
-            for t, bound, possible, certain in roots.items:
+            for t, bound, possible, certain, normal, surface in roots.items:
                 lows.append(np.where(possible, t - bound, np.inf))
                 highs.append(np.where(certain, t + bound, np.inf))
                 geoms.append(np.full(t.shape, geom))
-                certains.append(certain)
+                normals.append(normal)
+                surfaces.append(np.full(t.shape, surface, np.int8))
     low, high, geom = np.stack(lows, -1), np.stack(highs, -1), np.stack(geoms, -1)
     ceiling = high.min(axis=-1, keepdims=True)
     reach = low <= ceiling
@@ -238,11 +273,48 @@ def ambiguous(model, data, expected=None):
     # No certain hit: the pixel may also show nothing.
     allowed[..., model.ngeom] |= ~np.isfinite(ceiling[..., 0])
     mask = allowed.sum(-1) > 1
-    if expected is not None:
+    normal, surface = np.stack(normals, -1), np.stack(surfaces, -1)
+    if expected is None:
+        own = reach
+    else:
         shown = np.asarray(expected.raster_geomid).reshape(nenv, ncam, npix)
         shown = np.where(shown >= 0, shown, model.ngeom)
         inside = np.take_along_axis(allowed, shown[..., None], -1)[..., 0]
         if not inside.all():
             raise AssertionError(f'the reference shows a geom outside the derived set at {int((~inside).sum())} '
                                  f'pixels: the bound is wrong')
-    return mask, allowed
+        own = reach & (geom == shown[..., None])
+    bound = np.where(own, normal, 0.).max(-1)
+    rim = (own & (surface == 1)).any(-1) & (own & (surface == 2)).any(-1)
+    return mask, allowed, np.where(rim, 2., bound)
+
+
+def check_images(drawn, reference, model, data, expected, tolerance):
+    """Compare a device's raster images ``drawn`` with the reference's (dicts of the four ``raster_*`` arrays):
+    at an ambiguous pixel the device must show an allowed geom; elsewhere the geom ids are equal, and the normal
+    and rgb may differ by the derived normal bound of both evaluations (``2 B_n``, triangle inequality through
+    the exact normal; the rgb by its shade, ``0.7 * rgba * 2 B_n``) beyond ``tolerance(name, drawn, reference)``,
+    the caller's usual comparison, which must pass on what is left. Returns the number of ambiguous pixels."""
+    mask, allowed, normal = ambiguous(model, data, expected)
+    nenv, ncam, npix = mask.shape
+    shown = np.asarray(drawn["raster_geomid"]).reshape(mask.shape)
+    shown = np.where(shown >= 0, shown, model.ngeom)
+    outside = ~np.take_along_axis(allowed, shown[..., None], -1)[..., 0]
+    assert not outside.any(), f'{int(outside.sum())} pixels show a geom outside the derived set'
+    drawn = {name: np.array(value) for name, value in drawn.items()}
+    reference = {name: np.asarray(value) for name, value in reference.items()}
+    geom = np.asarray(reference["raster_geomid"]).reshape(mask.shape)
+    colour = np.where(geom[..., None] >= 0, model.geom_rgba[np.maximum(geom, 0), :3], 0.)
+    for name in drawn:
+        tail = (3,) if name in ("raster_rgb", "raster_normal") else ()
+        value = drawn[name].reshape(*mask.shape, *tail)
+        want = reference[name].reshape(*mask.shape, *tail)
+        value[mask] = want[mask]
+        if name in ("raster_normal", "raster_rgb"):
+            slack = 2 * normal[..., None] * (0.7 * colour if name == "raster_rgb" else 1.)
+            near = np.abs(value - want) <= slack
+            conditioned = ~mask & (normal > 0)
+            fix = conditioned[..., None] & near
+            value[fix] = want[fix]
+    tolerance(drawn, reference)
+    return int(mask.sum())

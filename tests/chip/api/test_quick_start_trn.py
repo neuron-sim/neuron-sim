@@ -84,7 +84,9 @@ def test_a_full_batch_of_the_quick_start_camera_fits_the_runtime_limit():
     each other at 3 pixels, and the chip showed the other one (r2 camsplit1: rgb 1.03e-4 against the 3.39e-5
     bound; camsplitdiag2: the same with one launch per batch and with the old kernel). Those pixels are found
     by the derived bound of tests/support/raster_ambiguity.py: there the chip must show one of the geoms the
-    bound allows; every other pixel is compared within the raster tolerance as before."""
+    bound allows. Every other pixel is compared within the raster tolerance as before, but for the normal (and
+    the rgb it shades) of a curved geom, which may also differ by the derived bound of its root and
+    normalisation (camamb1: 3.51e-5 at a grazing capsule pixel against 3.39e-5)."""
     scene = ns.Scene()
     scene.add_plane()
     arm = scene.add_robot(ns.asset("arm"), name="arm", pos=(0.0, 0.0, 0.15), world=False, kp=50.0, kv=5.0)
@@ -108,17 +110,10 @@ def test_a_full_batch_of_the_quick_start_camera_fits_the_runtime_limit():
     data = loader.make_data(sim._model, len(rows), np.float32).replace(
         **{name: value[rows] for name, value in poses.items()})
     expected, _ = batch_camera.run(sim._model, data)
-    ambiguous, allowed = raster_ambiguity.ambiguous(sim._model, data, expected)
     reference = {name: np.asarray(getattr(expected, name)) for name in IMAGES}
     drawn = {name: np.array(chip[name])[rows].reshape(reference[name].shape) for name in IMAGES}
-    shown = drawn["raster_geomid"].reshape(ambiguous.shape)
-    shown = np.where(shown >= 0, shown, sim._model.ngeom)
-    assert np.take_along_axis(allowed, shown[..., None], -1)[..., 0].all()
-    assert ambiguous.sum() < 1e-4 * ambiguous.size
-    # An ambiguous pixel may show any allowed geom (checked above); the others keep the raster tolerance.
-    for name in IMAGES:
-        tail = (3,) if name in ("raster_rgb", "raster_normal") else ()
-        drawn[name].reshape(*ambiguous.shape, *tail)[ambiguous] = \
-            reference[name].reshape(*ambiguous.shape, *tail)[ambiguous]
-    testing.assert_fields(drawn, reference, "raster", dtype=np.float32)
+    count = raster_ambiguity.check_images(
+        drawn, reference, sim._model, data, expected,
+        lambda got, want: testing.assert_fields(got, want, "raster", dtype=np.float32))
+    assert count < 1e-4 * drawn["raster_depth"].size
     assert len({rgb[row].tobytes() for row in rows}) > 8
