@@ -189,6 +189,10 @@ release is made.
 
 ### Fixed
 
+- A free cable on `"trainium"` binds the rows of `Sim.reset` (only when its controls are no longer those of
+  `Options`) and of a restore, `set_state`, fork or load with the current controls when that call runs, not in the
+  next step: the resident step after a reset or a restore no longer reads the bound frame back from the device or
+  writes it. Results are unchanged.
 - The streamed MPM step (`mpm_stream_rows`) did not compile for trn2: its block loops ran inside one
   `nl.no_reorder()` region, where neuronx-cc refuses a runtime loop. Each straight run between the loops and each
   block is now its own ordered region; the simulator results are the same bits.

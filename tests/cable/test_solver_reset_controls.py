@@ -49,10 +49,11 @@ def attached(device, transport='batch', controls=None):
     return sim
 
 
-def schedule(device, pattern, folder, transport='batch'):
+def schedule(device, pattern, folder, transport='batch', after=None):
     """The records of ``pattern`` on ``device`` (``folder`` holds saved states): two steps with the attach-time
     controls, a write of ``OTHER``, two steps, the pattern, then ``STEPS`` steps; after each step the committed
-    snapshot, the added fields of the transport and the time."""
+    snapshot, the added fields of the transport and the time. ``after`` (optional) is called with the Sim after
+    each step is recorded (tests/cable/core/test_cable_resident_steps.py ``follow``)."""
     sim = attached(device, transport)
     handle = sim.solver('cable')
     path = str(folder / f'{device}-{pattern}-{transport}.npz')
@@ -66,6 +67,8 @@ def schedule(device, pattern, folder, transport='batch'):
                 values.update(handle.read(*ADDED))
             values['time'] = sim.read('time')['time'].copy()
             records.append(values)
+            if after is not None:
+                after(sim)
 
     step(2)
     handle.write(**OTHER)
@@ -171,6 +174,40 @@ def test_trainium_reset_with_material_transport_as_on_the_simulator(pattern, tmp
     assert_same(actual, schedule('sim', pattern, tmp_path, 'material'))
 
 
+@pytest.mark.simulator
+@pytest.mark.parametrize('pattern', PATTERNS)
+def test_trainium_step_after_a_reset_reads_nothing_back(pattern, tmp_path):
+    """A resident step reads nothing back from the device and writes nothing to it, after a reset or a restore
+    too: the reset and the restore bind their rows with the current controls when they happen
+    (``step_cable.Cable.reset_rows``, ``restored_rows``), not in the step (tests/chip/cable/test_cable_resident.py
+    measures a step after ``Sim.reset`` with every transfer refused; chip day r2 found the bind reading the frame
+    back there). Every step after the first, which allocates the step's storage, runs with the host reads and
+    writes of the in-memory runtime refused, and the records are those of the simulator bit for bit."""
+    from unittest import mock
+
+    from neuron_sim.sim import Sim
+    from tests.support import simulated_trainium
+
+    step, count = Sim.step, []
+
+    def refuse(*args, **kwargs):
+        raise AssertionError('a transfer during a resident step')
+
+    def stepping(self, *args, **kwargs):
+        count.append(1)
+        if len(count) == 1:
+            return step(self, *args, **kwargs)
+        with mock.patch.object(simulated_trainium.Tensor, 'numpy', refuse), \
+                mock.patch.object(simulated_trainium.Tensor, 'write_from_numpy', refuse), \
+                mock.patch.object(simulated_trainium.Runtime, 'tensor_write_from_pybuffer', refuse):
+            return step(self, *args, **kwargs)
+
+    with simulated_trainium.trainium(), mock.patch.object(Sim, 'step', stepping):
+        actual = schedule('trn', pattern, tmp_path)
+    assert len(count) == 4 + STEPS + (pattern in ('reset_then_restore', 'restore_then_reset', 'twice'))
+    assert_same(actual, schedule('sim', pattern, tmp_path))
+
+
 def low_level(device, reset):
     """``step_cable.enable``: a step, ``prepare(**OTHER)``, a step, ``Sim.reset(reset)``, three steps; the snapshot
     after the last four."""
@@ -209,3 +246,95 @@ def test_enable_reset_rows_take_the_current_controls():
         actual = low_level('trn', [1])
     for got, want in zip(actual, expected, strict=True):
         assert_rows(got, want, slice(None))
+
+
+def _split(records):
+    """``(snapshots, times)`` of the records of ``schedule``, as ``check`` and ``check_followed`` take them."""
+    snapshots = [{name: value for name, value in record.items() if name != 'time'} for record in records]
+    return snapshots, [record['time'] for record in records]
+
+
+def chip_like(fault=None, ulps=1):
+    """A context manager factory: the in-memory trainium standing in for a NeuronCore whose rounding differs from
+    the NKI simulator's, its exact reciprocal (``nisa.reciprocal``, the cable step's ``recip_exact``) ``ulps`` ulp
+    high, and with ``fault`` a chip that computes something else:
+
+    - ``'kernel'``: the reciprocal 2**-12 high, a kernel that is wrong on its own inputs;
+    - ``'lost_reset'``: the device writes of ``Sim.reset`` do not land (stale rows);
+    - ``'lost_controls'``: a reset does not bind the frames again with the current controls
+      (``step_cable.Cable.rebind`` does nothing), so the reset row goes on with the controls of ``Options`` (the
+      trainium behaviour before 95ae8767).
+    """
+    from contextlib import contextmanager
+    from unittest import mock
+
+    import nki.isa as nisa
+    import nki.language as nl
+
+    from neuron_sim.cable.core import step_cable
+    from neuron_sim.sim import Sim
+    from tests.support import simulated_trainium
+
+    scale = 1 + (2.0 ** -12 if fault == 'kernel' else ulps * 2.0 ** -23)
+
+    @contextmanager
+    def chip():
+        exact = nisa.reciprocal
+        write = simulated_trainium.Runtime.tensor_write_from_pybuffer
+        reset, rebind = Sim.reset, step_cable.Cable.rebind
+        dropping = []
+
+        def reciprocal(dst, data, **kwargs):
+            exact(dst=dst, data=data, **kwargs)
+            nisa.tensor_scalar(dst=dst, data=dst, op0=nl.multiply, operand0=scale, engine=nisa.vector_engine)
+
+        def written(self, ref, array, offset):
+            return None if dropping else write(self, ref, array, offset)
+
+        def resetting(self, *args, **kwargs):
+            if fault == 'lost_reset':
+                dropping.append(True)
+            try:
+                return reset(self, *args, **kwargs)
+            finally:
+                dropping.clear()
+
+        with simulated_trainium.trainium(), mock.patch.object(nisa, 'reciprocal', reciprocal), \
+                mock.patch.object(simulated_trainium.Runtime, 'tensor_write_from_pybuffer', written), \
+                mock.patch.object(Sim, 'reset', resetting), \
+                mock.patch.object(step_cable.Cable, 'rebind',
+                                  (lambda self, rows: None) if fault == 'lost_controls' else rebind):
+            yield
+
+    return chip
+
+
+@pytest.mark.simulator
+def test_chip_rounding_propagates_past_the_single_step_bound(tmp_path):
+    """Why tests/chip/cable checks with ``check_followed``: a chip whose reciprocal is one ulp off the NKI
+    simulator's (``chip_like``) steps each time within 0.1 of the kernel bound from the same state, yet its records
+    part from the simulator's by more than that bound by the sixth step of the ``one`` pattern, on row 3, which the
+    pattern does not reset (chip day r2 failed there with 1.44). The carried bound holds it."""
+    from tests.cable.core.test_cable_resident_steps import check, check_followed, follow
+
+    expected = _split(schedule('sim', 'one', tmp_path))
+    run = lambda device, after: _split(schedule(device, 'one', tmp_path, after=after))  # noqa: E731
+    followed = follow(run, chip_like())
+    with pytest.raises(AssertionError, match=r"step [1-9]\d*: \('(predicted_)?position'"):
+        check(followed[0], expected)
+    check_followed(*followed, expected)
+
+
+@pytest.mark.simulator
+@pytest.mark.parametrize('fault, message', [('kernel', r"step 1: \("), ('lost_reset', 'launch 5: input'),
+                                            ('lost_controls', 'launch 5: input controls')])
+def test_carried_bound_still_fails_a_chip_that_computes_otherwise(fault, message, tmp_path):
+    """The carried bound is no blanket: a kernel that is wrong on its own inputs fails the step-for-step check, and
+    a reset or a control bind that does not land on the chip fails the launch inputs check at the first launch after
+    the reset."""
+    from tests.cable.core.test_cable_resident_steps import check_followed, follow
+
+    expected = _split(schedule('sim', 'one', tmp_path))
+    run = lambda device, after: _split(schedule(device, 'one', tmp_path, after=after))  # noqa: E731
+    with pytest.raises(AssertionError, match=message):
+        check_followed(*follow(run, chip_like(fault)), expected)
