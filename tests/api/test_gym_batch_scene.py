@@ -242,7 +242,8 @@ def test_no_autoreset_keeps_info_unchanged():
     env.reset()
     _, _, _, truncated, info = env.step(_drive(2, env.action_width))
     assert truncated.all()
-    assert set(info) == {"elapsed_steps"}
+    assert set(info) == {"elapsed_steps", "bad_state", "bad_ctrl"}
+    assert not info["bad_state"].any() and not info["bad_ctrl"].any()
 
 
 # ----------------------------------------------------------------------------------------------- seeding

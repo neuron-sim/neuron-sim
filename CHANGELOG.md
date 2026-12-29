@@ -11,6 +11,11 @@ release is made.
 
 ### Changed
 
+- `ns.GymBatch` takes `decimation=K` (default 1): one `step` writes the action once and makes `sim.step(K)`, so
+  `ns.substeps(K)` can run the whole control interval as one device program; rewards, `elapsed_steps` and
+  `max_episode_steps` count decisions. It takes `reset_policy=` (any `ns.reset` policy), used on explicit and
+  automatic resets. `info` holds `bad_state` (reset and step) and `bad_ctrl` (step): the diverged rows and the rows
+  whose controls the step set to zero (NaN, infinite or above 1e10 after clamping, MuJoCo's `mjWARN_BADCTRL`).
 - The cloth program of `"simulator"` and `"trainium"` runs fewer instructions per step for a large sheet, with the
   same bits: 0.13 million for 64 x 64 (was 0.65 million) and 1.6 million for 128 x 128 (was 3.1 million). The
   faces and history leaves read and sum the corners and hinge ends of a block as runs of rows (corner-major
@@ -194,6 +199,11 @@ release is made.
   shorter second recording left the first one's trailing frames behind it, a mixed sequence. A folder (`path`, or
   `<stem>_frames` when a video falls back to PNG frames) that holds `frame_<digits>.png` files is now refused with
   `CameraError` naming it, before anything is written.
+- `ns.GymBatch`: a diverged row (the engine's `BAD_STATE`) returned NaN observations and rewards on every step and
+  never restarted unless a callback caught it. It is now terminated with reward 0.0 and, with `autoreset=True`,
+  restarted; the other rows step bit for bit as before. `reset_noise` started limited joints outside their range
+  (473 of 1,000 rows for a start on a limit); its interval is now cut to the range, as `ns.reset.JointUniform`
+  does. An autoreset started from `qpos0` even after `reset(keyframe=k)`; it now starts from the row's keyframe.
 - A free cable environment reset with `Sim.reset(env_ids)` stepped with other controls on each device: the simulator
   used the attach-time controls for its first step after the reset and the Sim's current ones after that, trainium
   the attach-time ones until the next `write` (positions 0.18 apart after two steps). Now, as after a restore, a

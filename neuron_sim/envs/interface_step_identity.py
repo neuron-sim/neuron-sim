@@ -79,7 +79,8 @@ class InterfaceStepIdentity:
             if not timeline.advanced:
                 self._sim.step()
                 timeline.advanced = True
-            timeline.frame = self._sim.read('qpos', 'qvel', 'ctrl', 'time')
+            # flags too: GymBatch reads the BAD_STATE rows with its fields after every step
+            timeline.frame = self._sim.read('qpos', 'qvel', 'ctrl', 'time', 'flags')
             timeline.receipt = StepReceipt(request.step)
             timeline.completed = request.step
             timeline.pending = None
