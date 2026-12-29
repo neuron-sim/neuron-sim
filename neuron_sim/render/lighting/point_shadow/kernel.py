@@ -13,6 +13,7 @@ from neuron_sim.primitives.vector_math import kernel as _math
 from neuron_sim.primitives.ray_extra import kernel as _ray_extra
 from neuron_sim.primitives import prim_recip
 from neuron_sim.render.texture.texture_sample import kernel as texture_sample
+from neuron_sim.render.lighting.shadow_filter import kernel as shadow_filter
 from neuron_sim.types import Binding, make_data_class
 
 
@@ -237,33 +238,39 @@ def _execute(slots, ops):
             texture_sample._execute(slots, (instruction,))
 
 
-def build(m, G=1):
+def build(m, G=1, *, taps=False):
+    """The kernel for ``m``; with ``taps`` the taps form (``shadow_filter._Taps``): no map in on-chip memory."""
     cx = _conv.Context(G)
     count = m.samples * m.lights
     if min(count, m.size) < 1:
         raise ValueError('physical batch needs nonempty points, lights and maps')
-    for name, width in zip(BINDING.reads, (3, 3, 9, 6 * m.lights * m.size**2, 1, 1, 1, 1, 1), strict=True):
+    texels = 6 * m.lights * m.size**2
+    for name, width in zip(BINDING.reads, (3, 3, 9, 1 if taps else texels, 1, 1, 1, 1, 1), strict=True):
         dtype = nl.int32 if name in ('valid', 'light_valid') else nl.float32
         cx.fields[name] = cx.temp(1 if name == 'depth' else count, width, dtype)
     for name, (tail, dtype) in zip(BINDING.writes, _OUTPUTS, strict=True):
         cx.fields[name] = cx.temp(count, prod(tail), nl.float32 if dtype == np.float32 else nl.int32)
+    fetch = shadow_filter._Taps(cx, {'depth': texels}) if taps else None
     emit(cx, m)
-    shapes, types, ops = tuple(cx.shapes), tuple(cx.dtypes), tuple(cx.ops)
     cx.instructions['DMA'] = len(cx.fields)
+    ports = shadow_filter._Ports(BINDING, cx, fetch)
+    shapes, types, ops = tuple(cx.shapes), tuple(cx.dtypes), tuple(cx.ops)
+    targets, results = ports.targets, ports.results
 
     @nki.jit
     def kernel(pnt, light_xpos, light_xmat, depth, near, far, bias, valid, light_valid):
         slots = [nl.ndarray(shape, types[index], buffer=nl.sbuf) for index, shape in enumerate(shapes)]
-        for index, source in enumerate((pnt, light_xpos, light_xmat, depth, near, far, bias, valid, light_valid)):
+        inputs = (pnt, light_xpos, light_xmat, depth, near, far, bias, valid, light_valid)
+        for index, source in zip(targets, inputs, strict=True):
             nisa.dma_copy(dst=slots[index], src=source)
         _execute(slots, ops)
-        outputs = [nl.ndarray(shapes[index], types[index], buffer=nl.shared_hbm) for index in range(9, 17)]
-        for index, target in enumerate(outputs):
-            nisa.dma_copy(dst=target, src=slots[index + 9])
+        outputs = [nl.ndarray(shapes[index], types[index], buffer=nl.shared_hbm) for index in results]
+        for target, index in zip(outputs, results, strict=True):
+            nisa.dma_copy(dst=target, src=slots[index])
         return tuple(outputs)
 
-    return _conv.Kernel(BINDING.segment, BINDING.reads, BINDING.writes, G, cx.instructions, cx.peak,
-                        kernel, shapes[:9], (np.float32,) * 7 + (np.int32,) * 2)
+    return ports.kernel(_conv.Kernel(BINDING.segment, BINDING.reads, BINDING.writes, G, cx.instructions, cx.peak,
+                                     kernel, shapes[:9], (np.float32,) * 7 + (np.int32,) * 2))
 
 
 def point_shadow(pnt, light_xpos, light_xmat, depth, near, far, bias, valid, *, light_valid=True):

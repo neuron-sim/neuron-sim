@@ -4,8 +4,8 @@ With any of them selected, render_light_step lights the published surface throug
 (reference, and sim and trn through ``RenderChain.host``; on trn between the resident passes) instead of its tile
 loop; without them the step is unchanged. On sim and trn the inserts launch their kernels (on tiles of pixels,
 ``tiles.run``; decal placement through the render_instances kernel), on reference they run their NumPy references;
-spotlight_shading and the shadow maps it reads stay NumPy references (their kernels hold whole maps, which overflow
-on-chip memory at the default ``shadow_size``), and trn refuses spotlight='shadow_map' at attach. In this order:
+spotlight_shading and the shadow maps it reads launch their band and taps forms (``shadow_taps``), which hold no
+whole map on chip. In this order:
 
 layers          material_layer_blend: per-geom layers blended per pixel replace the colour and shininess.
 decals          surface_decal: body-attached box decals (placed by render_instances) composited onto the

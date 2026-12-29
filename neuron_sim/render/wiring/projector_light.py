@@ -6,12 +6,11 @@ shadow_depth_pass through the projector's own view and projection (``Options.sha
 ``Options.shadow_bias`` constant in normalized map depth); ``near`` and ``far`` are the axial distances of
 the projection's depth range.
 
-The term runs on the host on every device it is attached on: the maps are the NumPy reference of
-shadow_depth_pass and the shading the NumPy reference of projector_light, on "cpu" and "simulator", as the
-shadow step computes its maps. The kernels take whole maps and whole frames, which do not fit on-chip memory
-at normal sizes (the default ``shadow_size`` of 256 is about 1 MB per partition for one map); "trainium"
-refuses the term at attach. The shadow_depth_pass and projector_light kernels stay callable by name with
-``ns.ops.run`` on maps and frames small enough for on-chip memory.
+The term runs on the host after the step on every device it is attached on. On "cpu" the maps are the NumPy
+reference of shadow_depth_pass and the shading the NumPy reference of projector_light. On "simulator" and
+"trainium" they are kernels launched on that device, as the shadow step's maps (``shadow_taps``): the maps in
+shadow_depth_pass's band form, projector_light in its taps form on tiles of pixels, which reads only the shadow-map
+texels each pixel samples; the patterns stay in every partition.
 """
 
 from types import SimpleNamespace
@@ -19,7 +18,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from neuron_sim import ops
-from neuron_sim.render.wiring import frame, shadow_maps, statics
+from neuron_sim.render.wiring import frame, shadow_maps, shadow_taps, statics
 
 
 def run(raster_rgb, raster_depth, raster_geomid, raster_normal, render_rgb, render_depth, render_geomid, stat, sim,
@@ -38,25 +37,19 @@ def run(raster_rgb, raster_depth, raster_geomid, raster_normal, render_rgb, rend
     tri = shadow_maps.triangles(model, SimpleNamespace(geom_xpos=geom_xpos, geom_xmat=geom_xmat), dtype)
     view = shadow_maps._look(xmat.swapaxes(-1, -2), xpos)
     size = statics.chosen(stat, 'shadow_size')
-    maps = depth_maps(model, tri, view, np.broadcast_to(projection, view.shape),
-                      np.broadcast_to(np.asarray(near, dtype), xpos.shape[:2]),
-                      np.broadcast_to(np.asarray(far, dtype), xpos.shape[:2]), size, device)
-    result = ops.reference('projector_light')(
-        hit.position, raster_normal, hit.view, hit.valid, hit.base_rgb, hit.specular, hit.shininess,
-        light_xpos=xpos, light_xmat=xmat, light_projection=projection,
-        light_diffuse=np.asarray(light_diffuse, dtype), light_specular=np.asarray(light_specular, dtype),
-        texture=np.asarray(texture), depth=maps, bias=dtype.type(statics.chosen(stat, 'shadow_bias')[0]))
+    with shadow_taps.launches(model, device=device) as route:
+        maps = shadow_maps.depth_maps(model, tri, view, np.broadcast_to(projection, view.shape),
+                                      np.broadcast_to(np.asarray(near, dtype), xpos.shape[:2]),
+                                      np.broadcast_to(np.asarray(far, dtype), xpos.shape[:2]), size, route)
+        arguments = (hit.position, raster_normal, hit.view, hit.valid, hit.base_rgb, hit.specular, hit.shininess)
+        options = dict(light_xpos=xpos, light_xmat=xmat, light_projection=projection,
+                       light_diffuse=np.asarray(light_diffuse, dtype), light_specular=np.asarray(light_specular, dtype),
+                       texture=np.asarray(texture), depth=maps,
+                       bias=dtype.type(statics.chosen(stat, 'shadow_bias')[0]))
+        if route is None:
+            result = ops.reference('projector_light')(*arguments, **options)
+        else:
+            result = shadow_taps.lookup(model, 'projector_light', route, hit.valid, *arguments,
+                                        env=('light_xpos', 'light_xmat'), maps='depth', ports=('rgb',), **options)
     return {'rgb': rgb + result.rgb.astype(dtype, copy=False), 'depth': depth, 'geomid': geomid}
 
-
-def depth_maps(model, tri, view, projection, near, far, size, device):
-    """The projectors' shadow_depth_pass maps: the NumPy reference on the host, on "cpu" and "simulator".
-
-    The kernel takes the whole map (``size`` texels a side) in on-chip memory, which overflows at the default
-    ``shadow_size``; "trainium", where nothing runs on the host, raises ``NotImplementedError`` (``Options``
-    refuses the term there at attach).
-    """
-    if device not in ('reference', 'sim'):
-        raise NotImplementedError(f'render Options.terms: the term projector_light is not available on {device}: its '
-                                  'depth maps and shading run as NumPy references on the host, on cpu and simulator')
-    return shadow_maps.depth_maps(model, tri, view, projection, near, far, size)

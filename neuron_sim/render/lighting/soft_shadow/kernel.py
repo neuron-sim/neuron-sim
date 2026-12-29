@@ -199,37 +199,41 @@ def emit(cx, model):
             cx.release(tile)
 
 
-def build(m: shadow_filter.FilterSpec, G=1) -> _conv.Kernel:
+def build(m: shadow_filter.FilterSpec, G=1, *, taps=False) -> _conv.Kernel:
+    """The kernel for ``m``; with ``taps`` the taps form (``shadow_filter._Taps``): no map in on-chip memory."""
     if min(m) < 1:
         raise ValueError('physical tiles require nonempty dimensions')
     cx = _conv.Context(G)
     samples, lights, height, width = m
-    sizes = ((samples, 3), (lights, 16), (lights, height * width), (lights, 1), (samples, 1),
+    sizes = ((samples, 3), (lights, 16), (lights, 1 if taps else height * width), (lights, 1), (samples, 1),
              (lights, 1), (lights, 1), *((samples, lights),) * 4)
     for name, size in zip(BINDING.reads + BINDING.writes, sizes, strict=True):
         dtype = nl.int32 if name in ('valid', 'light_valid', 'blocker_count', 'projected') else nl.float32
         cx.fields[name] = cx.temp(*size, dtype)
     cx.instructions['DMA'] = len(sizes)
+    fetch = shadow_filter._Taps(cx, {'depth': height * width}) if taps else None
     emit(cx, m)
+    ports = shadow_filter._Ports(BINDING, cx, fetch)
     if cx.slot_bytes > _conv.CAPACITY:
         raise _conv.CapacityError(f'{cx.slot_bytes} bytes/partition exceeds {_conv.CAPACITY}')
     shapes, dtypes, ops = tuple(cx.shapes), tuple(cx.dtypes), tuple(cx.ops)
+    targets, results = ports.targets, ports.results
 
     @nki.jit
     def kernel(pnt, light_matrix, depth, bias, valid, light_size, light_valid):
         slots = [nl.ndarray(shapes[index], dtypes[index], buffer=nl.sbuf) for index in range(len(shapes))]
         inputs = (pnt, light_matrix, depth, bias, valid, light_size, light_valid)
-        for index in range(7):
-            nisa.dma_copy(dst=slots[index], src=inputs[index])
+        for index, source in zip(targets, inputs, strict=True):
+            nisa.dma_copy(dst=slots[index], src=source)
         shadow_filter._execute(slots, ops)
-        outputs = [nl.ndarray(shapes[index], dtypes[index], buffer=nl.shared_hbm) for index in range(7, 11)]
-        for index in range(4):
-            nisa.dma_copy(dst=outputs[index], src=slots[index + 7])
-        return outputs[0], outputs[1], outputs[2], outputs[3]
+        outputs = [nl.ndarray(shapes[index], dtypes[index], buffer=nl.shared_hbm) for index in results]
+        for target, index in zip(outputs, results, strict=True):
+            nisa.dma_copy(dst=target, src=slots[index])
+        return tuple(outputs)
 
     inputs = tuple(np.int32 if name in ('valid', 'light_valid') else np.float32 for name in BINDING.reads)
-    return _conv.Kernel(BINDING.segment, BINDING.reads, BINDING.writes, G, cx.instructions, cx.slot_bytes,
-                        kernel, shapes[:7], inputs)
+    return ports.kernel(_conv.Kernel(BINDING.segment, BINDING.reads, BINDING.writes, G, cx.instructions,
+                                     cx.slot_bytes, kernel, shapes[:7], inputs))
 
 
 def soft_shadow(pnt, light_matrix, depth, bias, valid, light_size, *, light_valid=True):

@@ -24,14 +24,14 @@ The line numbers are those of commit 1a31b3ed, before this audit.
 
 | Part | Sites | A | B | C | D |
 |---|---:|---:|---:|---:|---:|
-| render | 28 | 13 | 2 | 13 | 0 |
+| render | 28 | 13 | 8 | 7 | 0 |
 | MPM host-advance stages (stress, force, velocity and particle terms, grid solves, gradient, transfers) | 36 | 1 | 30 | 5 | 0 |
 | MPM after terms, queries, tools and their helpers | 39 | 10 | 11 | 18 | 0 |
-| **all** | **103** | **24** | **43** | **36** | **0** |
+| **all** | **103** | **24** | **49** | **30** | **0** |
 
-Every C row of the render part with a computation (the shadow maps, `spotlight_shading`, `projector_light`) is a
-kernel that keeps whole shadow maps in each partition: about 262,000 bytes at the default `shadow_size=256`,
-above the 212,984 bytes of one partition (`docs/known-limits.md`). The MPM C rows with a computation are the
+The render rows of the shadow maps, `spotlight_shading` and `projector_light` were C (kernels that kept whole
+maps in each partition, about 262,000 bytes at the default `shadow_size=256`, above the 212,984 bytes of one
+partition); they are B since the band and taps forms (the second follow-up below). The MPM C rows with a computation are the
 per-phase deposits of `mpm_particle_grid`, which has no kernel role.
 
 ## Beyond the listed sites
@@ -74,16 +74,32 @@ composition next to the resident program:
 - Render: `launcher._run_host_pass` runs a `RenderChain.host` pass between the resident passes, on a host copy of
   the batch with the current frame's images, and puts its images back as stored batches. The lighting inserts,
   texture lookups, clip, msaa and the environment_light term attach on trainium; 11 cases step twice bit for bit
-  like the simulator (tests/render/wiring/test_host_passes_trainium.py). Still refused, with reasons: shadow maps
-  (with them the cascade fits), `spotlight="shadow_map"`, clip next to shadows (the trainium shadow program
-  renders its frame without clip planes), projector_light.
+  like the simulator (tests/render/wiring/test_host_passes_trainium.py). Shadow maps (with them the cascade fits),
+  `spotlight="shadow_map"`, clip next to shadows and projector_light were still refused; the next follow-up lifts
+  them.
 - `_ports.own_batches` joins the tiles of a kernel spread over several partitions (`adapters._join`) as well as
   the `(128, G)` tiles.
 - Render tables (`light_profiles`, `decals`, `texture_tables`) are checked at attach by building the lookup
   kernel for one tile (neuron_sim/render/wiring/capacity.py); the bytes are those the step's build reports.
 
-The C rows of the shadow maps stay C. Bytes per partition of their kernels, a tile of 64 samples and one light
-(one partition holds 212,984; a number above it is where the build stopped, a lower bound):
+## Follow-up: shadow maps on the device
+
+The shadow-map kernels kept one whole map per partition. At 256 the float32 map alone is 262,144 bytes, so no
+layout of one map per partition fits. Two kernel forms remove the map from the partition:
+
+- `shadow_depth_pass` band form (`build(..., rows=n)`): one partition renders `n` rows of one light's map from one
+  chunk of triangles; the x texel centres are a constant table, the y centres an input per partition. The texel
+  centres and the per-texel operations are the map form's, so the maps are equal bit for bit. Triangle chunks are
+  joined by nearest depth on the host (`render/wiring/shadow_taps.py`, `depth_maps`), which chooses the rows, the
+  chunk and the partition group G for the fewest instructions.
+- Taps form of the lookups (`build(spec, taps=True)`: shadow_filter, shadow_receiver, soft_shadow, cascade_shadow,
+  point_shadow, spotlight_shading, projector_light): the map field is replaced by a one-column `taps` input; each
+  gather from the map becomes a copy of its addresses to a `tap_index` output and a copy of the fetched texel
+  from `taps`. The host launches, fetches the addressed texels, and launches again until the addresses repeat (2
+  launches; soft_shadow 3, its filter width depends on the blockers). The outputs are the map form's bit for bit.
+
+Bytes per partition, a tile of 64 samples and one light (one partition holds 212,984; "over" is where the build
+stopped). Before, the map form:
 
 | kernel | 64 | 96 | 128 | 192 | 256 |
 |---|---|---|---|---|---|
@@ -94,10 +110,31 @@ The C rows of the shadow maps stay C. Bytes per partition of their kernels, a ti
 | cascade_shadow | 53,016 | 73,496 | 102,168 | 184,088 | 263,244 |
 | spotlight_shading | 38,028 | 58,508 | 87,180 | 169,100 | 266,104 |
 | point_shadow (6 faces) | 158,976 | 225,024 | 397,056 | 888,576 | 1,576,704 |
+| projector_light (2 x 2 pattern) | 72,988 | 93,468 | 122,140 | 204,060 | over |
 
-At 256 the float32 map alone is 262,144 bytes, so no layout of one map per partition fits; the default size needs
-a kernel that splits the map across launches or partitions (the depth pass over texel bands, the lookups gathering
-from a band). That is a kernel change, outside a wiring fix.
+After, the band form (one row per partition) and the taps form:
+
+| kernel | 64 | 128 | 256 | 512 | 1024 | 2048 |
+|---|---|---|---|---|---|---|
+| shadow_depth_pass band, 1 row (12 faces) | 26,636 | 27,404 | 28,940 | 32,012 | 38,156 | 50,444 |
+| shadow_filter | 8,780 | 8,780 | 8,780 | 8,780 | 8,780 | 8,780 |
+| shadow_receiver | 31,968 | 31,968 | 31,968 | 31,968 | 31,968 | 31,968 |
+| soft_shadow | 68,688 | 68,688 | 68,688 | 68,688 | 68,688 | 68,688 |
+| cascade_shadow (1 level) | 36,636 | 36,636 | 36,636 | 36,636 | 36,636 | 36,636 |
+| spotlight_shading | 23,696 | 23,696 | 23,696 | 23,696 | 23,696 | 23,696 |
+| point_shadow (6 faces) | 60,676 | 60,676 | 60,676 | 60,676 | 60,676 | 60,676 |
+| projector_light (2 x 2 pattern) | 58,656 | 58,656 | 58,656 | 58,656 | 58,656 | 58,656 |
+
+A band row adds 8 x shadow_size + 4 bytes (depth and hit per texel, the y centre), a triangle about 572: at 256, 90
+rows of 12 triangles fit a partition, at 2048 10. The map forms are unchanged (same operations, instructions and
+bytes); so are the default programs (no shadow map): their instruction counts are those of main.
+
+On trainium the shadow step with a map, clip or a fitted cascade runs on the host between the resident segments
+(`step_shadow.declare(..., device='trn')`, `Implementation.resident_host`, the precedent of
+`launcher._run_host_pass`): the simulator's local plan, its kernels launched on the NeuronCore as standalone
+launches. spotlight='shadow_map' and the projector_light term launch from the lighting pass on the host and the
+term. Every refusal of `Options` on trainium for these is gone (tests/render/wiring/test_shadow_maps_trainium.py,
+11 cases bit for bit like the simulator; chip rerun tests/chip/render/test_shadow_maps_resident.py, not yet run).
 
 ## Sites
 
@@ -109,7 +146,7 @@ from a band). That is a kernel change, outside a wiring fix.
 | neuron_sim/render/wiring/light_profile.py:70 | `light_profile` | A | Routed: `tiles.run('light_profile', device, ...)`, with the light pose per environment repeated per tile; device passed by `light_step.run` (`statics.device`). The profile table sits in every partition. |
 | neuron_sim/render/wiring/material_atlas.py:82 | `material_atlas` | A | Routed: `tiles.run('material_atlas', statics.device(m), ...)`, all per-pixel arguments in tiles. The packed atlas sits in every partition, so an atlas larger than a partition raises `CapacityError` on simulator. |
 | neuron_sim/render/wiring/material_layer_blend.py:90 | `material_layer_blend` | A | Routed: `tiles.run('material_layer_blend', device, ...)`. The weight texture, when given, sits in every partition. |
-| neuron_sim/render/wiring/projector_light.py:44 | `projector_light` | C | Documented in the module: the kernel takes whole projector shadow maps and patterns per partition, which overflow SBUF at the default `shadow_size` 256. The maps are host references too (`depth_maps`). Trainium refuses the term. |
+| neuron_sim/render/wiring/projector_light.py:44 | `projector_light` | B | Routed (follow-up, below): the maps through `shadow_taps.depth_maps` (band form), the term through `shadow_taps.lookup` (taps form, tiles of 64 pixels; the 2 x 2 or larger pattern stays in every partition). Was: whole maps per partition, refused on trainium. |
 | neuron_sim/render/wiring/raster_clip.py:29 | `raster_clip` | B | Routed. The raster pass with `Options.clip` (a `RenderChain.host` pass on simulator, and the shadow step's host form) now builds the raster_clip image kernel for the model and table (`ops.build('raster_clip', m, clip)`) and launches it with `kernel.simulate(d)` inside `executor.using(device)`; device from `statics.device(m)` (the Sim's, stored at attach). Reference on cpu only. |
 | neuron_sim/render/wiring/render_draw_batches.py:15 | `render_draw_batches` (`RenderDrawBatches`) | C | Record type only. The device branch already runs `ops.run(..., device=device)`. The reference's NamedTuple wraps the kernel's named outputs. No NumPy computation runs. |
 | neuron_sim/render/wiring/render_instances.py:25 | `render_instances` | C | cpu branch only (`device == 'reference'`, now inside the helper `place`). On simulator and trainium the tool already builds the kernel and launches it in `executor.using(device)`. |
@@ -117,14 +154,14 @@ from a band). That is a kernel change, outside a wiring fix.
 | neuron_sim/render/wiring/render_msaa_resolve.py:82 | `render_msaa_resolve` | A | Routed: `tiles.run('render_msaa_resolve', statics.device(m), ...)`, the device entry on tiles of 64 pixels per partition. The entry puts every pixel of an environment in one partition: 3,072 pixels with 4 samples overflow SBUF. |
 | neuron_sim/render/wiring/render_occlusion_hierarchy.py:29 | `render_occlusion_hierarchy` (`RenderOcclusion`) | C | Record type only. The device branch already launched the kernel (`ops.run(..., device=device)`). The reference's NamedTuple class wraps the kernel's named outputs so every device returns the same type. No NumPy computation runs. |
 | neuron_sim/render/wiring/render_shutter_samples.py:20 | `render_shutter_samples` (`ShutterSamples`) | C | Record type only. The device branch already runs `ops.run(..., device=device)`. The reference's NamedTuple wraps the kernel outputs. No NumPy computation runs. |
-| neuron_sim/render/wiring/shadow_maps.py:266 | `shadow_depth_pass` | C | Shadow maps stay on the host (documented design of `step_shadow`, `spotlight_shading`, `projector_light`). The kernel holds whole maps in SBUF. Measured: `ops.build('shadow_depth_pass', 12, 1, n, n)` needs 90,888 B/partition at n=64 and 262,764 B at n=128 and n=256 (the default `shadow_size`), above the 212,984 B capacity. `shadow_maps.depth_maps(route=...)` launches it for direct callers. |
+| neuron_sim/render/wiring/shadow_maps.py:266 | `shadow_depth_pass` | B | Routed (follow-up, below): `shadow_taps.depth_maps` launches the band form, bands of map rows per partition, triangle chunks joined by nearest depth. Was: whole maps per partition (262,764 B at 128 and 256). |
 | neuron_sim/render/wiring/shadow_maps.py:332 | `cascade_shadow` (`cascade_projection`) | C | A NumPy helper function of cascade_shadow's reference role with no device entry. The cascade_shadow kernel fits the camera slices inside its map lookup, which needs the maps, and the maps are rendered on the host from these projections. |
 | neuron_sim/render/wiring/shadow_maps.py:338 | `shadow_stable_cascades` | A | Routed: `ops.run('shadow_stable_cascades', ..., device=device)` in `fitted_projection`, with device from `statics.device(model)` in the shadow step's host form (fit 'stable'). |
 | neuron_sim/render/wiring/shadow_maps.py:342 | `shadow_camera_union` | A | Routed: `ops.run('shadow_camera_union', ..., device=device)` in `fitted_projection` (fit 'union'). |
-| neuron_sim/render/wiring/shadow_maps.py:356 | `cascade_shadow` | C | Map lookup of the shadow step's host form. The kernel keeps every cascade map in each partition: K x shadow_size² floats, over 262 kB per map at the default 256. |
-| neuron_sim/render/wiring/shadow_maps.py:367 | `shadow_filter` | C | Map lookup through the fitted projections. Measured: the shadow_filter kernel needs 262,220 B/partition for one 256x256 map (default `shadow_size`), above 212,984 B. |
-| neuron_sim/render/wiring/shadow_maps.py:382 | `point_shadow` / `soft_shadow` / `shadow_receiver` / `shadow_filter` (`_call`) | C | Same: the map lookups of the shadow step take whole maps per partition, which overflow at the default `shadow_size`. On simulator, `step_shadow.build` launches the pose, ray and shading kernels and computes the maps on the host. `route` launches them for direct callers. |
-| neuron_sim/render/wiring/spotlight_shading.py:40 | `spotlight_shading` | C | The kernel takes the spot lights' shadow maps (shadow_size² texels each) in every partition and overflows SBUF at the default `shadow_size` 256 (as shadow_filter: 262,220 B for one map). The maps themselves are host references (row shadow_maps.py:266). |
+| neuron_sim/render/wiring/shadow_maps.py:356 | `cascade_shadow` | B | Routed (follow-up, below): `shadow_taps.lookup(..., camera=True)` per camera, the taps form. Was: K x shadow_size² floats per partition. |
+| neuron_sim/render/wiring/shadow_maps.py:367 | `shadow_filter` | B | Routed (follow-up, below): `shadow_taps.lookup` of the taps form through the fitted projections. Was: 262,220 B for one 256 map. |
+| neuron_sim/render/wiring/shadow_maps.py:382 | `point_shadow` / `soft_shadow` / `shadow_receiver` / `shadow_filter` (`_call`) | B | Routed (follow-up, below): `_call` runs `shadow_taps.lookup` on the Sim's device, the taps form on tiles of 64 pixels. Was: whole maps per partition. |
+| neuron_sim/render/wiring/spotlight_shading.py:40 | `spotlight_shading` | B | Routed (follow-up, below): maps through `shadow_taps.depth_maps`, shading through `shadow_taps.lookup` (taps form). Was: 266,104 B at 256. |
 | neuron_sim/render/wiring/surface_decal.py:116 | `render_instances` | B | Routed: decal placement through `render_instances.place(model, device, ...)`, the same build/launch glue the `render_instances` tool uses (`ops.build('render_instances', model, **table)`, `kernel.simulate` inside `executor.using(device)`). |
 | neuron_sim/render/wiring/surface_decal.py:120 | `surface_decal` | A | Routed: `tiles.run('surface_decal', device, ...)`, with the placed boxes and visibility per environment repeated per tile. The decal atlas sits in every partition. |
 | neuron_sim/render/wiring/texture_anisotropic.py:58 | `texture_anisotropic` | A | Routed: `tiles.run('texture_anisotropic', statics.device(m), ...)`. The atlas sits in every partition. |

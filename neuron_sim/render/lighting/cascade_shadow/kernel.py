@@ -13,6 +13,7 @@ import numpy as np
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.primitives.vector_math import kernel as _math
 from neuron_sim.render.texture.texture_sample import kernel as texture_sample
+from neuron_sim.render.lighting.shadow_filter import kernel as shadow_filter
 from neuron_sim.primitives.prim_recip import emit_recip, emit_recip_or
 from neuron_sim.primitives.prim_rsqrt import emit_normalize3
 from neuron_sim.types import Binding, make_data_class
@@ -272,33 +273,38 @@ def emit(cx, spec):
         cx.issue('copy', fields['cascade'], index)
 
 
-def build(m: CascadeSpec, G=1):
+def build(m: CascadeSpec, G=1, *, taps=False):
+    """The kernel for ``m``; with ``taps`` the taps form (``shadow_filter._Taps``): no map in on-chip memory."""
     cx = _conv.Context(G)
     count, levels = m.samples, m.levels
+    texels = levels * m.height * m.width
     sizes = ((count, 3), (count, 1), (1, 3), (1, 9), (1, 1), (1, 1), (1, 3), (levels + 1, 1),
-             (1, levels * m.height * m.width), (1, 1), (levels, 1), (levels, 24), (levels, 6),
+             (1, 1 if taps else texels), (1, 1), (levels, 1), (levels, 24), (levels, 6),
              (levels, 16), (count, 1), (count, 1), (count, 1))
     for name, size in zip((*BINDING.reads, *BINDING.writes), sizes, strict=True):
         cx.fields[name] = cx.temp(*size, nl.int32 if name in ('valid', 'cascade') else nl.float32)
+    fetch = shadow_filter._Taps(cx, {'depth': texels}) if taps else None
     emit(cx, m)
-    shapes, dtypes, ops = tuple(cx.shapes), tuple(cx.dtypes), tuple(cx.ops)
     cx.instructions['DMA'] = len(sizes)
+    ports = shadow_filter._Ports(BINDING, cx, fetch)
+    shapes, dtypes, ops = tuple(cx.shapes), tuple(cx.dtypes), tuple(cx.ops)
+    targets, results = ports.targets, ports.results
 
     @nki.jit
     def kernel(pnt, valid, cam_xpos, cam_xmat, cam_fovy, aspect, light_xdir, splits, depth, overlap, bias):
         slots = [nl.ndarray(shapes[index], dtypes[index], buffer=nl.sbuf) for index in range(len(shapes))]
         inputs = (pnt, valid, cam_xpos, cam_xmat, cam_fovy, aspect, light_xdir, splits, depth, overlap, bias)
-        for index, source in enumerate(inputs):
+        for index, source in zip(targets, inputs, strict=True):
             nisa.dma_copy(dst=slots[index], src=source)
         _execute(slots, ops)
-        outputs = [nl.ndarray(shapes[index], dtypes[index], buffer=nl.shared_hbm) for index in range(11, 17)]
-        for index in range(6):
-            nisa.dma_copy(dst=outputs[index], src=slots[index + 11])
-        return outputs[0], outputs[1], outputs[2], outputs[3], outputs[4], outputs[5]
+        outputs = [nl.ndarray(shapes[index], dtypes[index], buffer=nl.shared_hbm) for index in results]
+        for target, index in zip(outputs, results, strict=True):
+            nisa.dma_copy(dst=target, src=slots[index])
+        return tuple(outputs)
 
     types = tuple(np.int32 if name == 'valid' else np.float32 for name in BINDING.reads)
-    return _conv.Kernel(BINDING.segment, BINDING.reads, BINDING.writes, G, cx.instructions, cx.peak,
-                        kernel, shapes[:len(types)], types)
+    return ports.kernel(_conv.Kernel(BINDING.segment, BINDING.reads, BINDING.writes, G, cx.instructions, cx.peak,
+                                     kernel, shapes[:len(types)], types))
 
 
 def cascade_shadow(pnt, valid, cam_xpos, cam_xmat, cam_fovy, aspect, light_xdir, splits, depth, overlap=0, bias=0):

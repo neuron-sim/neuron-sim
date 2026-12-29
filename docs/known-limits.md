@@ -280,14 +280,14 @@ is a way. The topic and guide pages give more detail.
   `sim.reset` is returned until the next step unless `refresh=True` is given.
 - The tool `render_world_pose` has no NumPy reference: it runs on the simulator and trainium, and a `"cpu"`
   Sim raises `ns.ops.DeviceUnavailable`. On `"cpu"`, `sim.tool("render_pose")` gives every world pose.
-- On the simulator the shadow maps (`shadow_map` other than `"ray"`), `spotlight="shadow_map"` and the
-  `projector_light` term run NumPy references on the host, and trainium refuses them: their kernels keep a
-  whole map in each partition. With a tile of 64 pixels and one light they need, in bytes per partition (one
-  partition holds 212,984): at `shadow_size=128` `shadow_depth_pass` 262,764 (it fits up to 96: 172,808),
-  `point_shadow` 397,056 (fits up to 64: 158,976); at 192 `shadow_filter` 156,232, `shadow_receiver` 179,420,
-  `soft_shadow` 198,732, `cascade_shadow` 184,088, `spotlight_shading` 169,100; at the default 256 every one of
-  them is above 262,000, because the 256 x 256 float32 map alone takes 262,144. Only a kernel that splits the map
-  across launches or partitions would run the default size.
+- On the simulator and trainium the shadow maps (`shadow_map` other than `"ray"`), `spotlight="shadow_map"` and
+  the `projector_light` term launch their kernels at any `shadow_size` (64 to 2048 checked). No partition holds a
+  whole map: the depth pass renders bands of map rows (at 256 x 256, up to 90 rows of 12 triangles per partition;
+  larger meshes are split into triangle chunks, joined by nearest depth), and the shading kernels fetch the texels
+  their pixels sample between launches. Each shading kernel launches twice per tile of pixels (`soft_shadow`
+  three times), and the maps travel through the host: on trainium the shadow step with a map runs on the host
+  between the resident passes. The NKI simulator is slow at this: one step of a 16 x 12 frame with a 256 map takes
+  about 15 s; use small images and few lights there.
 - The other lighting and texture selections launch their kernels, on the simulator and on trainium. Their
   tables (texture atlases and frames, light profiles, decal atlases) are kept in every partition next to a tile
   of pixels; one that does not fit raises `CapacityError` when the options are attached, with the bytes the
@@ -295,9 +295,9 @@ is a way. The topic and guide pages give more detail.
   at the first step only.
 - On trainium the render pass that composes such a selection (raster with `clip`, the lighting step with an
   insert or `samples`, the texture step with a `texture_lookup`) runs on the host between the resident passes:
-  every step copies the batch fields from the device and the pass's images back. `clip` next to `shadows` is
-  refused there. Checked on the NKI simulator (`tests/support/simulated_trainium.py`); the chip test has not run
-  yet.
+  every step copies the batch fields from the device and the pass's images back, as does the shadow step with a
+  shadow map, `clip` or a fitted cascade. Checked on the NKI simulator (`tests/support/simulated_trainium.py`);
+  the chip tests have not run yet.
 
 Path tracer:
 

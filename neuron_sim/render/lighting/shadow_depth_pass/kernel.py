@@ -126,15 +126,24 @@ def _sample(cx, pixels, face, active, edges, planes, closest):
 def emit(cx, model, constants):
     nlight, size = model
     pixels, = constants
+    _raster(cx, nlight, size, [(start, min(TILE, size - start), pixels.rows(start, min(TILE, size - start)))
+                               for start in range(0, size, TILE)])
+
+
+def _raster(cx, nlight, size, tiles):
+    """Rasterize every light into its ``size`` texels of ``depth`` and ``hit``; ``tiles`` lists ``(start, length,
+    pixels)`` per tile of texels, ``pixels`` the tile's (length, 2) centers (or a callable that emits them)."""
     for light in range(nlight):
         active, edges, planes, keep = _setup(cx, light)
-        for start in range(0, size, TILE):
-            length = min(TILE, size - start)
+        for start, length, pixels in tiles:
             offset = light * size + start
             closest = cx.fields['depth'].rows(offset, length)
             cx.issue('fill', closest, closest, 2.)
+            centers = pixels() if callable(pixels) else pixels
             for face in range(active.shape[0]):
-                _sample(cx, pixels.rows(start, length), face, active, edges, planes, closest)
+                _sample(cx, centers, face, active, edges, planes, closest)
+            if centers is not pixels:
+                cx.release(centers)
             hit = cx.binary('lt', closest, 2.)
             cx.issue('copy', cx.fields['hit'].rows(offset, length), hit)
             depth = cx.select(hit, closest, 1.)
@@ -180,10 +189,16 @@ class ShadowKernel(_conv.Kernel):
         return result
 
 
-def build(ntri, nlight, height, width, G=1):
-    """Specialize map and scene extents only; all geometry and lights remain runtime inputs."""
+def build(ntri, nlight, height, width, G=1, *, rows=None):
+    """Specialize map and scene extents only; all geometry and lights remain runtime inputs.
+
+    With ``rows`` the kernel renders a band of ``rows`` map rows per partition (:func:`_band`): the map is split
+    over partitions, so maps larger than one partition render band by band.
+    """
     if ntri < 0 or min(nlight, height, width) < 1:
         raise ValueError('invalid scene dimensions')
+    if rows is not None:
+        return _band(ntri, nlight, height, width, G, rows)
     size = height * width
     cx = _conv.Context(G)
     rows = max(1, ntri)
@@ -218,3 +233,70 @@ def build(ntri, nlight, height, width, G=1):
 
     return ShadowKernel(BINDING.segment, BINDING.reads, BINDING.writes, G, cx.instructions, cx.slot_bytes, raster,
                         shapes[:7], (np.float32,) * 5 + (np.int32,) * 2, dimensions=(ntri, nlight, height, width))
+
+
+# reads of the band form: the map form's and the band's row centers
+BAND_READS = (*BINDING.reads, 'band_y')
+
+
+def centers(height, width):
+    """Texel centers of a ``height`` x ``width`` map as the kernel holds them: x per column, y per row (float32)."""
+    cols = np.array([(2 * col + 1 - width) / width for col in range(width)], np.float32)
+    lines = np.array([(height - 1 - 2 * row) / height for row in range(height)], np.float32)
+    return cols, lines
+
+
+def _band(ntri, nlight, height, width, G, rows):
+    """The band form: each partition renders ``rows`` map rows of its lights, whose texel-center y it reads from the
+    input ``band_y`` (rows,); the x of the ``width`` columns is a constant. ``depth`` and ``hit`` hold the band's
+    ``rows * width`` texels per light, row-major. The coverage, depth and ordering of every texel are those of the
+    map form: the same center coordinates (:func:`centers`) and the same per-texel operations, on tiles of at most
+    :data:`TILE` texels within one row."""
+    if type(rows) is not int or not 0 < rows <= height:
+        raise ValueError(f'rows must be an integer in [1, {height}], not {rows!r}')
+    size = rows * width
+    cx = _conv.Context(G)
+    count = max(1, ntri)
+    layouts = ((count, 9), (nlight, 16), (nlight, 16), (nlight, 1), (nlight, 1), (count, 1), (nlight, 1),
+               (rows, 1), (nlight * size, 1), (nlight * size, 1))
+    for name, shape in zip((*BAND_READS, *BINDING.writes), layouts, strict=True):
+        dtype = nl.int32 if name in ('valid', 'light_valid', 'hit') else nl.float32
+        cx.fields[name] = cx.temp(*shape, dtype)
+    columns = cx.temp(width, 1)
+    table = np.broadcast_to(centers(height, width)[0][:, None], (128, G, width, 1)).astype(np.float32, order='C')
+    band_y = cx.fields['band_y']
+
+    def tile(row, start, length):
+        def pixels():
+            values = cx.temp(length, 2)
+            cx.issue('copy', values.cols(0), columns.rows(start, length))
+            cx.issue('fill', values.cols(1), values.cols(1), 1.)
+            cx.issue('mul_rows', values.cols(1), values.cols(1), band_y.rows(row, 1))
+            return values
+        return row * width + start, length, pixels
+
+    _raster(cx, nlight, size, [tile(row, start, min(TILE, width - start)) for row in range(rows)
+                               for start in range(0, width, TILE)])
+    if cx.slot_bytes > _conv.CAPACITY:
+        raise _conv.CapacityError(f'{cx.slot_bytes} bytes/partition exceeds {_conv.CAPACITY}')
+    shapes, dtypes, ops = tuple(cx.shapes), tuple(cx.dtypes), tuple(cx.ops)
+    outputs = tuple(cx.fields[name].slot for name in BINDING.writes)
+    column_slot = columns.slot
+    cx.instructions['DMA'] = len(layouts) + 1
+
+    @nki.jit
+    def raster(world, view, projection, near, far, valid, enabled, band_y):
+        slots = [nl.ndarray(shapes[index], dtype=dtypes[index], buffer=nl.sbuf) for index in range(len(shapes))]
+        for index, field in enumerate((world, view, projection, near, far, valid, enabled, band_y)):
+            nisa.dma_copy(dst=slots[index], src=field)
+        nisa.dma_copy(dst=slots[column_slot], src=nl.shared_constant(table))
+        _conv.execute_ops(slots, ops)
+        results = [nl.ndarray(shapes[index], dtype=dtypes[index], buffer=nl.shared_hbm) for index in outputs]
+        for index, slot in enumerate(outputs):
+            nisa.dma_copy(dst=results[index], src=slots[slot])
+        return results[0], results[1]
+
+    kernel = _conv.Kernel(BINDING.segment, BAND_READS, BINDING.writes, G, cx.instructions, cx.slot_bytes, raster,
+                          shapes[:8], (np.float32,) * 5 + (np.int32,) * 2 + (np.float32,))
+    kernel.band = (rows, height, width)
+    return kernel
