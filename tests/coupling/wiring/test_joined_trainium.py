@@ -147,7 +147,10 @@ assert STEADY_XML != CABLE_XML
 # apart over the fifteen steps of ``follow``, 0.69 of the propagated bound, the kernel on the same inputs within
 # 0.21. Its cable velocities, which the cable step recovers from the positions (``recovered``), were up to 1.41
 # single-value bounds apart (step 9), 0.42 of the recovered bound; the cable step on the simulator's state with the
-# simulator's row result gave the simulator's cable bit for bit on the chip at every step.
+# simulator's row result gave the simulator's cable bit for bit on the chip at every step. On that chip data a
+# relative error of 2**-18 in the chip's cable velocities, or one float32 ulp of a node's position over dt, still
+# fails the recovered bound (1.02 and 2.0); a cable step that kept its semi-implicit velocity in place of the
+# recovered one fails the check ``follow`` makes of how the velocity is formed (step 1).
 # sph_cloth_cable_step at dt 0.75 blew up (see its scene); there the cloth positions grew 3 times further apart a
 # step on the chip (0.21, 0.69, 1.98 bounds), as the SVK membrane force, cubic in the stretch, carries them, with
 # the row on the same inputs within 0.12.
@@ -515,14 +518,18 @@ def follow(name, device, steps=20):
     another load. Each Sim runs on its own: no state is carried from one to the other, so the loads the row writes
     (``scene.propagated``, read after the call), and ``xfrc_applied`` (the term is its only source:
     ``xfrc_applied - previous + load`` is the body load itself on each device), take the propagated bound of
-    ``compare``, and so do the velocities of ``scene.recovered`` (the start of each step is the position read after
-    the call before it; zero before the first step, both Sims being built alike)."""
+    ``compare``. The velocities of ``scene.recovered`` take the recovered bound of ``compare``: the start of each
+    step is the position read after the call before it (zero before the first step, both Sims being built alike),
+    and on both devices every step checks that the velocity is the one recovered from those positions (the cable
+    step's tension limit forms ``(position - initial_position) * recip_exact(dt)``), so the bound is never applied
+    to a velocity formed another way. The positions themselves keep the single-value bound."""
     from unittest import mock
 
     scene = SCENES[name]
     sims = [build(scene, device), build(scene, 'sim')]
     given, calls = [None, None], []
-    start = dict.fromkeys(scene.recovered, 0.)
+    start, before = dict.fromkeys(scene.recovered, 0.), None
+    eps = np.finfo(np.float32).eps
     for sim in sims:
         sim.write(qvel=np.full((scene.nenv, 1), .5, np.float32))
     with mock.patch.object(ops, 'run', _recorder(scene.use.name, calls)):
@@ -535,6 +542,14 @@ def follow(name, device, steps=20):
             assert np.any(expected[('rigid', 'xfrc_applied')]), stage
             shift = {topic: np.abs(actual[topic, 'position'] - expected[topic, 'position'].astype(np.float64))
                      for topic in scene.recovered}
+            for topic in scene.recovered if before else ():
+                # the bound below holds for a velocity the step recovers from its positions: on each device it is
+                # (x - x_start) / dt within three half-ulps of |v| (the subtraction, the correctly rounded
+                # reciprocal of dt and the product; zero at fixed nodes, which do not move)
+                for now, then in zip((actual, expected), before, strict=True):
+                    v = now[topic, 'velocity'].astype(np.float64)
+                    moved = (now[topic, 'position'].astype(np.float64) - then[topic, 'position']) / sims[1].timestep
+                    assert np.all(np.abs(v - moved) <= (1.5 * eps + eps ** 2) * np.abs(v)), (stage, topic)
             for key, value in expected.items():
                 value = value.astype(np.float64)
                 bound = 16 * np.finfo(np.float32).eps * (1 + np.abs(value))
@@ -546,7 +561,7 @@ def follow(name, device, steps=20):
                 error = np.abs(actual[key] - value) / bound
                 assert error.max() <= 1, (stage, key, float(error.max()))
             # the row does not move the recovered topics: the next step starts from these positions
-            start = shift
+            start, before = shift, (actual, expected)
             for sim in sims:
                 advance(sim)
     assert not np.allclose(sims[1].read('qpos')['qpos'], 0)
