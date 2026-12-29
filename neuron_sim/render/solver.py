@@ -304,7 +304,9 @@ OPERATORS = {
     'batch_camera':
         Stage('query', reads={'sim': 'sim', 'device': 'device'}, entry=wiring_batch_camera.run),
     'camera_distortion':
-        Stage('after', reads=_frame(cam_fovy='model.cam_fovy'), writes=_FRAME_WRITES, constants=('coefficients',),
+        Stage('after', reads=_frame(cam_fovy='model.cam_fovy', cam_intrinsic='model.cam_intrinsic',
+                                    cam_sensorsize='model.cam_sensorsize'),
+              writes=_FRAME_WRITES, constants=('coefficients',),
               entry=wiring_camera_distortion.run),
     'camera_lens':
         Stage('query', reads={'sim': 'sim', 'cam_xpos': 'data.cam_xpos', 'cam_xmat': 'data.cam_xmat',
@@ -340,6 +342,7 @@ OPERATORS = {
     'external_camera_packet':
         Stage('tool', reads={'cam_xpos': 'data.cam_xpos', 'cam_xmat': 'data.cam_xmat', 'cam_fovy': 'model.cam_fovy',
                              'cam_resolution': 'model.cam_resolution', 'cam_projection': 'model.cam_projection',
+                             'cam_intrinsic': 'model.cam_intrinsic', 'cam_sensorsize': 'model.cam_sensorsize',
                              'device': 'device'}, constants=('near', 'far'), entry=wiring_external_camera_packet.run),
     'instance_light_budget':
         Stage('tool', reads={'light_xpos': 'data.light_xpos', 'light_xdir': 'data.light_xdir',
@@ -403,6 +406,7 @@ OPERATORS = {
     'render_basis_exchange':
         Stage('tool', reads={'cam_xpos': 'data.cam_xpos', 'cam_xmat': 'data.cam_xmat', 'cam_fovy': 'model.cam_fovy',
                              'cam_resolution': 'model.cam_resolution', 'cam_projection': 'model.cam_projection',
+                             'cam_intrinsic': 'model.cam_intrinsic', 'cam_sensorsize': 'model.cam_sensorsize',
                              'device': 'device'},
               constants=('instances', 'linear_velocity', 'angular_velocity', 'basis', 'length_scale'),
               entry=wiring_render_basis_exchange.run),
@@ -426,6 +430,7 @@ OPERATORS = {
     'render_instance_lod':
         Stage('tool', reads={'cam_xpos': 'data.cam_xpos', 'cam_xmat': 'data.cam_xmat', 'cam_fovy': 'model.cam_fovy',
                              'cam_resolution': 'model.cam_resolution', 'cam_projection': 'model.cam_projection',
+                             'cam_intrinsic': 'model.cam_intrinsic', 'cam_sensorsize': 'model.cam_sensorsize',
                              'device': 'device'}, constants=('world_aabb', 'visible', 'instance_id', 'thresholds'),
               entry=wiring_render_instance_lod.run),
     'render_instances':
@@ -451,6 +456,7 @@ OPERATORS = {
         Stage('tool', reads={'raster_depth': 'data.raster_depth', 'raster_geomid': 'data.raster_geomid',
                              'cam_xpos': 'data.cam_xpos', 'cam_xmat': 'data.cam_xmat', 'cam_fovy': 'model.cam_fovy',
                              'cam_resolution': 'model.cam_resolution', 'cam_projection': 'model.cam_projection',
+                             'cam_intrinsic': 'model.cam_intrinsic', 'cam_sensorsize': 'model.cam_sensorsize',
                              'device': 'device'}, constants=('world_aabb', 'visible', 'instance_id'),
               entry=wiring_render_occlusion_hierarchy.run),
     'render_pick':
@@ -477,6 +483,7 @@ OPERATORS = {
     'render_visibility':
         Stage('tool', reads={'cam_xpos': 'data.cam_xpos', 'cam_xmat': 'data.cam_xmat', 'cam_fovy': 'model.cam_fovy',
                              'cam_resolution': 'model.cam_resolution', 'cam_projection': 'model.cam_projection',
+                             'cam_intrinsic': 'model.cam_intrinsic', 'cam_sensorsize': 'model.cam_sensorsize',
                              'device': 'device'}, constants=('local_aabb',), entry=wiring_render_visibility.run),
     'render_world_pose':
         Stage('tool', reads={'sim': 'sim', 'device': 'device', 'xpos': 'data.xpos', 'xmat': 'data.xmat',
@@ -484,7 +491,8 @@ OPERATORS = {
                              'cam_xmat': 'data.cam_xmat'}, entry=wiring_render_world_pose.run),
     'screen_occlusion':
         Stage('after', reads={'raster_depth': 'data.raster_depth', 'raster_normal': 'data.raster_normal',
-                              'cam_fovy': 'model.cam_fovy', 'cam_xmat': 'data.cam_xmat', 'device': 'device'},
+                              'cam_fovy': 'model.cam_fovy', 'cam_xmat': 'data.cam_xmat', 'device': 'device',
+                              'cam_intrinsic': 'model.cam_intrinsic', 'cam_sensorsize': 'model.cam_sensorsize'},
               writes={'': 'state.render_occlusion'}, constants=('radius', 'bias'),
               entry=wiring_screen_occlusion.run),
     'shadow_camera_union':

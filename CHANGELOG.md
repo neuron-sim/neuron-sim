@@ -174,6 +174,26 @@ release is made.
 
 ### Fixed
 
+- A calibrated camera (MJCF `sensorsize` with `focalpixel="120 60"`, for example) was drawn with one pixel pitch
+  from its vertical field of view, so a `camprojection` keypoint, which uses both focal lengths as MuJoCo does,
+  landed on background (a sphere's centre projected to column 94, drawn at columns 76 to 81). The raster camera
+  (`camera.render()`, the batch camera, the lit frame) now draws each camera with its two focal lengths and, as
+  MuJoCo's renderer, its principal point, on cpu, simulator and trainium; for a `fovy` camera the images and the
+  kernel instruction counts are unchanged. The queries that use the raster's cameras (`depth_point_view`,
+  `marker_camera_view`, `rolling_camera_projection`, `rolling_shutter_view`, `render_pick`,
+  `render_lens_distortion`, `camera_distortion`, `temporal_resolve`, `external_camera_packet`,
+  `render_visibility`, `render_instance_lod`, `render_occlusion_hierarchy`, `render_basis_exchange`) take the same
+  calibration, and the shadow cascades enclose the calibrated frustum. The path tracer and `screen_occlusion`,
+  which draw by `fovy` alone, refuse such a camera (`UnsupportedModelError`) instead of drawing it elsewhere.
+  Checked on cpu, the simulator and simulated trainium; `tests/chip/render/test_raster_calibrated_camera.py` and
+  `test_calibrated_camera_trainium.py` have not run on a chip yet.
+- `camera.stop_recording` dropped the captured frames before writing them, so a wrong `fps` (or any failed write)
+  lost the recording and the corrected retry raised "not recording". The camera now keeps its frames, and stays
+  recording, until a writer has written them all.
+- `ns.VideoWriter` (and so `camera.stop_recording`) wrote into a PNG folder that already held numbered frames, so a
+  shorter second recording left the first one's trailing frames behind it, a mixed sequence. A folder (`path`, or
+  `<stem>_frames` when a video falls back to PNG frames) that holds `frame_<digits>.png` files is now refused with
+  `CameraError` naming it, before anything is written.
 - A free cable environment reset with `Sim.reset(env_ids)` stepped with other controls on each device: the simulator
   used the attach-time controls for its first step after the reset and the Sim's current ones after that, trainium
   the attach-time ones until the next `write` (positions 0.18 apart after two steps). Now, as after a restore, a

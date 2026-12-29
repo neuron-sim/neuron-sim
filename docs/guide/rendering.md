@@ -57,6 +57,13 @@ resolution=None)`:
   `scene.camera(name)` return the same handle; `sim.cameras()` lists the camera names in id order.
 - Cameras of a model file loaded with `ns.Sim(path)` work too. They must also share one resolution: the
   loader refuses cameras of different sizes.
+- A calibrated MJCF camera (`sensorsize` with `focal` or `focalpixel`, optionally `principalpixel` or
+  `principal`) is drawn as MuJoCo's renderer draws it, on every device: two focal lengths, and the image moved
+  by minus the principal point. A `camprojection` sensor (here as in MuJoCo) uses the two focal lengths with the
+  principal point at the image centre, so its pixel lands on the drawn point when the principal point is zero.
+  The path tracer (`mode="pathtrace"`, `camera_lens`) and `screen_occlusion` draw a camera by its `fovy` alone:
+  they refuse a calibrated camera with two different focal lengths or a principal point off the centre
+  (`UnsupportedModelError`, naming the camera).
 
 Lights for a scene: `scene.add_light(name=None, *, pos=(0, 0, 3), direction=(0, 0, -1), type="directional",
 diffuse=(0.7, 0.7, 0.7), specular=(0.3, 0.3, 0.3), castshadow=True)`. `type` is `"directional"`, `"point"` or
@@ -135,11 +142,15 @@ path = front.stop_recording("orbit.mp4", fps=30)
 
 - Every `render` of the camera adds one frame, whatever images and environments it returns. In
   `mode="pathtrace"` the frame is the path traced rgb image.
-- `stop_recording(path, fps=30)` writes the frames with `ns.VideoWriter` and returns what was written.
+- `stop_recording(path, fps=30)` writes the frames with `ns.VideoWriter` and returns what was written. If the
+  write fails (a wrong `fps`, a used PNG folder), the camera keeps its frames and goes on recording: call
+  `stop_recording` again with a corrected argument.
 - `ns.VideoWriter(path, fps=30)` writes `uint8` frames of shape `(height, width, 3)`. A path ending in `.mp4`,
   `.mov` or `.gif` is a video file; it needs the optional `imageio` package (`pip install imageio[ffmpeg]`
   for MP4). Without it the frames go to the folder `<stem>_frames` next to the path as
   `frame_00000.png`, `frame_00001.png`, ..., with one warning. Any other path is taken as that PNG folder.
+- A PNG folder that already holds numbered frames (`frame_<digits>.png`) is refused with `CameraError`, which
+  names it, so two recordings never mix; write to a new folder or move the old frames away.
 
 ```python
 # sim, front: the Sim and the camera of the first snippet on this page

@@ -7,7 +7,7 @@ from neuron_sim.render.wiring.render_visibility import world_to_clip
 
 
 def run(raster_depth, raster_geomid, cam_xpos, cam_xmat, cam_fovy, cam_resolution, cam_projection, device, *,
-        world_aabb, visible, instance_id, near=None, far=None, clip=None):
+        world_aabb, visible, instance_id, near=None, far=None, clip=None, cam_intrinsic=None, cam_sensorsize=None):
     """``render_occlusion_hierarchy`` of ``render_visibility`` survivors against the published depth images.
 
     ``world_aabb``, ``visible`` and ``instance_id`` are a ``render_visibility`` result's bounds, mask and the
@@ -21,7 +21,8 @@ def run(raster_depth, raster_geomid, cam_xpos, cam_xmat, cam_fovy, cam_resolutio
     if clip is None:
         if near is None or far is None:
             raise ValueError('render_occlusion_hierarchy: give clip, or near and far for the simulation cameras')
-        clip = world_to_clip(cam_xpos, cam_xmat, cam_fovy, cam_resolution, cam_projection, device, near, far)
+        clip = world_to_clip(cam_xpos, cam_xmat, cam_fovy, cam_resolution, cam_projection, device, near, far,
+                             cam_intrinsic, cam_sensorsize)
     result = ops.run('render_occlusion_hierarchy', bounds, visible, instance_id, np.asarray(clip, bounds.dtype),
                      np.asarray(raster_depth, bounds.dtype), raster_geomid >= 0, device=device)
     if device == 'reference':

@@ -11,7 +11,7 @@ from neuron_sim.runtime.layout_render import BIN_CAPACITY, _hw
 from neuron_sim.contact.core.contact_compact import kernel as _contact_compact
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.primitives.vector_math import kernel as _math
-from neuron_sim.render.core.raster_setup.static import make_raster_tiles
+from neuron_sim.render.core.raster_setup.static import make_raster_tiles, ray_pitch
 from neuron_sim.render.core.render_mesh import make_render_mesh
 from neuron_sim.types import Binding
 
@@ -559,14 +559,17 @@ def emit(cx, model, fields, consume, *, max_batch=512, max_segment=32, consume_c
 
 
 def frame_coordinates(model):
-    """Static [camera,tile,8]: left/top/right/bottom, center delta, signed pitches."""
+    """Static [camera,tile,8]: left/top/right/bottom, center delta, signed pitches.
+
+    The pitches are the camera's ray steps per pixel column (x) and per pixel row (-y), which differ for a
+    calibrated camera with two focal lengths (``raster_setup.static.ray_pitch``).
+    """
     def prepare():
-        height, _ = _hw(model)
         directions = make_raster_tiles(model)
         origin = directions.corners[:, :, 0, :2]
-        pitch = np.broadcast_to(origin[:, :1, 1:2] / (height * .5), origin.shape[:2] + (1,))
+        pitch = np.broadcast_to(ray_pitch(model)[0][:, None, :], origin.shape).astype(origin.dtype)
         coords = np.concatenate((origin, directions.corners[:, :, 2, :2], directions.centers[..., :2] - origin,
-                                 pitch, -pitch), axis=-1)
+                                 pitch[..., :1], -pitch[..., 1:]), axis=-1)
         coords.setflags(write=False)
         return coords
 

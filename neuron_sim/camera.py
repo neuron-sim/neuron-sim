@@ -27,6 +27,7 @@ them take. :class:`Preview` draws one environment with MuJoCo's own OpenGL rende
 from __future__ import annotations
 
 import pathlib
+import re
 import struct
 import warnings
 import zlib
@@ -47,6 +48,7 @@ __all__ = ["Camera", "Preview", "VideoWriter", "look_at", "lookup", "preview", "
 _VIDEO_SUFFIXES = (".mp4", ".mov", ".gif")
 _FFMPEG_SUFFIXES = (".mp4", ".mov")
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_FRAME_NAME = re.compile(r"frame_\d+\.png")
 _NO_CAMERAS = "the model has no cameras; add one with Scene.add_camera or a <camera> element in the model"
 _MODES = ("raster", "pathtrace")
 # image key of Camera.render -> the raster field it comes from
@@ -713,19 +715,30 @@ class Camera:
         Raises
         ------
         CameraError
-            When the camera is not recording, or no frame was rendered while recording.
+            When the camera is not recording, or no frame was rendered while recording; and from
+            :class:`VideoWriter`, for a PNG folder that already holds numbered frames.
+        InvalidArgumentError
+            When ``fps`` is not a positive number.
+
+        Notes
+        -----
+        The recording ends only when every frame is written. When writing fails (a wrong ``fps``, a folder that
+        already holds frames, a file that cannot be written), the error is raised, the camera keeps its frames
+        and goes on recording, and ``stop_recording`` can be called again with a corrected argument.
         """
         from neuron_sim.errors import CameraError
 
         if self._frames is None:
             raise CameraError(f"camera {self._name!r} is not recording; call start_recording first")
-        frames, self._frames = self._frames, None
+        frames = self._frames
         if not frames:
+            self._frames = None
             raise CameraError(f"camera {self._name!r} recorded no frames; call render while recording")
         writer = VideoWriter(path, fps=fps)
         with writer:
             for frame in frames:
                 writer.add(frame)
+        self._frames = None
         return writer.path
 
     def __repr__(self) -> str:
@@ -850,6 +863,16 @@ def _open_video(path: pathlib.Path, fps: float):
         return None
 
 
+def _refuse_old_frames(folder: pathlib.Path, error: type[Exception]) -> None:
+    """Raise ``error`` naming ``folder`` when it already holds numbered PNG frames of an earlier recording."""
+    if not folder.is_dir():
+        return
+    old = sorted(entry.name for entry in folder.iterdir() if _FRAME_NAME.fullmatch(entry.name))
+    if old:
+        raise error(f"the PNG folder {str(folder)!r} already holds {len(old)} numbered frame(s) ({old[0]}, ...) of "
+                    f"an earlier recording; write to a new folder, or move those frames away first")
+
+
 class VideoWriter:
     """Write uint8 frames to a video with ``imageio`` when it is installed, else to numbered PNG files.
 
@@ -857,6 +880,8 @@ class VideoWriter:
     cannot open that file (MP4 needs the ``imageio-ffmpeg`` package too), the frames go to the folder
     ``<stem>_frames`` next to it instead, as ``frame_00000.png``, ``frame_00001.png``, ..., and one warning
     says so. Any other path is taken as that PNG folder itself. ``pip install imageio[ffmpeg]`` gives MP4.
+    A PNG folder that already holds numbered frames (``frame_<digits>.png``) is refused, so that the frames
+    of two recordings never mix.
 
     Use it as a context manager, or call ``close``::
 
@@ -881,8 +906,11 @@ class VideoWriter:
         ------
         InvalidArgumentError
             When ``fps`` is not a positive number.
+        CameraError
+            When the PNG folder (``path``, or ``<stem>_frames`` for a video that falls back to PNG frames)
+            already holds numbered frames; the message names the folder. Nothing is written.
         """
-        from neuron_sim.errors import InvalidArgumentError
+        from neuron_sim.errors import CameraError, InvalidArgumentError
 
         if isinstance(fps, bool) or not isinstance(fps, (int, float, np.integer, np.floating)) or not fps > 0:
             raise InvalidArgumentError(f"fps must be a positive number; got {fps!r}")
@@ -895,11 +923,13 @@ class VideoWriter:
             self._writer = _open_video(target, fps)
             if self._writer is None:
                 folder = target.with_name(f"{target.stem}_frames")
+                _refuse_old_frames(folder, CameraError)
                 warnings.warn(f"could not write {target.name} (imageio with ffmpeg is not available); writing PNG "
                               f"frames to {folder} instead. pip install imageio[ffmpeg] to write video files",
                               stacklevel=2)
                 target = folder
         if self._writer is None:
+            _refuse_old_frames(target, CameraError)
             target.mkdir(parents=True, exist_ok=True)
         self._path = target
 

@@ -304,7 +304,8 @@ def _cascade(model, frame, tri, light, size, bias, route, fallback):
         rows = ok.reshape(-1, *(1,) * (valid.ndim - 1))
         position = np.where(rows[..., None], position, 0).astype(position.dtype)
         valid = valid & rows
-    camera = (cam_xpos, cam_xmat, np.asarray(model.cam_fovy, dtype), dtype.type(width / height), light_xdir)
+    camera = (cam_xpos, cam_xmat, enclosing_fovy(model, width, height).astype(dtype), dtype.type(width / height),
+              light_xdir)
     device = statics.device(model)
     fitted = fitted_projection(*camera, splits, overlap, fit, (size, size), device)
     nenv, ncam, levels = fitted.light_matrix.shape[:3]
@@ -325,6 +326,25 @@ def _cascade_ok(cam_xpos, cam_xmat, light_xdir):
     ok = np.isfinite(light_xdir).all(-1) & np.isfinite(length) & (length > 0)
     ok &= np.isfinite(cam_xpos).all(axis=(-2, -1)) & np.isfinite(cam_xmat).all(axis=(-3, -2, -1))
     return ok
+
+
+def enclosing_fovy(model, width, height):
+    """Per camera, the vertical field of view (degrees) whose frustum of aspect ``width / height`` holds the image.
+
+    That is ``cam_fovy`` for a camera without a sensor size. A calibrated camera's frustum (two focal lengths,
+    a principal point off the centre; ``layout_render.pinhole``) is enclosed by the smallest centred one,
+    so the cascades cover every pixel the raster draws.
+    """
+    from neuron_sim.runtime.layout_render import calibrated, pinhole
+
+    fovy = np.array(model.cam_fovy)
+    sensor = calibrated(model.cam_sensorsize)
+    if sensor.any():
+        fx, fy, cx, cy = pinhole(model.cam_fovy, model.cam_resolution, model.cam_intrinsic,
+                                 model.cam_sensorsize)[sensor].T
+        half = np.maximum(np.maximum(cy, height - cy) / fy, np.maximum(cx, width - cx) / fx * height / width)
+        fovy[sensor] = np.rad2deg(2 * np.arctan(half))
+    return fovy
 
 
 def fitted_projection(cam_xpos, cam_xmat, cam_fovy, aspect, light_xdir, splits, overlap=0, fit='frustum',

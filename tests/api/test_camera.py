@@ -565,3 +565,45 @@ def test_recording_errors(tmp_path):
     with pytest.raises(errors.CameraError, match="no frames"):
         camera.stop_recording(tmp_path / "frames")
     assert not camera.recording
+
+
+def test_failed_export_keeps_the_recording(tmp_path):
+    """A wrong ``fps`` used to drop the captured frames, so the corrected retry raised "not recording". Now the
+    camera keeps them and stays recording until a writer has written all of them."""
+    sim = Sim(XML, nenv=1)
+    sim.forward()
+    camera = sim.camera("eye")
+    camera.start_recording()
+    captured = camera.render()["rgb"][0]
+    with pytest.raises(errors.InvalidArgumentError, match="fps"):
+        camera.stop_recording(tmp_path / "frames", fps=0)
+    assert camera.recording
+    assert not (tmp_path / "frames").exists()
+    written = camera.stop_recording(tmp_path / "frames", fps=30)
+    assert not camera.recording
+    assert [path.name for path in written.iterdir()] == ["frame_00000.png"]
+    write_png(tmp_path / "expected.png", captured)
+    assert (written / "frame_00000.png").read_bytes() == (tmp_path / "expected.png").read_bytes()
+
+
+def test_export_into_a_used_folder_keeps_the_recording_and_the_old_frames(tmp_path):
+    """A second, shorter recording into the folder of the first is refused with the folder in the message; the
+    first recording's files are untouched and the second can still go to a new folder."""
+    sim = Sim(XML, nenv=1)
+    sim.forward()
+    camera = sim.camera("eye")
+    camera.start_recording()
+    for _ in range(3):
+        camera.render()
+    first = camera.stop_recording(tmp_path / "frames")
+    before = {path.name: path.read_bytes() for path in first.iterdir()}
+    camera.set_pose((.3, 0., 2.))
+    camera.start_recording()
+    camera.render(refresh=True)
+    with pytest.raises(errors.CameraError, match=re.escape(str(tmp_path / "frames"))):
+        camera.stop_recording(tmp_path / "frames")
+    assert {path.name: path.read_bytes() for path in first.iterdir()} == before
+    assert camera.recording
+    second = camera.stop_recording(tmp_path / "second")
+    assert [path.name for path in second.iterdir()] == ["frame_00000.png"]
+    assert (second / "frame_00000.png").read_bytes() != before["frame_00000.png"]

@@ -14,25 +14,32 @@ def image_size(cam_resolution):
     return width, height
 
 
-def camera_intrinsics(cam_fovy, cam_resolution, cam_projection, dtype):
+def camera_intrinsics(cam_fovy, cam_resolution, cam_projection, dtype, cam_intrinsic=None, cam_sensorsize=None):
     """Pinhole ``(fx, fy, cx, cy)`` per camera ``(ncam, 4)`` and the image ``width``, ``height`` of the model.
 
-    These are the cameras as the raster images them: square pixels of focal length
-    ``height / (2 tan(fovy / 2))``, the principal point at the image centre, one resolution for all
-    cameras. A model without cameras, or with an orthographic camera, has no default.
+    These are the cameras as the raster images them (``layout_render.pinhole``): square pixels of
+    focal length ``height / (2 tan(fovy / 2))`` with the principal point at the image centre, or, for a
+    camera with a sensor size (``cam_sensorsize``), the focal lengths and principal point of
+    ``cam_intrinsic``; one resolution for all cameras. Without ``cam_intrinsic`` and ``cam_sensorsize``
+    every camera is taken by its ``fovy``. A model without cameras, or with an orthographic camera, has no
+    default.
     """
+    from neuron_sim.runtime.layout_render import pinhole
+
     width, height = image_size(cam_resolution)
     if np.any(np.asarray(cam_projection) != 0):
         raise ValueError('an orthographic camera has no pinhole intrinsics; pass intrinsics')
-    focal = height / (2 * np.tan(np.deg2rad(np.asarray(cam_fovy, np.float64)) / 2))
-    centre = np.ones_like(focal)
-    lens = np.stack((focal, focal, centre * width / 2, centre * height / 2), axis=-1).astype(dtype)
+    ncam = len(np.asarray(cam_fovy).reshape(-1))
+    if cam_intrinsic is None or cam_sensorsize is None:
+        cam_intrinsic, cam_sensorsize = np.zeros((ncam, 4)), np.zeros((ncam, 2))
+    resolution = np.broadcast_to(np.asarray((width, height)), (ncam, 2))
+    lens = pinhole(cam_fovy, resolution, cam_intrinsic, cam_sensorsize).astype(dtype)
     return lens, width, height
 
 
 def run(depth, geomid, cam_xpos, cam_xmat, xpos, xmat, cam_fovy, cam_resolution, cam_projection, device, *,
         capacity=None, reference=None, intrinsics=None, selected=None, depth_min=0, depth_max=np.inf,
-        sim=None):
+        sim=None, cam_intrinsic=None, cam_sensorsize=None):
     """Unproject ``raster_depth`` ``(nenv, ncam, height, width)`` with ``depth_point_view``.
 
     The images are those the render topic published in the last step (``Options(lighting=True)`` or a
@@ -44,7 +51,8 @@ def run(depth, geomid, cam_xpos, cam_xmat, xpos, xmat, cam_fovy, cam_resolution,
     """
     dtype = depth.dtype
     if intrinsics is None:
-        intrinsics = camera_intrinsics(cam_fovy, cam_resolution, cam_projection, dtype)[0]
+        intrinsics = camera_intrinsics(cam_fovy, cam_resolution, cam_projection, dtype, cam_intrinsic,
+                                       cam_sensorsize)[0]
     if capacity is None:
         capacity = depth.shape[2] * depth.shape[3]
     if selected is None:

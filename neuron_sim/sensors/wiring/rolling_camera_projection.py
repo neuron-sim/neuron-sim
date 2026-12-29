@@ -52,7 +52,8 @@ def frame_poses(start, end, bodies, model=None):
 
 
 def run(cam_xpos, cam_xmat, xpos, xquat, cam_fovy, cam_resolution, cam_projection, device, *, start, bodies,
-        local_points, intrinsics=None, height=None, offset=0., span=1., direction=1, near=0., sim=None):
+        local_points, intrinsics=None, height=None, offset=0., span=1., direction=1, near=0., sim=None,
+        cam_intrinsic=None, cam_sensorsize=None):
     """Project ``local_points`` fixed on ``bodies`` through every camera at each image row's sample time.
 
     The frame runs from ``start`` (``sim.read('cam_xpos', 'cam_xmat', 'xpos', 'xquat')`` taken before
@@ -64,7 +65,8 @@ def run(cam_xpos, cam_xmat, xpos, xquat, cam_fovy, cam_resolution, cam_projectio
     cameras, objects = frame_poses(start, current, bodies, None if sim is None else sim._model)
     dtype = xpos.dtype
     if intrinsics is None:
-        lens, _, rows = camera_intrinsics(cam_fovy, cam_resolution, cam_projection, dtype)
+        lens, _, rows = camera_intrinsics(cam_fovy, cam_resolution, cam_projection, dtype, cam_intrinsic,
+                                          cam_sensorsize)
     else:
         lens, rows = np.asarray(intrinsics, dtype), image_size(cam_resolution)[1]
     rows = rows if height is None else int(height)

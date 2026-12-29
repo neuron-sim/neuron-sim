@@ -8,7 +8,7 @@ OPERATOR = Operator(
     reference=("CameraVertices", "BinResult", "transform", "coefficients", "bin", "record_overflow"),
     kernel=("build", "BINDING", "ResidentContext", "resident_slots", "emit_coefficients", "emit_tile",
             "coefficient_probe", "execute_ops", "Segment", "emit", "frame_coordinates", "FrameKernel"),
-    static=("RasterTiles", "make_raster_tiles"),
+    static=("RasterTiles", "require_square", "ray_pitch", "make_raster_tiles"),
     host=(),
     device_entry=None,
     status="chip",

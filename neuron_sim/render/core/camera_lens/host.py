@@ -34,6 +34,13 @@ def cameras(m, lenses=None):
                 raise ValueError('invalid pinhole cam_fovy')
             focal = height / (2 * tan(radians(angle) / 2))
         result.append(Camera(width, height, focal, xi))
+    pinholes = [index for index, camera in enumerate(result) if not camera.xi]
+    if pinholes and getattr(m, 'cam_sensorsize', None) is not None:
+        from neuron_sim.render.core.raster_setup.static import require_square
+
+        require_square('the camera lens model (path tracer, camera_lens)',
+                       *(np.asarray(field)[pinholes] for field in (m.cam_fovy, m.cam_resolution, m.cam_intrinsic,
+                                                                   m.cam_sensorsize)), ids=pinholes)
     return tuple(result)
 
 

@@ -8,7 +8,7 @@ from neuron_sim.render.wiring import external_camera_packet as camera_packet
 
 def run(cam_xpos, cam_xmat, cam_fovy, cam_resolution, cam_projection, device, *, instances, linear_velocity,
         angular_velocity, basis, length_scale, view=None, camera_id=None, camera_active=None, near=None,
-        far=None):
+        far=None, cam_intrinsic=None, cam_sensorsize=None):
     """``render_basis_exchange`` of a ``render_instances`` result and the simulation's cameras.
 
     ``view`` defaults to the cameras' world-to-camera matrices from ``external_camera_packet`` (with ``near``
@@ -21,7 +21,7 @@ def run(cam_xpos, cam_xmat, cam_fovy, cam_resolution, cam_projection, device, *,
         if near is None or far is None:
             raise ValueError('render_basis_exchange: give view, or near and far for the simulation cameras')
         packet = camera_packet.run(cam_xpos, cam_xmat, cam_fovy, cam_resolution, cam_projection, device,
-                                   near=near, far=far)
+                                   near=near, far=far, cam_intrinsic=cam_intrinsic, cam_sensorsize=cam_sensorsize)
         view = packet.view
         if camera_active is None:
             camera_active = packet.valid
