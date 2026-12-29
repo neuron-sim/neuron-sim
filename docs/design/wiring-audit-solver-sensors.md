@@ -236,9 +236,42 @@ launches to a NeuronCore. Verified on the simulator only; the chip tests have no
   (`OptionsError`), since the phase is int32 state everywhere; the `ValueError` at the first device step is gone.
   int64 support would need a new state kind (no signed 64-bit kind exists) and int64 counters in the kernel.
 
+## Round t, host stages (2026-12-29): the in-step variants on trainium
+
+The launcher now has a host stage in the trainium step (`plan.Implementation(host=True, host_trainium=True)`,
+`launcher._run_host_stage`, merged in aa2be937 for the actuation chain, PD laws and the MPM advance). The five
+host forms that carry the variants of this audit set it: `step_pgs._variant` (`pgs_solve`), `step_tgs._variant`
+(`step_tgs`), `step_noslip._variant` (`step_noslip`), `step_sleep._variant` (`step_sleep`) and
+`sensor_terms.extension` (`sensor_terms`). The attach refusals are gone (`solver.py` `_host`, and the
+`sensor_terms` branch of `sensors.Options._attach`). Nothing in `runtime/` changed: the hooks already took the
+Sim's device and launch through `ops.run` / `ops.launch` / `_kernel_ports`, which reach the NeuronCore on `'trn'`.
+
+| Variant | Trainium | Checked by |
+|---|---|---|
+| `pgs_contact` (4), `pgs_warmstart`, `pgs_solve` (3), `pgs_rows` (8), `clutches`, `motors` | lifted | 18 replays |
+| `tgs_contact` (4), `tgs_friction` (2), `tgs_warmstart`, `distance_pairs`, `joint_loss`, `rotational_friction` | lifted | 10 replays |
+| `tgs_exit` (record hook, no kernel; restore stays cpu only on every device) | lifted | 1 replay |
+| `noslip` (`sweep`, `spin_budget`, `anchor_history`, `patch_motion`, `sleep`), `conveyor` | lifted | 6 replays |
+| `Sleep(source="noslip")`, `decision` (`hysteresis`, `island_energy`, `impulse_memory`), `wake="excitation"`, `joints` | lifted | 6 replays |
+| in-step sensor operators (9) | lifted | 9 replays |
+| TGS `load_steps` next to a TGS variant | still refused (`OptionsError`, every device): the variant's host solve has no load steps | unchanged |
+
+Each replay (`tests/solver/wiring/_trainium.check`, used by `tests/solver/wiring/test_variants_trainium.py` and
+`tests/sensors/wiring/test_sensor_terms_trainium.py`) runs the variant's own simulator test twice: as written,
+and with every Sim it makes on the simulator with an in-step host stage made on `"trainium"` inside
+`tests/support/simulated_trainium.py`. The test's own checks pass with the trainium Sim (cpu bounds, kernel builds,
+no NumPy reference of the hooks' operators); every record (`qpos`, `qvel`, `qacc`, `qfrc_constraint`, `efc_force`,
+`sensordata`, `time` and every field of the solver or sensors handle) equals the simulator's bit for bit over the
+test's steps and two more; each trainium step runs the variant's stage with `execution="host"` and every other
+stage as a resident launch. Two test helpers compared the glue's device with the literal `"sim"`
+(`_pgs_device.check`, `test_sensor_terms_device.run_case`); they compare it with the Sim's own device now.
+The reference PGS, TGS and NoSlip solves and the reference sleep step themselves stay NumPy on the host on the
+simulator and trainium alike; only the hooks' operators run kernels. Chip files: `tests/chip/solver/
+test_variants_trainium.py`, `tests/chip/sensors/test_sensor_terms_trainium.py` (records within rtol 1e-4,
+atol 1e-5 of the simulator's); they have not run on a chip.
+
 ## Still open
 
 - The containers left as C (`SleepState`, `History`, `FrameHistory`, ...) are NamedTuples imported from the
   reference module on the device path; no computation runs. Switching them to the kernel role's types is cosmetic.
-- A host stage on trainium (above): the PGS, TGS, NoSlip and sleep hook variants and the in-step sensor operators
-  stay refused there until the launcher has one.
+- The in-step variants on a NeuronCore: the chip files above are written, not run.

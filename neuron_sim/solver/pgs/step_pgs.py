@@ -51,6 +51,8 @@ def _variant(hooks=(), state=(), reads=()):
     hooks read. With no hooks it is the plain solve in its host form. Like the kernel's binding it
     commits ``efc_force``, the row forces of the step (``pgs_solve.reference.run``), and reads the
     fields that carry per-environment body records (``cinert``, ``xpos``, ``xmat``), so the solve follows them.
+    It is a host stage on every device; on ``"trainium"`` it runs between the resident launches on the ports copied
+    off the resident batch (``plan.Implementation.host_trainium``), and the hooks launch their kernels on the core.
     """
     names = tuple(spec.name for spec in state)
     extra = tuple(name for name in dict.fromkeys((*reads, *_RECORD_READS, 'xmat'))
@@ -59,7 +61,8 @@ def _variant(hooks=(), state=(), reads=()):
                       (*EXTENSION.binding.writes, *(name for name in names if name not in EXTENSION.binding.writes)))
     return replace(EXTENSION, binding=binding, state=(*EXTENSION.state, *state),
                    static_config=(*EXTENSION.static_config, (_VARIANTS, tuple(hooks))),
-                   implementation=plan.Implementation(binding, _run, _build, _build, host=True))
+                   implementation=plan.Implementation(binding, _run, _build, _build, host=True,
+                                                      host_trainium=True))
 
 
 def _run(model, data):
@@ -73,5 +76,5 @@ def _run(model, data):
 
 def _build(model, *args, **kwargs):
     names = ', '.join(name for _, name, _ in model.stat[_VARIANTS])
-    raise NotImplementedError(f'{names}: runs in the reference PGS solve on the host (devices "cpu" and "simulator"); '
+    raise NotImplementedError(f'{names}: runs in the reference PGS solve, a host stage of the step on every device; '
                               'the pgs_solve kernel has no such variant')

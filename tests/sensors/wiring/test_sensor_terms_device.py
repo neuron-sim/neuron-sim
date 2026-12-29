@@ -159,6 +159,8 @@ def run_case(name, device):
             for field, value in changed.items():
                 np.testing.assert_array_equal(stored[field], np.asarray(value).astype(stored[field].dtype),
                                               err_msg=field)
+    # each term ran on the Sim's device ("trn" when tests.solver.wiring._trainium replays this on trainium)
+    assert all(on == sim._device for _, _, _, _, on, _ in calls), (sim._device, [call[4] for call in calls])
     return calls, 0 if build is None else build.call_count, numpy.call_count
 
 
@@ -167,8 +169,7 @@ def run_case(name, device):
 def test_sensor_term_runs_its_kernel_on_the_simulator(name):
     calls, builds, numpy = run_case(name, 'sim')
     assert len(calls) == STEPS and builds >= 1 and numpy == 0, (name, len(calls), builds, numpy)
-    for model, before, raw, values, device, (reading, changed) in calls:
-        assert device == 'sim'
+    for model, before, raw, values, _, (reading, changed) in calls:
         expected, state = sensor_terms.TERMS[name].advance(model, before, raw, values, 'reference')
         _compare(name, reading, expected, 'reading')
         assert changed.keys() == state.keys()

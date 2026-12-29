@@ -16,7 +16,8 @@ building blocks are reached with ``ns.ops.locate(name, "host")``; ``ns.ops.run``
 What can be switched on:
 
 Inside the step, on the raw readings before the schedule (each an ``Options`` field; each attaches the
-schedule; devices cpu and simulator, where each launches its operator's kernel, never the NumPy reference):
+schedule; every device: the host stage ``sensor_terms``, where on simulator and trainium each launches its
+operator's kernel, never the NumPy reference):
 ``sensor_calibration_batch``, ``sensor_crosstalk_randomization``, ``imu_noise_process``,
 ``sensor_drift_process``, ``observation_noise``, ``sensor_digitizer`` and ``sensor_availability``, and at most
 one of ``observation_decimator`` and ``sensor_clock_randomization``, which replace the schedule's sample clock. The topic has no ``before`` / ``after`` / ``reset`` rows, so
@@ -415,8 +416,9 @@ class Options:
     unwritten sample keeps its last value (zero at first). The one-shot flags
     ``sensor_calibration_recalibrate`` / ``sensor_calibration_restore``, ``sensor_crosstalk_resample`` and
     ``sensor_clock_redraw`` act on the next step and are cleared by it; the last two start true and are
-    true again after a reset. These operators run on the host, on devices cpu and simulator; with
-    the model's default seconds, ``sensordata`` is their output of the same step.
+    true again after a reset. These operators run in the host stage ``sensor_terms`` on every device (on
+    trainium between the resident launches, each launching its kernel on the NeuronCore); with the model's
+    default seconds, ``sensordata`` is their output of the same step.
 
     The step operators of the topic run for the model's sensors and the fields above. Without any field,
     the queries and tools listed in the module docstring are available through ``sim.query`` and
@@ -489,8 +491,7 @@ class Options:
         Raises
         ------
         NotImplementedError
-            ``writeback`` on device ``"cpu"`` (it runs on ``"simulator"`` and ``"trainium"``), or an
-            in-step sensor operator on device ``"trainium"`` (it runs on ``"cpu"`` and ``"simulator"``).
+            ``writeback`` on device ``"cpu"`` (it runs on ``"simulator"`` and ``"trainium"``).
         """
         attachment = self._attach(sim)
         if self.writeback is None:
@@ -506,12 +507,6 @@ class Options:
         solver = Solver(sim, self)
         if self.scheduled:
             selected = sensor_terms.selected(self)
-            if selected and sim._device == "trn":
-                raise NotImplementedError(f"sensors Options.{selected[0]}: {', '.join(selected)} run inside the "
-                                          'step, in the host stage sensor_terms (devices cpu and simulator, where '
-                                          'their kernels launch from that stage); on device "trainium" each stage '
-                                          'of the step is a resident program on the device batch and the launcher '
-                                          'has no host stage, nor does a resident program of sensor_terms exist')
             terms = sensor_terms.configure(sim._model.cast(sim._data.dtype), self) if selected else ()
             interval = 0 if sensor_terms.clock(self) else self.interval
             return Attachment(solver, prepare=_schedule(interval, self.delay, terms, sim._device),

@@ -92,7 +92,9 @@ def _variant(hooks, state=(), reads=(), writes=()):
     carried from frame to frame. reads names further fields the hooks read and writes further
     fields they change that no other declared extension commits; names already in state are skipped.
     The extension also reads the fields that carry per-environment body records (``cinert``, ``xpos``,
-    ``xmat``), so the body-space correction follows them.
+    ``xmat``), so the body-space correction follows them. It is a host stage on every device; on ``"trainium"`` it
+    runs between the resident launches (``plan.Implementation.host_trainium``), and the hooks launch their kernels
+    on the core.
     """
     names = tuple(spec.name for spec in state)
     extra = tuple(name for name in dict.fromkeys((*reads, *_RECORD_READS, 'xmat'))
@@ -100,7 +102,8 @@ def _variant(hooks, state=(), reads=(), writes=()):
     changed = tuple(name for name in dict.fromkeys(writes) if name not in BINDING.writes and name not in names)
     binding = Binding(BINDING.segment, (*BINDING.reads, *extra, *names), (*BINDING.writes, *changed, *names))
     return plan.StepExtension(binding, 'solve', state=tuple(state), static_config=((_VARIANTS, tuple(hooks)),),
-                              implementation=plan.Implementation(binding, _run, _build, _build, host=True))
+                              implementation=plan.Implementation(binding, _run, _build, _build, host=True,
+                                                                 host_trainium=True))
 
 
 def _run(model, data):
@@ -122,8 +125,8 @@ def _run(model, data):
 
 def _build(model, *args, **kwargs):
     names = ', '.join(name for _, name, _ in model.stat[_VARIANTS])
-    raise NotImplementedError(f'{names}: runs in the reference NoSlip schedule on the host (devices "cpu" and '
-                              '"simulator"); the noslip kernels have no such variant')
+    raise NotImplementedError(f'{names}: runs in the reference NoSlip schedule, a host stage of the step on '
+                              'every device; the noslip kernels have no such variant')
 
 
 def build(m, G=1):

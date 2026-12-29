@@ -104,7 +104,8 @@ def check(options, glue, names, *, settings=None, steps=2, exact=(), rows=False)
             else:
                 assert built == 0 and numpy >= 1, (name, built, numpy)
         for module in modules:
-            assert records[module] and all(args[0] == device for args, _, _ in records[module]), module.__name__
+            # the glue runs on the Sim's device ("trn" when tests.solver.wiring._trainium replays this on trainium)
+            assert records[module] and all(args[0] == sim._device for args, _, _ in records[module]), module.__name__
         calls[device] = sim, records, contact
     _, records, contact = calls['sim']
     for module in modules:

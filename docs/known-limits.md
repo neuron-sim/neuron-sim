@@ -111,11 +111,10 @@ is a way. The topic and guide pages give more detail.
 - With the RK4 integrator, a setting that replaces the solve (`ns.solver.Options(method="pgs")`, NoSlip,
   cone groups) raises when the step is planned.
 - Every PGS, TGS and NoSlip variant of `ns.solver.Options`, and every `Sleep` choice that adds a hook to the sleep
-  advance (`decision`, `wake`, `joints`, `source="noslip"`), runs inside the step in the host form of its stage
-  and is refused on trainium: the trainium step runs each stage as a resident program on the device batch, and
-  the launcher has no host stage. On `"simulator"` the variant's operators run their kernels inside the host
-  stage. The `Sleep` before terms (`supports`, `contacts`, `targets`, `gravity`) run on every device. The TGS
-  `load_steps` setting is the opposite: it runs on trainium only.
+  advance (`decision`, `wake`, `joints`, `source="noslip"`), runs inside the step in the host form of its stage:
+  the reference solve or sleep step runs on the host (on trainium as a host stage between the resident launches)
+  and only the variant's operators run their kernels. The TGS `load_steps` setting is the opposite: it runs in the
+  resident TGS plan, on trainium only, and is refused next to a TGS variant.
 - PGS and TGS fill `efc_force` with impulse / dt. TGS fills only the contact rows (normal and sliding) and
   the slide-limit rows; its spin and rolling rows stay zero. A `pgs_solve=...` hook leaves every row at zero
   and is refused next to touch, contact, force and torque sensors.
@@ -156,8 +155,7 @@ is a way. The topic and guide pages give more detail.
 - A sensor schedule (`ns.sensors.Options(delay=...)` or `interval=`) needs enabled sensors. Delays are
   rounded up to whole steps and must stay below 2048 steps.
 - A sensor schedule and batch views (`views=True`) cannot be attached together.
-- The operators on the raw readings (noise, drift, calibration, ... fields of `ns.sensors.Options`) are
-  refused on trainium; `writeback` is refused on the reference device.
+- `writeback` is refused on the reference device.
 - Tactile readings (`sim.query("tactile_taxels", ...)`) use the contacts of the last step or
   `sim.forward()`. Call `sim.forward()` after changing the state by hand.
 

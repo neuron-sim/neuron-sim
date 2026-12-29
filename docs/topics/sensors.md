@@ -230,10 +230,11 @@ runs the NKI kernels in the NKI simulator and `"trainium"` on a NeuronCore. See 
 - The model sensors, range scans (rangefinders), the schedule (`schedule`, `interval`, `delay`) and the batch
   views run inside the step on every device.
 - The operators on the raw readings (`imu_noise_process` and the other fields of that group, the decimator
-  and the clock randomization) run between the step's stages, on `"cpu"` and `"simulator"`: on `"cpu"` their
-  NumPy references, on `"simulator"` their kernels. On `"trainium"` attaching one raises `NotImplementedError`
-  naming them: they run in the host stage `sensor_terms` inside the step, and the trainium step runs each stage
-  as a resident program with no host stage.
+  and the clock randomization) run in the host stage `sensor_terms` inside the step, on every device: on `"cpu"`
+  their NumPy references, on `"simulator"` and `"trainium"` their kernels. On `"trainium"` the stage runs between
+  the resident launches: `sensor_raw`, `time` and the operators' state are copied off the resident batch and the
+  frame and the changed state are copied back before the schedule's launch samples it
+  ([host stages](../devices.md#host-stages-in-the-trainium-step)).
 - `writeback` is a kernel: it runs on `"simulator"` and `"trainium"`; on the reference device it raises
   `NotImplementedError`.
 - `tactile_taxels` runs its contact query on the Sim's own device; the binning into taxels is done on the
