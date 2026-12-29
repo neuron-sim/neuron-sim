@@ -114,7 +114,7 @@ def emit(cx, starts, ends):
     for tile in unused:
         cx.release(tile)
     tangent, length = _edges(cx, fields['position'], starts, ends, active)
-    inverse = emit_recip_or(cx, length, active, 0.)
+    inverse = emit_recip_or(cx, length, active, 0., exact=True)
     cx.release(length)
     valid = _conv.gather_static(cx, fields['hinge_enabled'], middle)
     for indices in (left, right):

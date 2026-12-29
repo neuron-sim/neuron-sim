@@ -10,7 +10,7 @@ import numpy as np
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.cable.core.cable_axial_force.kernel import _unit_and_length
 from neuron_sim.cable.core.cable_node_force import _runs
-from neuron_sim.primitives.prim_recip import emit_div
+from neuron_sim.primitives.prim_recip import emit_div_rounded
 from neuron_sim.primitives.prim_trig import emit_exp
 from neuron_sim.types import Binding, make_data_class
 
@@ -42,7 +42,7 @@ def _relax(cx, extension):
     """Evaluate 1-exp(-r) directly near zero to retain short-step increments."""
     fields = cx.fields
     history = fields['internal_extension']
-    ratio = emit_div(cx, fields['dt'], fields['relaxation_time'])
+    ratio = emit_div_rounded(cx, fields['dt'], fields['relaxation_time'], exact=True)
     exponent = cx.binary('neg', ratio)
     decay = emit_exp(cx, exponent)
     cx.release(exponent)

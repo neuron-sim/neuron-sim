@@ -189,6 +189,12 @@ release is made.
 
 ### Fixed
 
+- The cable step on `"trainium"` takes its quotients, reciprocals and reciprocal square roots from the exact
+  engine instructions instead of the Scalar-engine table with Newton steps, which is 1 to 2 ulp off on the chip
+  even for exact quotients: segment lengths and units (`cable_bending_geometry`, used by every cable kernel that
+  normalizes), the bending inverse length, the remesh and batch-state transfer weights (correctly rounded,
+  `emit_div_rounded`) and the viscoelastic `dt / relaxation_time`. The chip's cable trajectories stay closer to the
+  simulator's; simulator results may change in the last bit.
 - A free cable on `"trainium"` binds the rows of `Sim.reset` (only when its controls are no longer those of
   `Options`) and of a restore, `set_state`, fork or load with the current controls when that call runs, not in the
   next step: the resident step after a reset or a restore no longer reads the bound frame back from the device or
