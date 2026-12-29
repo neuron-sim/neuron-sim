@@ -1,14 +1,10 @@
 """Pixel-parallel raster consumer of resident, camera-space raster buckets."""
 
-from copy import copy
-from functools import cached_property
-
 import nki
 import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
-from neuron_sim.runtime import executor
 from neuron_sim.runtime.flags import counter_index
 from neuron_sim.runtime.layout_render import BIN_CAPACITY, FLAG_BITS, _hw
 from neuron_sim.runtime import conv as _conv
@@ -22,11 +18,6 @@ from neuron_sim.render.core.raster.static import BINDING as BINDING
 from neuron_sim.render.core.raster.static import candidates, check_supported, pixels
 from neuron_sim.render.core.render_mesh import make_render_mesh
 from neuron_sim.types import GeomType
-
-# The inputs of the raster kernel function, in order: the binding reads plus the camera tables of one camera
-# (``_RasterKernel.camera_tables``), with ``light_xdir``'s first light as ``light``.
-_PORTS = ('geom_xpos', 'geom_xmat', 'cam_xpos', 'cam_xmat', 'coordinates', 'pixel', 'xy', 'ones', 'light', 'flags',
-         'overflow_count')
 
 
 def _curve(cx, model, fields, world, kind, ids, depth, winner, normal):
@@ -264,24 +255,7 @@ def emit(cx, model, fields, *, frame_fields=None, pack=1, segment_size=6, bucket
 
 
 class _RasterKernel(_conv.Kernel):
-    """Pack a camera across frames; write back only valid pixels and real environments.
-
-    The leaf keeps the binding reads as ``reads`` and no ``input_names``: its kernel function takes the eleven
-    :data:`_PORTS`, so the resident step does not launch it but its adapter (``build_resident``). A standalone launch
-    names each argument by an input port (``executor.launch`` on trainium), so it launches :attr:`ports`.
-    """
-
-    @cached_property
-    def ports(self):
-        """This leaf with its kernel inputs named (``input_names`` = :data:`_PORTS`), for standalone launches."""
-        named = copy(self)
-        named.input_names = _PORTS
-        return named
-
-    def simulate_batch(self, *args):
-        """Launch this leaf once on the eleven :data:`_PORTS` (one camera of one frame group)."""
-        return executor.launch(self.ports, *args)
-
+    """Pack a camera across frames; write back only valid pixels and real environments."""
     def camera_tables(self, cam):
         tile_rays = self.directions[cam]
         values = (self.coordinates[cam], tile_rays.transpose(1, 0, 2)[:, None],
@@ -389,7 +363,8 @@ def _build(model, group, pack, segment, *, buckets_only=False):
     count = total
     if max(height, width) >= 64:
         count = next(size for size in range(segment, 0, -1) if total % size == 0)
-    names = _PORTS
+    names = ('geom_xpos', 'geom_xmat', 'cam_xpos', 'cam_xmat', 'coordinates', 'pixel', 'xy', 'ones', 'light',
+             'flags', 'overflow_count')
     sizes = ((max(1, model.ngeom), 3), (max(1, model.ngeom), 9), (1, 3), (1, 9), (count, 8), (count, 3),
              (2*count, 128), (1, 128), (1, 3), (1, 1), (1, 1))
     frames = group * pack

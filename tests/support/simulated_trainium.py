@@ -141,7 +141,7 @@ def _compile(kernel):
         output_tensors_info={name: _info(value) for name, value in zip(writes, result, strict=True)})
     shapes = {name: np.shape(value) for name, value in zip(writes, result, strict=True)}
     return _device._Executable((executable, sources, {name: name for name in writes}), kernel, shapes,
-                               isinstance(returned, tuple))
+                               isinstance(returned, tuple), sources.values())
 
 
 def _compile_leaf(step, specs):

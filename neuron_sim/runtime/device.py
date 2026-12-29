@@ -501,15 +501,18 @@ class _Executable(tuple):
     ``output_shapes`` maps output keys to the shapes the kernel declared for them (``{}`` when unknown). The
     loaded program reports its tensors with contiguous axes merged (a ``(128, 8, 1, 3)`` output as
     ``(1024, 3)``); the bytes are the same. ``returns_tuple`` is whether the kernel function returns a tuple
-    (None when unknown), as the compiler traced it: a function with one output may return a 1-tuple.
+    (None when unknown), as the compiler traced it: a function with one output may return a 1-tuple. ``ports`` are
+    the names a standalone launch gives its arguments, in the order of the kernel function's tensors
+    (:func:`_input_ports`; None when unknown).
     """
 
-    def __new__(cls, parts, kernel, output_shapes=None, returns_tuple=None):
+    def __new__(cls, parts, kernel, output_shapes=None, returns_tuple=None, ports=None):
         result = super().__new__(cls, parts)
         result.build_key = kernel.build_key
         result.sbuf_allocated = kernel.sbuf_allocated
         result.output_shapes = dict(output_shapes or {})
         result.returns_tuple = returns_tuple
+        result.ports = None if ports is None else tuple(ports)
         return result
 
 
@@ -517,15 +520,20 @@ def _input_ports(kernel, tensors):
     """The input port of ``kernel`` that names each tensor its kernel function takes (``tensors``, in order).
 
     A kernel's input ports are its ``input_names``, else its binding reads, one per tensor parameter of the kernel
-    function in the same order. A launch names its arguments by these ports, so a kernel function with more or
-    fewer tensors than ports is refused here, before anything is uploaded.
+    function in the same order. A leaf whose binding reads are not its kernel inputs leaves ``input_names`` unset
+    with another count (the raster leaf: its kernel also takes the camera tables; the resident step launches its
+    adapter ``build_resident`` instead): launched on its own it takes the kernel function's tensors in order, as
+    the simulator does, so its ports are the function's tensor parameters. ``input_names`` that name more or fewer
+    inputs than the function takes are refused here, with both lists, before anything is uploaded.
     """
-    reads = kernel.reads if kernel.input_names is None else kernel.input_names
     tensors = tuple(tensors)
+    if kernel.input_names is None:
+        reads = kernel.reads if len(kernel.reads) == len(tensors) else tensors
+    else:
+        reads = tuple(kernel.input_names)
     if len(tensors) != len(reads):
         raise ValueError(f'{kernel.segment}: the kernel function takes {len(tensors)} tensors '
-                         f'({", ".join(tensors)}), its input ports name {len(reads)} ({", ".join(reads)}); a '
-                         f'kernel whose inputs are not its binding reads names them in input_names')
+                         f'({", ".join(tensors)}), its input_names name {len(reads)} ({", ".join(reads)})')
     return dict(zip(tensors, reads, strict=True))
 
 
@@ -543,7 +551,8 @@ def _compile(kernel):
     if targets.keys() != model.output_tensors_info.keys():
         raise RuntimeError(f'{kernel.segment}: unexpected NEFF outputs')
     shapes = {spec.name: tuple(int(axis) for axis in spec.shape) for spec in compiled.output_specs}
-    return _Executable((model, sources, targets), kernel, shapes, bool(compiled.is_tuple_return))
+    return _Executable((model, sources, targets), kernel, shapes, bool(compiled.is_tuple_return),
+                       arguments.values())
 
 
 def _on_core(owner, executable, core):
