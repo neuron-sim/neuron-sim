@@ -5,7 +5,7 @@ import numpy as np
 from neuron_sim.runtime.layout_render import BIN_CAPACITY
 from neuron_sim.render.core.raster.static import candidates, check_supported, pixels
 from neuron_sim.render.core.raster_clip.static import make_raster_clip
-from neuron_sim.render.core.raster_setup.static import make_raster_tiles
+from neuron_sim.render.core.raster_setup.static import drawn_primitives, make_raster_tiles
 from neuron_sim.render.core.render_mesh import make_render_mesh
 from neuron_sim.render.core.raster_setup import reference as _raster_setup
 from neuron_sim.render.core.raster import reference as raster
@@ -26,7 +26,7 @@ def _setup(model, data, clip):
     normal = vertices.plane_normal
     parallel = np.all(normal[..., :2] == 0, axis=-1)
     plane = -vertices.plane_offset / np.where(parallel, normal[..., 2], 1)
-    mask &= np.concatenate((overlap, ~parallel | _inside(plane, clip)), axis=-1)
+    mask &= np.concatenate((overlap, ~parallel | _inside(plane, clip)), axis=-1) & drawn_primitives(model)
     constant = np.concatenate((np.where(lower == upper, lower, np.nan), np.where(parallel, plane, np.nan)), axis=-1)
     buckets = _raster_setup.bin(coef, mask, make_raster_tiles(model))
     return coef, mask, constant, buckets

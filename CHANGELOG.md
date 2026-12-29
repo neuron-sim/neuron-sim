@@ -9,6 +9,12 @@ release is made.
 
 ## [Unreleased]
 
+### Added
+
+- `prim_rsqrt.emit_rsqrt_rounded`: the correctly rounded float32 `1 / sqrt(x)`, the same bits on `"simulator"` and
+  `"trainium"` (122 Vector and 2 GpSimd instructions). `emit_rsqrt(exact=True)` stays as it was: within an ulp of
+  it, 13% of inputs an ulp off on trn2 and about a quarter on the simulator.
+
 ### Changed
 
 - On `"trainium"` a cloth with weight (the `cloth_mass_load` term, the default of `add_deformable`) builds its
@@ -31,6 +37,12 @@ release is made.
   gives each band of map rows only the triangles that can cover it, in chunks of a quarter of them, and returns
   only the depths. On the chip, two environments: 45 ms a step with 256-texel maps (was 180 ms under the same
   load) and 94 ms with 1024-texel maps (was 258 ms; the first step compiles in 112 s, was 383 s).
+- The raster bins only the primitives it draws as triangles or planes: the tessellation triangles of curved
+  geoms (spheres, capsules, ellipsoids, cylinders), which the pixel stage intersects exactly, no longer take a
+  tile's bucket slots. `raster_overflow` (`overflow_count`) and `RASTER_OVERFLOW` now count only those
+  primitives, on every device and with `clip`; a scene of curved geoms alone never overflows. Images are
+  unchanged. The quick start's frame runs 37 Vector instructions per pixel when no branch is taken, from 48, and
+  takes 0.89 s per 8 environments at (320, 240) on a trn2 chip, from 2.35 s.
 - `ns.GymBatch` takes `decimation=K` (default 1): one `step` writes the action once and makes `sim.step(K)`, so
   `ns.substeps(K)` can run the whole control interval as one device program; rewards, `elapsed_steps` and
   `max_episode_steps` count decisions. It takes `reset_policy=` (any `ns.reset` policy), used on explicit and
@@ -209,6 +221,12 @@ release is made.
 
 ### Fixed
 
+- Divisions through `prim_recip.emit_div_rounded` (capsule-capsule contact, `joint_state_delta`, sensor clock tick
+  times, PBD frame history, face orientation and compliance switch, `drive_dc_bus`, `drive_power_window`, cable
+  remesh and batch-state transfer weights, cable viscoelastic `dt / relaxation_time`) now give
+  float32 division's quotient bit for bit with NumPy on `"simulator"` and `"trainium"`, every sign, zero,
+  subnormal, infinite and overflowing case included (a NaN's sign and payload aside); the residual correction it
+  replaces was an ulp off for 12% of random quotients on trn2.
 - On `"trainium"` a step with a host stage (an actuation drive chain or PD law, a sensor term, a PGS, TGS or NoSlip
   variant, a sleep hook) takes 11 to 46 ms after its first step on a trn2 chip (median per test file), was 1.6 to
   1.9 s (up to 37 s for TGS variants): the stage's operators build a new kernel function on every call, and the

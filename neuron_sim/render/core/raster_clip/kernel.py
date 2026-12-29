@@ -177,7 +177,8 @@ def emit(cx, model, fields, *, image, span, batch):
             totals = [work.keep(setup._alloc(cx, 1, 1, nl.int32)) for _ in range(count)]
         else:
             buckets = [setup._state(cx) for _ in range(count)]
-        for first, geoms, table in setup._batches(mesh, batch):
+        seen = 0
+        for prims, geoms, table in setup._batches(mesh, batch, flat):
             packet = _packet(cx, fields, geoms, table)
             coef, valid = packet[:2]
             masks = []
@@ -196,15 +197,16 @@ def emit(cx, model, fields, *, image, span, batch):
                     cx.instructions['GpSimd'] += 1
                     cx.release(size)
                 else:
-                    setup._merge(cx, buckets[index], keep, key, coef, first)
+                    setup._merge(cx, buckets[index], keep, key, coef, prims, seen)
                 cx.release(key)
             if image:
                 for row, geom in enumerate(geoms):
-                    if flat[first + row]:
-                        local = mesh.tri_normal[first + row] if table is not None else (0., 0., 1.)
+                    if flat[prims[row]]:
+                        local = mesh.tri_normal[prims[row]] if table is not None else (0., 0., 1.)
                         _flat(cx, fields, state, rays, bounds, masks, packet, row, int(geom), local)
             for tile in (*packet, *masks):
                 cx.release(tile)
+            seen += len(geoms)
         if image:
             if curves:
                 _curves(cx, model, fields, state, rays, bounds, curves)

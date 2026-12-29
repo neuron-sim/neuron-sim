@@ -357,11 +357,12 @@ def test_tick_time_division_is_float32_division():
     not: on Trainium2 the table reciprocal put the chip-day r2 tick time two ulp from the simulator's."""
     import nki
 
-    from neuron_sim.sensors.models.sensor_clock_randomization import kernel as clocks
+    from neuron_sim.primitives import prim_recip
     from tests.primitives.test_prim_recip import program
 
     data, first = _division_inputs()
-    function, _ = program(lambda cx, source: clocks._divide(cx, source.cols(0), source.cols(1)), data.shape)
+    function, _ = program(lambda cx, source: prim_recip.emit_div_rounded(cx, source.cols(0), source.cols(1)),
+                          data.shape)
     got, = nki.simulate(function)(data)
     numerator, denominator = data[..., :1], data[..., 1:]
     expected = numerator / denominator

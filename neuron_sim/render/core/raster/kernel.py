@@ -356,8 +356,9 @@ def _pixel_tile(cx, model, fields, segment, offset, constants):
 def emit(cx, model, fields, *, frame_fields=None, pack=1, segment_size=6, buckets_only=False):
     """Consume original coefficients before the setup emitter localizes its borrowed slots."""
     mesh, runs = _flat_runs(model)
-    _, rank, _, curves = candidates(model)
-    constants = mesh, runs, curves, len(rank)
+    _, _, flat, curves = candidates(model)
+    # Buckets hold only the primitives the pixel stage draws (raster_setup.static.drawn_primitives).
+    constants = mesh, runs, curves, int(flat.sum())
 
     def consumer(context, segment):
         context.ops.append(('pixels', None, None, None))

@@ -13,8 +13,8 @@ from neuron_sim import assets
 _TEST_ASSETS = Path(os.environ.get("NEURON_SIM_TEST_ASSETS") or Path(__file__).resolve().parents[1] / "assets")
 
 
-def model(name, index=0):
-    """Compile a fresh model by name or XML path, relative to cwd or the shipped model folder."""
+def model_path(name, index=0):
+    """The XML file of a model by name or XML path, relative to cwd or the shipped model folder."""
     path = Path(name)
     if not path.is_file():
         root = assets.MODELS_DIR
@@ -24,7 +24,12 @@ def model(name, index=0):
             registry = json.loads((root / "index.json").read_text())
             paths = registry["models"].get(name)
             path = root / (paths[index] if paths is not None else registry["props"][name])
-    return mujoco.MjModel.from_xml_path(str(path))
+    return str(path)
+
+
+def model(name, index=0):
+    """Compile a fresh model by name or XML path, relative to cwd or the shipped model folder."""
+    return mujoco.MjModel.from_xml_path(model_path(name, index))
 
 
 def states(mjm, nenv, seed=0):

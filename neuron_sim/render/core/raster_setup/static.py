@@ -9,6 +9,10 @@ from typing import NamedTuple
 import numpy as np
 
 from neuron_sim.runtime.layout_render import _hw, calibrated, pinhole, screen_tiles
+from neuron_sim.render.core.render_mesh import make_render_mesh
+from neuron_sim.types import GeomType
+
+CURVED = (GeomType.SPHERE, GeomType.ELLIPSOID, GeomType.CAPSULE, GeomType.CYLINDER)
 
 
 class RasterTiles(NamedTuple):
@@ -63,3 +67,19 @@ def make_raster_tiles(m):
         return RasterTiles(corners, centers)
 
     return m.cache("raster_setup.tiles", build)
+
+
+def drawn_primitives(m):
+    """Cached read-only mask over the render mesh's primitives (its triangles, then its planes) that the pixel
+    stage draws: all but the tessellation triangles of curved geoms (``CURVED``), which it intersects exactly
+    instead. Binning considers these only, so a bucket's overflow (``raster_overflow``, RASTER_OVERFLOW) counts
+    only primitives that could have been drawn.
+    """
+    def build():
+        mesh = make_render_mesh(m)
+        geom = np.concatenate((mesh.tri_geom, mesh.plane_geom))
+        drawn = ~np.isin(m.geom_type[geom], CURVED)
+        drawn.setflags(write=False)
+        return drawn
+
+    return m.cache("raster_setup.drawn", build)
