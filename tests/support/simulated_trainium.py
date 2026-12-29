@@ -12,7 +12,8 @@ resident batch (which tensors it reads and writes) and that its results match th
 run: the compiler and the NeuronCore are left out, and the numbers are those of the NKI simulator.
 
 ``Runtime.executed`` lists the segment of every launch on the resident batch, ``Runtime.operators`` counts the
-standalone operator launches and ``Runtime.allocated`` the device allocations.
+standalone operator launches, ``Runtime.allocated`` the device allocations, ``Runtime.compiles`` every compile and
+``Runtime.recompiled()`` the kernels a trainium Sim compiled again after its first step.
 """
 
 from contextlib import ExitStack, contextmanager
@@ -74,6 +75,18 @@ class Runtime:
         self.executed = []
         self.operators = 0
         self.allocated = 0
+        self.compiles = []
+        self.step_compiles = {}
+
+    def recompiled(self):
+        """The kernels a trainium Sim compiled again in a step after its first: ``[(segment, shapes), ...]``.
+
+        A kernel of the same segment, shapes, dtypes and ports as one compiled before (by any Sim) compiled again, a
+        later step of the Sim: a build key that named a rebuilt kernel by its function object instead of its program
+        compiled (and on the chip loaded) the program again on every step (``executor.program_key``). A kernel of
+        new shapes (more contacts than before) compiles its own program, in any step."""
+        return [(signature[0], signature[1]) for _, steps in self.step_compiles.values() for made in steps[1:]
+                for signature, again in made if again]
 
     def from_numpy(self, array, name, core_id=0):
         return Tensor(np.array(array), name)
@@ -173,6 +186,7 @@ def trainium():
     from neuron_sim.runtime import device as _device
     from neuron_sim.runtime import executor, launcher
     from neuron_sim.runtime import resident_plan as _resident_plan
+    from neuron_sim.sim import Sim
 
     runtime = Runtime()
     standalone = executor._launch_on_device
@@ -187,14 +201,40 @@ def trainium():
         finally:
             del runtime.executed[resident:]
 
+    def signed(kernel):
+        """Record a compile of ``kernel``: its signature and whether one of that signature was compiled before."""
+        signature = (kernel.segment, tuple(map(tuple, kernel.shapes)), tuple(map(np.dtype, kernel.dtypes)),
+                     kernel.reads if kernel.input_names is None else kernel.input_names,
+                     kernel.writes if kernel.output_names is None else kernel.output_names)
+        runtime.compiles.append((signature, signature in {item for item, _ in runtime.compiles}))
+
+    def compiled(kernel):
+        signed(kernel)
+        return _compile(kernel)
+
+    def leaf(step, specs):
+        signed(step.kernel)
+        return _compile_leaf(step, specs)
+
+    stepped = Sim.step
+
+    def step(sim, *args, **kwargs):
+        """Keep the compiles of each step of a trainium Sim (``Runtime.recompiled``)."""
+        before = len(runtime.compiles)
+        try:
+            return stepped(sim, *args, **kwargs)
+        finally:
+            if sim._device == 'trn':
+                runtime.step_compiles.setdefault(id(sim), (sim, []))[1].append(runtime.compiles[before:])
+
     with TemporaryDirectory() as folder, ExitStack() as stack:
         node = Path(folder) / 'neuron0'
         node.touch()
         for target, name, value in (
                 (_device, '_DEVICE', node), (_device, '_runtime', lambda: (runtime, runtime)),
-                (_device, 'topology', lambda: dict(lnc=1, visible=1, cores_per_chip=8)),
-                (_device, '_compile', _compile), (_device, '_compile_neff', _no_toolchain),
-                (_resident_plan, '_compile', _compile_leaf),
+                (_device, 'topology', lambda: dict(lnc=1, visible=1, cores_per_chip=8)), (Sim, 'step', step),
+                (_device, '_compile', compiled), (_device, '_compile_neff', _no_toolchain),
+                (_resident_plan, '_compile', leaf),
                 (executor, '_launch_on_device', launch), (executor, '_COMPILED', {}), (launcher, '_recorder', None)):
             stack.enter_context(mock.patch.object(target, name, value))
         yield runtime

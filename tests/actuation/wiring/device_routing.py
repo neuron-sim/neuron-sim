@@ -268,6 +268,7 @@ def check_trainium(name, test, segments=None, steps=STEPS, **arguments):
     with trainium() as runtime:
         trn = _on_trainium(name, test, segments, sim, steps, **arguments)
     assert runtime.operators >= len(trn.launches), (runtime.operators, len(trn.launches))
+    assert not runtime.recompiled(), f'{name}: compiled again after the first step {runtime.recompiled()}'
     same(trn.records, sim.records, f'{name}: trainium against the simulator')
     return cpu, sim, trn
 

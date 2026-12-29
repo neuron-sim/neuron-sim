@@ -20,6 +20,10 @@ release is made.
 - The cloth-rigid link (`attach=` on a cloth) on `"trainium"` is measured on a chip: sheets of 12 x 12, 32 x 32 and
   64 x 64 vertices with a seam and of 5 x 5, 21 x 21 and 63 x 63 without one step as on cpu
   (`docs/known-limits.md`).
+- On `"trainium"` the batch camera skips, per 128-pixel tile, each batch of up to 8 curved geoms (spheres,
+  capsules, ellipsoids, cylinders) when no ray of the tile passes within a geom's bounding sphere: a run-time
+  branch around the batch's intersection and shading. The quick start's frame runs 48 Vector instructions per
+  pixel when no branch is taken, from 61; images are unchanged.
 - `ns.GymBatch` takes `decimation=K` (default 1): one `step` writes the action once and makes `sim.step(K)`, so
   `ns.substeps(K)` can run the whole control interval as one device program; rewards, `elapsed_steps` and
   `max_episode_steps` count decisions. It takes `reset_policy=` (any `ns.reset` policy), used on explicit and
@@ -198,6 +202,15 @@ release is made.
 
 ### Fixed
 
+- On `"trainium"` a step with a host stage (an actuation drive chain or PD law, a sensor term, a PGS, TGS or NoSlip
+  variant, a sleep hook) takes 11 to 46 ms after its first step on a trn2 chip (median per test file), was 1.6 to
+  1.9 s (up to 37 s for TGS variants): the stage's operators build a new kernel function on every call, and the
+  compiled program was keyed by that function object, so every step compiled and loaded the operator's program
+  again. A kernel's build key (`Kernel.build_key`) now names its function by what the trace reads (code, globals,
+  defaults, every closure value, the jit options), so a rebuilt kernel launches the program compiled for the first;
+  the same holds for the resident segments and leaves and the standalone `ns.ops` launches (every operator that
+  built per call, such as the PBD constraint operators, compiles once). A changed constant still compiles its own program; results are
+  unchanged.
 - `ops.run("pbd_tet_shear", ..., device="trainium")` compiles its kernel once per model (reference, tets, axis pairs,
   iterations) instead of once per call: each call built a new kernel function, which the executor compiled
   again, so a 96-tetrahedron box stepped 50 times compiled its 23,000-instruction kernel 50 times.

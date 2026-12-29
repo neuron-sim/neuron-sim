@@ -473,7 +473,14 @@ class Kernel:
 
     @property
     def build_key(self):
-        return (self.function, self.G, tuple(map(tuple, self.shapes)), tuple(map(np.dtype, self.dtypes)),
+        """The key of the compiled program: the kernel function by what its trace reads
+        (``executor.program_key``: a rebuilt function of the same code, closure values and options has the key of
+        the first), the shapes, dtypes, ports, compiler options and placements."""
+        program = vars(self).get('_program')
+        if program is None or program[0] is not self.function:
+            program = self.function, executor.program_key(self.function)
+            vars(self)['_program'] = program
+        return (program[1], self.G, tuple(map(tuple, self.shapes)), tuple(map(np.dtype, self.dtypes)),
                 self.reads if self.input_names is None else self.input_names,
                 self.writes if self.output_names is None else self.output_names,
                 _compiler_flags()[0], os.getenv('NKI_COMPILE_MODE'), _config.platform_target_override.value,

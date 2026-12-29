@@ -7,7 +7,9 @@ drawn by one launch per 128-row batch, so these checks bound what that launch do
 
 - the pixel stage's static Vector instructions per pixel (349 before the normal lookup, which picked a flat
   primitive's normal with one masked copy per primitive: 1191 of them per 128-pixel tile in the hand);
-- the overflow replay, which draws every flat primitive again, sits in a run-time branch;
+- the overflow replay, which draws every flat primitive again, sits in a run-time branch, and so does each
+  batch of curved geoms, skipped when no ray of the tile passes near one (349 to 48 Vector instructions per
+  pixel when no branch is taken);
 - a Sim of 16 environments draws 2 packs of 8 frames per launch, not the 16 packs of a full batch.
 
 The images of the changed program are checked against the reference on the simulator.
@@ -46,8 +48,14 @@ def test_quick_start_frame_cost():
     leaf = raster.build(model)
     pixels = 320 * 240
     assert leaf.instructions['Vector'] / pixels <= 140
-    branches = [instruction for instruction in _ops(model, leaf) if instruction[0] == 'when']
-    assert branches and all(any(op == 'outer' for op, *_ in body) for *_, body in branches)
+    # A tile whose frames did not overflow and see no curved geom near its rays skips the run-time branches.
+    assert (leaf.instructions['Vector'] - leaf.branched['Vector']) / pixels <= 50
+    ops = _ops(model, leaf)
+    replays = [instruction for instruction in ops if instruction[0] == 'when']
+    assert replays and all(any(op == 'outer' for op, *_ in body) for *_, body in replays)
+    curves = [instruction for instruction in ops if instruction[0] == 'when_any']
+    batches = sum(-(-len(group) // 8) for _, group in raster.candidates(model)[3])
+    assert batches and len(curves) == batches * leaf.window_tiles
 
     assert device._live_rows(SimpleNamespace(nenv=16, global_size=0)) == 16
     assert device._live_rows(SimpleNamespace(nenv=3, global_size=17)) == 17
