@@ -37,6 +37,12 @@ release is made.
   gives each band of map rows only the triangles that can cover it, in chunks of a quarter of them, and returns
   only the depths. On the chip, two environments: 45 ms a step with 256-texel maps (was 180 ms under the same
   load) and 94 ms with 1024-texel maps (was 258 ms; the first step compiles in 112 s, was 383 s).
+- Point-light shadow maps and the fitted cascades (`cascade={'fit': 'stable'}` or `'union'`) run faster on
+  `"trainium"`, with the same images and fields on every device: a band of a point light's cube face takes only the
+  triangles in front of the face that can cover it (a triangle crossing the light's plane went to every band), the
+  receiver queries of the host shadow step trace all tiles of pixels at once per light, and the cascade-fit kernels
+  are built once. On the chip, two environments, 64 x 48: point light with 1024-texel maps 214 ms a step (was 516
+  ms under the same load), stable fit 133 ms (was 396 ms), union fit 160 ms (was 420 ms).
 - The raster bins only the primitives it draws as triangles or planes: the tessellation triangles of curved
   geoms (spheres, capsules, ellipsoids, cylinders), which the pixel stage intersects exactly, no longer take a
   tile's bucket slots. `raster_overflow` (`overflow_count`) and `RASTER_OVERFLOW` now count only those

@@ -150,7 +150,7 @@ def depth_maps(model, tri, view, projection, near, far, size, route):
     bands = -(-size // rows)
     lines = centers(size, size)[1]
     rows_y = lines[np.minimum(np.arange(bands)[:, None] * rows + np.arange(rows), size - 1)]
-    cover = _covers(tri, view, projection, rows_y[:, 0], rows_y[:, -1], size)
+    cover = _covers(tri, view, projection, near, rows_y[:, 0], rows_y[:, -1], size)
     # partitions: (environment, light, band) with its covering triangles in chunks; padding is not valid
     pairs, faces = np.nonzero(cover.reshape(-1, ntri))
     counts = np.bincount(pairs, minlength=nenv * nlight * bands)
@@ -185,10 +185,107 @@ def depth_maps(model, tri, view, projection, near, far, size, route):
     return depth.reshape(nenv, nlight, bands * rows, size)[:, :, :size]
 
 
-def _covers(tri, view, projection, top, bottom, size):
+def _covers(tri, view, projection, near, top, bottom, size):
     """(E,L,B,T): whether triangle T can cover a texel of band B of light L's map, whose texel centres run from
     ``top`` to ``bottom`` (B,) in y. False only where shadow_depth_pass's float32 coverage test fails on every
     texel of the band.
+
+    What the kernel covers. With the corners' clip-space (x, y, w) ``c_k``, edges ``e_k = c_(k+1) x c_(k+2)``
+    oriented by the sign of ``det = c_0 . e_0``, a texel ``p = (px, py, 1)`` takes ``e_k . p = b_k |det| / h_w``,
+    ``b_k`` the barycentrics of the point X of the triangle's plane that projects to p and ``h_w`` its w. All three
+    are at least 0 only where X is in the triangle and in front (``h_w > 0``); the interpolated near distance
+    ``sum e_k . p (d_k - near)`` is ``|det| (d_X - near) / h_w``, at least 0 only where X is at least ``near``
+    deep. So the kernel covers the projection of the triangle clipped to depth ``>= near``: a convex polygon.
+
+    float32. An edge function is off by at most ``1e-6 * M_i * M_j`` at a texel (``M`` a corner's largest
+    clip-coordinate magnitude ``|P| |V| |corner|``; the products, the corners' rounding and the sum over |px|,
+    |py| <= 1); each edge is moved out by ``1e-4 * M_i * M_j``. The near distance is off by far less than the
+    clipping slack ``max(near / 2, 1e-4 * span)``. The orientation is right when ``|det|`` is above 1e-4 of the
+    product of the corners' lengths (its error is below 1e-6 of it).
+
+    The polygon is the triangle's three moved edges and, when the clipping cuts it, the line of the triangle at
+    the clipping depth; its y span is that of the pairwise intersections of the lines that satisfy all of them,
+    widened by two texels; one whose x span, so widened, misses the map's texel centres covers nothing, as does one
+    entirely behind the clipping depth. A triangle is taken in every band when an input is not finite, the
+    determinant is at most its bound, the clipping line's points are not clearly in front (w), or the polygon is
+    unbounded or has no corner. The result is also limited by :func:`_ahead`, the bound for triangles wholly in
+    front of the light: each is a superset of the bands the kernel covers, so both are.
+    """
+    tri, view, projection, near = (np.asarray(value, np.float64) for value in (tri, view, projection, near))
+    corners = np.concatenate((tri, np.ones((*tri.shape[:-1], 1))), -1)
+    local = np.einsum('elij,etkj->eltki', view, corners)
+    clip = np.einsum('elij,eltkj->eltki', projection, local)[..., [0, 1, 3]]
+    magnitude = np.einsum('elij,eltkj->eltki', np.abs(projection),
+                          np.einsum('elij,etkj->eltki', np.abs(view), np.abs(corners)))[..., [0, 1, 3]].max(-1)
+    with np.errstate(all='ignore'):
+        nxt, far = [1, 2, 0], [2, 0, 1]
+        edges = np.cross(clip[..., nxt, :], clip[..., far, :])
+        det = np.einsum('...i,...i', clip[..., 0, :], edges[..., 0, :])
+        edges = edges * np.sign(det)[..., None, None]
+        oriented = np.abs(det) > 1e-4 * np.linalg.norm(clip, axis=-1).prod(-1)
+        lines = edges.copy()
+        lines[..., 2] += 1e-4 * magnitude[..., nxt] * magnitude[..., far]
+        # clipping to depth near - slack
+        depth = -local[..., 2]
+        lower = near[:, :, None, None]
+        slack = np.maximum(lower / 2, 1e-4 * (np.abs(depth - lower).max(-1, keepdims=True) + np.abs(lower)))
+        ahead = depth - (lower - slack)
+        front = ahead >= 0
+        cross = front != front[..., nxt]
+        t = ahead / (ahead - ahead[..., nxt])
+        points = local + t[..., None] * (local[..., nxt, :] - local)
+        cut = np.einsum('elij,eltkj->eltki', projection, points)[..., [0, 1, 3]]
+        cuts = cross.sum(-1) == 2
+        ends = np.where(cross[..., None], cut, np.nan)
+        first = np.where(cross[..., 0, None], ends[..., 0, :],
+                         np.where(cross[..., 1, None], ends[..., 1, :], ends[..., 2, :]))
+        last = np.where(cross[..., 2, None], ends[..., 2, :],
+                        np.where(cross[..., 1, None], ends[..., 1, :], ends[..., 0, :]))
+        clear = ~cuts | ((first[..., 2] > 1e-6 * np.abs(first).max(-1)) & (last[..., 2] > 1e-6 * np.abs(last).max(-1)))
+        a, b = first[..., :2] / first[..., 2:], last[..., :2] / last[..., 2:]
+        cutline = np.stack((a[..., 1] - b[..., 1], b[..., 0] - a[..., 0], a[..., 0] * b[..., 1] - a[..., 1] * b[..., 0]),
+                           -1)
+        inner = np.where(front[..., None], clip, 0).sum(-2) / np.maximum(front.sum(-1), 1)[..., None]
+        inner = inner[..., :2] / inner[..., 2:]
+        side = np.sign(np.einsum('...i,...i', cutline[..., :2], inner) + cutline[..., 2])
+        cutline = np.where(cuts[..., None], cutline * side[..., None], [0., 0., 1.])
+        lines = np.concatenate((lines, cutline[..., None, :]), -2)          # (E,L,T,4,3)
+        # pairwise intersections that satisfy every line
+        i, j = np.triu_indices(4, 1)
+        li, lj = lines[..., i, :], lines[..., j, :]
+        solve = li[..., 0] * lj[..., 1] - li[..., 1] * lj[..., 0]
+        px = (li[..., 1] * lj[..., 2] - li[..., 2] * lj[..., 1]) / solve
+        py = (li[..., 2] * lj[..., 0] - li[..., 0] * lj[..., 2]) / solve
+        value = (lines[..., None, :, 0] * px[..., None] + lines[..., None, :, 1] * py[..., None]
+                 + lines[..., None, :, 2])
+        scale = np.abs(lines).sum(-1)[..., None, :] * (1 + np.abs(px) + np.abs(py))[..., None]
+        feasible = (np.isfinite(px) & np.isfinite(py) & (solve != 0)
+                    & (value >= -1e-9 * scale).all(-1))
+        low = np.where(feasible, py, np.inf).min(-1) - 4. / size
+        high = np.where(feasible, py, -np.inf).max(-1) + 4. / size
+        edge = (size - 1) / size + 4. / size      # the outermost texel centres' x, and two texels
+        beside = (np.where(feasible, px, -np.inf).max(-1) < -edge) | (np.where(feasible, px, np.inf).min(-1) > edge)
+        # bounded: the lines' normals leave no half-turn empty
+        normal = lines[..., :2]
+        present = np.abs(normal).sum(-1) > 0
+        angle = np.sort(np.where(present, np.arctan2(normal[..., 1], normal[..., 0]), np.inf), -1)
+        count = present.sum(-1)
+        wrapped = np.where(np.arange(4) == (count - 1)[..., None], angle[..., :1] + 2 * np.pi,
+                           np.concatenate((angle[..., 1:], angle[..., :1]), -1))
+        gaps = np.where(np.arange(4) < count[..., None], wrapped - angle, 0)
+        bounded = (count >= 3) & (gaps.max(-1) < np.pi - 1e-9)
+        sure = (oriented & clear & ((bounded & feasible.any(-1)) | ~front.any(-1))
+                & np.isfinite(clip).all((-2, -1)) & np.isfinite(magnitude).all(-1) & np.isfinite(local).all((-2, -1))
+                & np.isfinite(near)[:, :, None])
+        empty = ~front.any(-1) | beside
+    inside = (high[:, :, None] >= np.asarray(bottom)[:, None]) & (low[:, :, None] <= np.asarray(top)[:, None])
+    return _ahead(tri, view, projection, top, bottom, size) & (~sure[:, :, None] | (inside & ~empty[:, :, None]))
+
+
+def _ahead(tri, view, projection, top, bottom, size):
+    """(E,L,B,T): as :func:`_covers`, from the y span of a triangle with every corner in front of the light, whose
+    margins are tighter than the clipped span's (the profile scene's sun and spot light at 1024 texels: 3.64
+    triangles a band with both, 3.73 with the clipped span alone, 5% more Vector instructions in the depth pass).
 
     The kernel covers a texel where the three edge functions of the triangle's clip-space (x, y, w) corners are
     all at least 0. For a triangle with its corners in front of the light (w > 0) the exact set is the triangle in

@@ -54,12 +54,21 @@ def shadow_visibility(m, d, pnt, geomid, valid, *, light_xpos=None, light_xdir=N
     nearest = length if positional else np.full(shape, np.inf, dtype=d.dtype)
     blocker = np.full(shape, -1, dtype=np.int32)
     for index in range(m.ngeom):
-        group = (np.arange(m.ngeom) != index).astype(m.geom_group.dtype)
-        selected = replace(m, arrays={**m.arrays, "geom_group": group})
-        dist, hit = ray(selected, d, pnt, vec, geomgroup=(1, 0, 0, 0, 0, 0))
+        dist, hit = ray(_excluding(m, index), d, pnt, vec, geomgroup=(1, 0, 0, 0, 0, 0))
         closer = trace & (geomid != index) & (dist > 0) & (dist < nearest)
         nearest = np.where(closer, dist, nearest)
         blocker = np.where(closer, hit, blocker)
 
     visible = (active if positional else trace) & (blocker == -1)
     return ShadowVisibility(visible, np.where(blocker >= 0, nearest, -1), blocker)
+
+
+def _excluding(m, index):
+    """``m`` with every geom but ``index`` in group 0, kept on ``m``: building a Model normalizes all of its arrays
+    (about 1 ms), and the ray groups are kept on the model built (2026-12-29 chip profile: the fitted-cascade
+    shadow step spent 190 of its 409 ms a step building these per query)."""
+    def build():
+        group = (np.arange(m.ngeom) != index).astype(m.geom_group.dtype)
+        return replace(m, arrays={**m.arrays, "geom_group": group})
+
+    return m.cache((__name__, 'excluding', index), build)

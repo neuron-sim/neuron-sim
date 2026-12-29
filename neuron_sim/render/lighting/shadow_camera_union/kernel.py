@@ -51,7 +51,7 @@ def bind(corners, light_xdir, resolution, valid=True, *, clip_bounds=None):
     data = _Data(envs, np.float32, corners, direction, size, valid, limits,
                  np.zeros(box, np.float32), np.zeros(box, np.float32), np.zeros((envs, levels, 4, 4), np.float32),
                  np.zeros_like(valid), np.zeros((envs, levels), bool))
-    return Model(Option(), dict(cameras=cameras, levels=levels), {}, {}, np.float32), data
+    return _model(cameras, levels), data
 
 
 def _basis(cx):
@@ -183,6 +183,18 @@ def _execute(slots, ops):
                                engine=nisa.vector_engine)
         else:
             shadow_filter._execute(slots, (instruction,))
+
+
+_MODELS = {}
+
+
+def _model(cameras, levels):
+    """The static model of ``cameras`` x ``levels`` tiles, one object per shape: the kernel is kept on it, so a
+    step does not build it again (2026-12-29 chip profile: 9 ms a step with the stable fit)."""
+    key = cameras, levels
+    if key not in _MODELS:
+        _MODELS[key] = Model(Option(), dict(cameras=cameras, levels=levels), {}, {}, np.float32)
+    return _MODELS[key]
 
 
 def build(m: Model, G=1):
