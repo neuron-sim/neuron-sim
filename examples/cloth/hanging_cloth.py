@@ -37,7 +37,8 @@ from neuron_sim import deformables as nd
 DEVICES = ('cpu', 'simulator', 'trainium')
 
 SIZE = 0.5             # sheet side, m (11 x 11 vertices)
-TRAINIUM_SIZE = 0.2    # sheet side on trainium, m (5 x 5 vertices: the cloth program keeps an environment per partition)
+# On trainium the cloth program keeps an environment per partition, so the sheet is smaller there.
+TRAINIUM_SIZE = 0.2    # sheet side on trainium, m (5 x 5 vertices)
 HEIGHT = 1.0           # start height of the flat sheet, m
 SPACING = 0.05         # triangle edge length, m
 DT = 1e-3              # time step, s
