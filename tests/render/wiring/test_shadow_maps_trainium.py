@@ -4,7 +4,7 @@ default shadow_size, so the maps ran as NumPy references on the host on cpu and 
 
 The maps now run as kernels at any shadow_size (``render.wiring.shadow_taps``). On trainium a step with a shadow map
 runs the shadow step on the host between the resident segments (``step_shadow.declare(..., device='trn')``,
-``Implementation.resident_host``): the simulator's local plan, its pose, ray, map and shading kernels launched on the
+``Implementation.host_trainium``): the simulator's local plan, its pose, ray, map and shading kernels launched on the
 NeuronCore; with clip planes or a fitted cascade its host form, as on the simulator. spotlight='shadow_map' and the
 projector_light term launch their map kernels from the lighting pass on the host and the term.
 

@@ -5,7 +5,9 @@ one partition raised ``CapacityError`` at the first step on the simulator, from 
 On the simulator the tables of the operators' own wiring tests attach (they fit); a table grown past a partition
 raises ``CapacityError`` at attach naming the option, with the bytes per partition the step's build gives: with the
 check switched off the same Sim raises at its first step with the same number. cpu takes the large tables (the
-NumPy references have no such limit).
+NumPy references have no such limit). Without the NKI toolchain (faked missing, so on any machine) a simulator Sim
+attaches the tables, as it attaches everything else, and its first step raises ``ops.ToolchainMissing`` (2026-12-28:
+the attach raised a bare ModuleNotFoundError from the kernel runtime's import of nki).
 """
 
 import re
@@ -14,8 +16,10 @@ from unittest import mock
 import numpy as np
 import pytest
 
+from neuron_sim import ops
 from neuron_sim.render.wiring import capacity
 from neuron_sim.sim import Sim
+from tests.api.test_first_errors import _without
 from tests.render.wiring import test_host_passes_on_device as cases
 from tests.render.wiring.test_light_profile import PROFILE
 from tests.render.wiring.test_material_atlas import TABLES as ATLAS_TABLES
@@ -117,3 +121,24 @@ def test_the_attach_check_gives_the_step_build_numbers(name):
 def test_cpu_takes_large_tables(name):
     scene, options, _ = _large(name)
     Sim(scene, 2, 'cpu').attach(options)
+
+
+@pytest.mark.parametrize('name', ['material_atlas', 'light_profile'])
+def test_without_the_toolchain_attach_defers_to_the_step(monkeypatch, name):
+    """No nki: the check builds nothing and attach passes, for a table that fits and for one that does not; the
+    first step raises ToolchainMissing with the install command, as a simulator Sim without the toolchain does."""
+    _without(monkeypatch, 'nki')
+    for scene, options in (cases.CASES[name][0], _large(name)[:2]):
+        sim = Sim(scene, 2, 'simulator')
+        sim.attach(options)
+        with pytest.raises(ops.ToolchainMissing, match=r'pip install "\.\[simulator\]"'):
+            sim.step()
+
+
+def test_a_missing_module_outside_the_toolchain_still_raises(monkeypatch):
+    """Only a missing toolchain package skips the check: a broken kernel runtime still raises at attach."""
+    monkeypatch.setitem(__import__('sys').modules, 'neuron_sim.runtime.conv', None)
+    (scene, options), _, _ = cases.CASES['material_atlas']
+    with pytest.raises(ModuleNotFoundError) as caught:
+        Sim(scene, 2, 'simulator').attach(options)
+    assert not isinstance(caught.value, ops.ToolchainMissing)

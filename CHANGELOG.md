@@ -102,6 +102,10 @@ release is made.
   `tests/chip/<topic>/test_wiring_on_device.py` have not run yet.
 ### Fixed
 
+- Without the NKI toolchain, attaching render Options with a table (`light_profiles`, `decals`, `texture_tables`)
+  to a `"simulator"` Sim raised a bare `ModuleNotFoundError` from the attach-time capacity check. The options now
+  attach, as every other selection does without the toolchain, and the first step raises `ns.ops.ToolchainMissing`
+  with the install command.
 - On `"simulator"` a step whose declared implementation builds a plan of kernels (`conv.LocalPlan`) stopped at the
   first `sim.step()` with "kernel binding mismatch": the cloth-rigid link with `variant='cloth_wet_anchor'`, the
   cable-rigid link with `slider` and every PBD `advance=` variant. The launcher now runs the plan and its kernels on

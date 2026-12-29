@@ -131,8 +131,8 @@ rows of 12 triangles fit a partition, at 2048 10. The map forms are unchanged (s
 bytes); so are the default programs (no shadow map): their instruction counts are those of main.
 
 On trainium the shadow step with a map, clip or a fitted cascade runs on the host between the resident segments
-(`step_shadow.declare(..., device='trn')`, `Implementation.resident_host`, the precedent of
-`launcher._run_host_pass`): the simulator's local plan, its kernels launched on the NeuronCore as standalone
+(`step_shadow.declare(..., device='trn')`, `Implementation.host_trainium`, run by
+`launcher._run_host_stage`): the simulator's local plan, its kernels launched on the NeuronCore as standalone
 launches. spotlight='shadow_map' and the projector_light term launch from the lighting pass on the host and the
 term. Every refusal of `Options` on trainium for these is gone (tests/render/wiring/test_shadow_maps_trainium.py,
 11 cases bit for bit like the simulator; chip rerun tests/chip/render/test_shadow_maps_resident.py, not yet run).

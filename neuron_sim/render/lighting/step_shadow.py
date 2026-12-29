@@ -5,7 +5,7 @@ covers comes from the map (``neuron_sim.render.wiring.shadow_maps``), the rest f
 simulator the step's local plan launches the pose, ray and shading kernels and the map kernels: shadow_depth_pass
 in bands of map rows and the lookups on tiles of pixels with the texels they read (``render.wiring.shadow_taps``),
 so maps of any ``shadow_size`` fit on-chip memory. On trainium a step with a shadow map runs that local plan on the
-host between the resident segments (``Implementation.resident_host``), its kernels launched on the NeuronCore
+host between the resident segments (``Implementation.host_trainium``), its kernels launched on the NeuronCore
 (``declare(..., device='trn')``).
 
 Both backend roles of this step are provided by this adapter, not by the existing
@@ -104,7 +104,7 @@ def declare(items, *, host=False, device=None):
     reads the body records of that pass, so cameras and lights that track a centre of mass are posed from the
     same centres of mass as the step uses. ``host`` runs the item with its references on the host (devices
     "simulator" and "trainium" with clip planes or a fitted cascade, ``Options._host_shadow``). ``device='trn'``
-    (shadow maps on trainium) runs the item on the host between the resident segments (``resident_host``): its
+    (shadow maps on trainium) runs the item on the host between the resident segments (``host_trainium``): its
     host form with ``host``, else the local plan of :func:`build` with every leaf launched on the NeuronCore.
 
     Raises
@@ -130,7 +130,7 @@ def declare(items, *, host=False, device=None):
     if device == 'trn':
         run_trn = run_host if host else partial(_run_launched, build=build_host)
         item = replace(item, implementation=plan.Implementation(item.binding, run_trn, build_host, host=True,
-                                                                resident_host=True))
+                                                                host_trainium=True))
     elif host:
         item = replace(item, implementation=plan.Implementation(item.binding, run_host, build_host, host=True))
     return item
@@ -138,7 +138,7 @@ def declare(items, *, host=False, device=None):
 
 def _run_launched(model, data, *, build):
     """The local plan ``build(model)`` on ``data`` with every leaf launched as a standalone kernel launch on the
-    NeuronCore (the step's host form on trainium, ``Implementation.resident_host``)."""
+    NeuronCore (the step's host form on trainium, ``Implementation.host_trainium``)."""
     from neuron_sim.runtime import executor
 
     model = model.cast(np.float32)
