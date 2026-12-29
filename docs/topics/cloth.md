@@ -124,8 +124,7 @@ The cloth topic has no queries. The full list, with the status of each operator:
   `membrane='tension_field'` runs the `cloth_orthotropic` kernel with `tension_field=True`, which relaxes the
   stress as `cloth_tension_field` does before the forces.
 - `cloth_restart` runs on every device.
-- The cloth-rigid link behind `attach=` runs on all three devices; on trainium only for a cloth with a seam (see
-  Limits).
+- The cloth-rigid link behind `attach=` runs on all three devices, with or without seams (see Limits).
 
 ## Examples
 
@@ -148,7 +147,8 @@ The cloth topic has no queries. The full list, with the status of each operator:
 - The cloth restore kernel is one kernel for sheets of up to 21 x 21 vertices; a larger sheet runs as a
   sequence of leaf kernels, checked to 64 x 64.
 - The cloth-rigid link on trainium takes sheets of up to 64 x 64 vertices, with or without seams, so a sheet from
-  `add_deformable` with `attach=` runs on every device.
+  `add_deformable` with `attach=` runs on every device. On a chip (2026-12-29) sheets of 12 x 12, 32 x 32 and
+  64 x 64 vertices with a seam and of 5 x 5, 21 x 21 and 63 x 63 without one stepped as on cpu.
 - `attach=` puts every cloth body of the scene on the cloth-rigid link, which has no weight term: every cloth
   body then needs `weight=False` or zero gravity.
 - Positions of a body can be set on trainium only, for a cloth advanced alone; velocities cannot be set.
