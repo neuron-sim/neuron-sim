@@ -9,7 +9,6 @@ import nki.language as nl
 import numpy as np
 
 from neuron_sim.runtime import conv as _conv
-from neuron_sim.primitives import prim_recip
 from neuron_sim.types import Binding
 
 BINDING = Binding('sensor_clock_randomization', ('frame',), ('updated', 'events'))
@@ -41,6 +40,80 @@ def _floor(cx, value):
     cx.issue('copy', integer, safe)
     rounded = op('copy', integer)
     return cx.select(small, op('sub', rounded, op('greater', rounded, safe)), value)
+
+
+def _split(op, value):
+    """Veltkamp split: ``value = high + low`` exactly, each half 12 significant bits, so products of halves are
+    exact in float32."""
+    scaled = op('scale', value, 4097.)
+    high = op('sub', scaled, op('sub', scaled, value))
+    return high, op('sub', value, high)
+
+
+def _residual(op, numerator, quotient, denominator, halves):
+    """``numerator - quotient * denominator``, exact for a faithful quotient (within an ulp of the true one).
+
+    Dekker's product gives ``quotient * denominator = product + error`` exactly; ``numerator - product`` is exact
+    (Sterbenz: the two are within a factor of two) and so is the final difference: a faithful quotient's residual is
+    a float32 (under 2**24 units of ulp(quotient) * ulp(denominator)). For a quotient 1.5 ulp off it may round once,
+    in its last bit."""
+    high, low = _split(op, quotient)
+    other_high, other_low = halves
+    product = op('mul', quotient, denominator)
+    error = op('sub', op('mul', high, other_high), product)
+    for left, right in ((high, other_low), (low, other_high), (low, other_low)):
+        error = op('add', error, op('mul', left, right))
+    return op('sub', op('sub', numerator, product), error)
+
+
+def _divide(cx, numerator, denominator):
+    """``numerator / denominator`` rounded as float32 division rounds it, on every device.
+
+    ``prim_recip.emit_div`` multiplies by a reciprocal. On Trainium2 that is the Scalar-engine table and one Newton
+    step, 1 to 2 ulp off; the NKI simulator's is correctly rounded but the product still rounds twice, an ulp from
+    the quotient in about a quarter of cases. ``last_sim`` subtracts ``age / speed`` from the step's end and
+    cancels (0.002 - 0.0015), so one ulp of a quotient is two of the tick time: on chip day r2 the chip read
+    0.00049810135, the simulator 0.00049810146, the reference 0.00049810135. Here every operation is a Vector-engine
+    reciprocal (correctly rounded on Trainium2 and in the simulator), add, subtract, multiply or compare, each
+    exactly rounded, and the result is the correctly rounded quotient, the reference's:
+
+    1. ``q = numerator * (1 / denominator)``, within 1.5 ulp.
+    2. One correction with the residual (:func:`_residual`, rounded at most in its last bit) leaves ``q`` within
+       half an ulp and a few 2**-24 ulp of the quotient: faithful.
+    3. The true quotient lies past the midpoint between ``q`` and its neighbour toward it exactly when the exact
+       residual exceeds half that ulp times the denominator (a power-of-two scaling, exact); no quotient of two
+       float32 values is a midpoint, so the comparison decides, and ``q`` moves one ulp (half an ulp's step below a
+       power of two).
+
+    Domain: numerator >= 0 and a positive normal denominator whose quotient's ulp times the denominator stays
+    normal (phase / frequency and age / rate here); a zero numerator gives zero.
+    """
+    scratch = []
+
+    def op(*arguments):
+        scratch.append(cx.binary(*arguments))
+        return scratch[-1]
+
+    reciprocal = op('recip_exact', denominator)
+    halves = _split(op, denominator)
+    quotient = op('mul', numerator, reciprocal)
+    for check in range(2):
+        residual = _residual(op, numerator, quotient, denominator, halves)
+        if check == 0:
+            quotient = op('add', quotient, op('mul', residual, reciprocal))
+    power = op('mask_bits', quotient, 0x7F800000)        # 2**exponent of the (nonnegative) quotient
+    up_step = op('scale', power, 2.**-23)
+    below = op('offset', op('scale', op('greater', quotient, power), .5), .5)   # 1/2 at a power of two, else 1
+    down_step = op('mul', up_step, below)
+    up_half = op('mul', op('scale', up_step, .5), denominator)
+    down_half = op('mul', up_half, below)
+    up = op('greater', residual, up_half)
+    down = op('greater', op('neg', residual), down_half)
+    quotient = op('add', quotient, op('mul', up, up_step))
+    quotient = op('sub', quotient, op('mul', down, down_step))
+    for tile in scratch[:-1]:
+        cx.release(tile)
+    return quotient
 
 
 def _advance_sequence(cx, previous, redraw, count, output):
@@ -88,8 +161,8 @@ def emit(cx, groups):
     count = _floor(cx, cycles)
     phase = cx.select(active, op('sub', cycles, count), phase)
     due = op('ge', count, 1.)
-    age = prim_recip.emit_div(cx, phase, hz)
-    stamp = op('sub', op('add', start, duration), prim_recip.emit_div(cx, age, speed))
+    age = _divide(cx, phase, hz)
+    stamp = op('sub', op('add', start, duration), _divide(cx, age, speed))
     updated = cx.temp(frame.shape[0], 11)
     for index, value in enumerate((local, speed, phase)):
         cx.issue('copy', updated.cols(index), value)

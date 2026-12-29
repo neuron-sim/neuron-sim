@@ -200,6 +200,12 @@ release is made.
   GpSimd inverse square root, as the reference and the simulator do. The table reciprocal was 1 to 2 ulp off. Where
   a warm-start seed nearly collapses a free rigid row before the sweeps take its direction, that put the chip 2.2
   single-value bounds from the float32 reference.
+- `sensors.Options(sensor_clock_randomization=...)`: the tick times (`sensor_clock_last_local`,
+  `sensor_clock_last_sim`) on `"simulator"` and `"trainium"` are now bit for bit the reference's. The kernel
+  divided with a reciprocal product (on Trainium2 the 1 to 2 ulp table reciprocal), and `last_sim`'s subtraction
+  from the step's end doubles an ulp: on chip day r2 the simulator read 0.00049810146 where the chip and the
+  reference read 0.00049810135. It now divides correctly rounded (exact residuals and a midpoint test), the same on
+  every device.
 - A calibrated camera (MJCF `sensorsize` with `focalpixel="120 60"`, for example) was drawn with one pixel pitch
   from its vertical field of view, so a `camprojection` keypoint, which uses both focal lengths as MuJoCo does,
   landed on background (a sphere's centre projected to column 94, drawn at columns 76 to 81). The raster camera
