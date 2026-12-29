@@ -6,14 +6,7 @@ import numpy as np
 
 from neuron_sim.pbd.chains.pbd_curve_stitch.reference import pbd_curve_stitch
 from neuron_sim.pbd.core.pbd_velocity_recovery.reference import pbd_velocity_recovery
-
-
-class ZipHistory(NamedTuple):
-    reverse: bool
-    endpoints: np.ndarray
-    weights: np.ndarray
-    closure: np.ndarray
-    multiplier: np.ndarray
+from neuron_sim.pbd.chains.pbd_zip_front.static import ZipHistory as ZipHistory
 
 
 class ZipFront(NamedTuple):

@@ -40,9 +40,9 @@ ALL = ("cpu", "simulator", "trainium")        # the public names Sim.device give
 HOST = ("cpu", "simulator")
 KIND_DEVICES = {
     materials.MpmElastic: ("mpm", ALL),
-    materials.MpmLiquid: ("mpm", HOST),
-    materials.MpmPlastic: ("mpm", HOST),
-    materials.MpmSand: ("mpm", HOST),
+    materials.MpmLiquid: ("mpm", ALL),
+    materials.MpmPlastic: ("mpm", ALL),
+    materials.MpmSand: ("mpm", ALL),
     materials.SphLiquid: ("sph", ALL),
     materials.FemElastic: ("fem", ALL),
     materials.FemPlastic: ("fem", HOST),
@@ -236,8 +236,8 @@ def test_devices_are_the_names_sim_device_gives():
         assert set(cls.devices) <= set(LONG_NAMES.values())
 
 
-def test_cloth_weight_runs_on_the_host_devices():
-    assert materials.Cloth.weight_devices == HOST
+def test_cloth_weight_runs_on_every_device():
+    assert materials.Cloth.weight_devices == ALL
 
 
 def test_kind_materials_keys_and_defaults_first():

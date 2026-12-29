@@ -53,7 +53,7 @@ def entry(timestep, position, original_position, velocity, inv_mass, valid, enab
         value = np.asarray(value)
         return on_device(device, value.astype(start.dtype) if value.dtype.kind == 'f' else value)
 
-    history = ops.reference('pbd_mass_transfer', 'TransferHistory')(
+    history = ops.locate('pbd_mass_transfer', 'static').TransferHistory(
         dev(step)[()], endpoints, dev(rest_length), dev(compliance), dev(clean['history_inv_mass']),
         clean['history_valid'], dev(clean['history_multiplier']))
     result = ops.run('pbd_mass_transfer', timestep=dev(step)[()], position=dev(start), velocity=dev(carry),

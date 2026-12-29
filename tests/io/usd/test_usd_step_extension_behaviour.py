@@ -176,11 +176,13 @@ def test_metre_limits_and_frame_identity(device):
     np.testing.assert_array_equal(model.jnt_axis, [[0, 0, 1], [0, 1, 0]])
 
 
-def test_sim_fixed_only_rejected_before_dispatch():
+@DEVICES
+def test_sim_fixed_only_steps(device):
     text = BASE + 'def PhysicsFixedJoint "Fix" {rel physics:body1=</Ball>}'
     assert compile_usd(text).nv == 0
-    with pytest.raises(NotImplementedError, match='moving degree'):
-        load_usd(text, device='sim')
+    sim = load_usd(text, device=device)
+    sim.step(2)
+    assert np.isfinite(sim.read('xpos')['xpos']).all()
 
 
 @DEVICES

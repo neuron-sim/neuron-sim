@@ -199,7 +199,7 @@ The `**options` of `add_deformable`. Any other keyword is refused with the list 
 | sph | `smoothing` | `2.0` | Support radius in particle spacings; must be above 1. |
 | sph | `step` | `None` | SPH step: `None` picks it by size (cpu warns when it switches); `"all-pairs"` or `"cell-sorted"` forces one. |
 | fem, pbd | `tetrahedralizer` | `"voxel"` | `"voxel"`, `"tetgen"` or `"tetwild"`. |
-| cloth | `weight` | `True` | Apply the scene gravity to the cloth (a host term; see Materials and devices). |
+| cloth | `weight` | `True` | Apply the scene gravity to the cloth (the `cloth_mass_load` term, on the Sim's device). |
 | cable | `max_stretch` | `0.0` | Strain the cable may stretch beyond its rest length. |
 
 ## Materials and devices
@@ -208,14 +208,17 @@ Materials are small frozen dataclasses in SI units, checked when they are made: 
 real number, a negative value, a zero where a positive value is needed, or a Poisson ratio outside `[0, 0.5)`
 raises `SceneError`. Each class has three class attributes: `kind`, `devices` and `model` (a short name used in
 messages). `devices` holds the device names as `Sim.device` gives them, so `sim.device in
-nd.MpmLiquid.devices` asks whether a material runs on a Sim's device.
+nd.MpmLiquid.devices` asks whether a material runs on a Sim's device. `MpmLiquid`, `MpmPlastic` and `MpmSand` run
+the host MPM advance with their stress model, whose stages launch their kernels on the simulator and trainium;
+their frame keeps one environment per SBUF partition (the wide, bricked and streamed steps for large scenes are
+`MpmElastic`'s).
 
 | Class | Kind | Model | Devices |
 |---|---|---|---|
 | `ns.deformables.MpmElastic` (default) | mpm | Saint Venant-Kirchhoff | cpu, simulator, trainium |
-| `ns.deformables.MpmLiquid` | mpm | compressible Newtonian fluid | cpu, simulator |
-| `ns.deformables.MpmPlastic` | mpm | small-strain J2 plasticity, deviatoric only | cpu, simulator |
-| `ns.deformables.MpmSand` | mpm | cohesionless Drucker-Prager with a tension cutoff | cpu, simulator |
+| `ns.deformables.MpmLiquid` | mpm | compressible Newtonian fluid | cpu, simulator, trainium |
+| `ns.deformables.MpmPlastic` | mpm | small-strain J2 plasticity, deviatoric only | cpu, simulator, trainium |
+| `ns.deformables.MpmSand` | mpm | cohesionless Drucker-Prager with a tension cutoff | cpu, simulator, trainium |
 | `ns.deformables.SphLiquid` (default) | sph | weakly compressible liquid, linear equation of state | cpu, simulator, trainium |
 | `ns.deformables.FemElastic` (default) | fem | Saint Venant-Kirchhoff with material damping | cpu, simulator, trainium |
 | `ns.deformables.FemPlastic` | fem | small-strain J2 plasticity (history advance) | cpu, simulator |
@@ -223,7 +226,7 @@ nd.MpmLiquid.devices` asks whether a material runs on a Sim's device.
 | `ns.deformables.PbdElastic` (default) | pbd | distance rows along the tetrahedron edges | cpu, simulator, trainium |
 | `ns.deformables.PbdCloth` | pbd | edge, triangle-area and bending distance rows | cpu, simulator, trainium |
 | `ns.deformables.PbdParticles` | pbd | free particles, no rows | cpu, simulator, trainium |
-| `ns.deformables.Cloth` (default) | cloth | StVK membrane, hinge bending, air drag | cpu, simulator, trainium; with weight: cpu, simulator (`weight_devices`) |
+| `ns.deformables.Cloth` (default) | cloth | StVK membrane, hinge bending, air drag | cpu, simulator, trainium (with or without weight) |
 | `ns.deformables.Cable` (default) | cable | axial spring-damper, hinge bending, relaxing branch | simulator, trainium |
 
 The fields and defaults of each class:
@@ -430,7 +433,6 @@ Run from the repository root:
 - PBD, FEM, cloth and cable bodies have no contact with the ground or with rigid geoms; they meet rigid bodies
   only through `attach=`.
 - Cloth and cable run in float32 only. A cable has no cpu step.
-- Cloth with weight runs on cpu and the simulator only (`weight=False` on trainium).
 - `FemPlastic` and `FemViscoelastic` get no gravity (a warning says so) and run on cpu and the simulator.
 - PBD `attach=` is refused on trainium.
 - Attachment anchors and the MPM contact and SPH boundary tables are set up from the scene's initial pose.

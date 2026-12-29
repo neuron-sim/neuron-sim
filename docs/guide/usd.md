@@ -77,8 +77,7 @@ How the stage becomes a model:
   largest finite value of the Sim dtype, so that the step never multiplies an infinity by zero. A limit
   that the dtype cannot represent raises `InvalidArgumentError`.
 - The model uses the CG solver with 10 iterations and 4 line-search steps, and islands off.
-- `ns.usd.load` on the simulator or trainium needs at least one moving degree of freedom
-  (`UnsupportedModelError` otherwise).
+- `ns.usd.load` takes a stage without a moving degree of freedom (every body fixed) on every device.
 
 ### What raises
 

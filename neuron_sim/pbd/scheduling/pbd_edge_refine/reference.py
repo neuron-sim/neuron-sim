@@ -5,27 +5,8 @@ from typing import NamedTuple
 import numpy as np
 
 from neuron_sim.pbd.scheduling.pbd_dynamic_topology.reference import EdgeHistory, _migrate, pbd_dynamic_topology
-
-
-class Chain(NamedTuple):
-    position: np.ndarray
-    velocity: np.ndarray
-    acceleration: np.ndarray
-    inv_mass: np.ndarray
-    valid: np.ndarray
-    endpoints: np.ndarray
-    edge_id: np.ndarray
-    rest_length: np.ndarray
-    compliance: np.ndarray
-    constraint_valid: np.ndarray
-
-
-class Refinement(NamedTuple):
-    parent_slot: np.ndarray
-    ratio: np.ndarray
-    mass_share: np.ndarray
-    child_id: np.ndarray
-    enabled: np.ndarray
+from neuron_sim.pbd.scheduling.pbd_edge_refine.static import Chain as Chain
+from neuron_sim.pbd.scheduling.pbd_edge_refine.static import Refinement as Refinement
 
 
 class RefineStep(NamedTuple):

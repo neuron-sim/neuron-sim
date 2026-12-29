@@ -15,12 +15,14 @@ Outputs go to ``--out``: ``summary.json`` with the free edge drop and the centro
 step, the movement of the pinned vertices and the spread between environments.
 
 The weight of the cloth is the ``cloth_mass_load`` term, which runs on the Sim's device: its NumPy reference on
-``--device cpu`` (the default), its kernel on ``--device simulator`` (which needs the AWS Neuron toolchain).
-``add_deformable`` accepts a cloth with weight on those two devices only (``Cloth.weight_devices``), so the
-script has no trainium run. The cloth has no contact with anything.
+``--device cpu`` (the default), its kernel on ``--device simulator`` (which needs the AWS Neuron toolchain) and on
+``--device trainium``, where the resident cloth program takes its force. That program keeps the cloth state of
+one environment in one SBUF partition, so on trainium the sheet is 0.2 m (5 x 5 vertices) instead of 0.5 m
+(11 x 11 vertices). The cloth has no contact with anything.
 
     python examples/cloth/hanging_cloth.py
     python examples/cloth/hanging_cloth.py --device simulator --nenv 2 --steps 2000
+    python examples/cloth/hanging_cloth.py --device trainium --nenv 2 --steps 2000
 """
 
 import argparse
@@ -32,9 +34,10 @@ import numpy as np
 import neuron_sim as ns
 from neuron_sim import deformables as nd
 
-DEVICES = ('cpu', 'simulator')
+DEVICES = ('cpu', 'simulator', 'trainium')
 
-SIZE = 0.5             # sheet side, m
+SIZE = 0.5             # sheet side, m (11 x 11 vertices)
+TRAINIUM_SIZE = 0.2    # sheet side on trainium, m (5 x 5 vertices: the cloth program keeps an environment per partition)
 HEIGHT = 1.0           # start height of the flat sheet, m
 SPACING = 0.05         # triangle edge length, m
 DT = 1e-3              # time step, s
@@ -65,16 +68,17 @@ def main(argv=None):
     out.mkdir(parents=True, exist_ok=True)
 
     # 1. One sheet pinned along its +y edge, then the Sim.
-    edge = SIZE / 2 - 1e-6                                      # just inside the pinned edge, y = +SIZE / 2
+    size = TRAINIUM_SIZE if args.device == 'trainium' else SIZE
+    edge = size / 2 - 1e-6                                      # just inside the pinned edge, y = +size / 2
     scene = ns.Scene(dt=DT)
     sheet = scene.add_deformable(
-        'cloth', nd.Sheet((SIZE, SIZE)), name='sheet',
+        'cloth', nd.Sheet((size, size)), name='sheet',
         material=nd.Cloth(youngs_modulus=50.0, bending_stiffness=1e-6, areal_density=0.2, damping=1e-3),
         pos=(0.0, 0.0, HEIGHT), resolution=SPACING,
         pin=lambda points: points[:, 1] > edge)                 # every vertex on the +y edge
     rest = sheet.rest_positions                                 # (count, 3), world, as built
     free = rest[:, 1] < -edge                                   # the opposite edge
-    mass = sheet.material.areal_density * SIZE * SIZE
+    mass = sheet.material.areal_density * size * size
     print(f'{sheet.count} vertices, {len(sheet.faces)} triangles, {int(sheet.pinned.sum())} pinned, '
           f'mass {mass:.3f} kg')
 

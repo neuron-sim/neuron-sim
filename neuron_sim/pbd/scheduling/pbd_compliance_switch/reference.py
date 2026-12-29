@@ -3,10 +3,9 @@
 import numpy as np
 
 from neuron_sim.pbd.scheduling.pbd_frame_history.reference import FrameHistory, FrameStep, _bindings, pbd_frame_history
-
-KEEP_FORCE = 0
-RESET = 1
-DISABLE = 2
+from neuron_sim.pbd.scheduling.pbd_compliance_switch.static import DISABLE as DISABLE
+from neuron_sim.pbd.scheduling.pbd_compliance_switch.static import KEEP_FORCE as KEEP_FORCE
+from neuron_sim.pbd.scheduling.pbd_compliance_switch.static import RESET as RESET
 
 
 def _force_history(history, ids, keep, compliance):

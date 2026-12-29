@@ -17,7 +17,7 @@ def entry(sim, position, velocity, inv_mass, valid, enabled, constraint_valid, c
         return {'velocity': velocity, 'constraint_valid': constraint_valid, 'history_valid': history_valid,
                 'multiplier': multiplier, 'released': released}
     endpoints = sim.solver('pbd').options.plan.endpoints('distance')
-    history = ops.reference('pbd_frame_history', 'FrameHistory')(
+    history = ops.locate('pbd_frame_history', 'static').FrameHistory(
         history_timestep.reshape(-1)[0], constraint_id, endpoints, rest_length, compliance, history_valid, multiplier)
     result = ops.run('pbd_release_energy', position=position, velocity=velocity, inv_mass=inv_mass, valid=valid,
                      constraint_valid=constraint_valid, history=history, release=release, released=released,

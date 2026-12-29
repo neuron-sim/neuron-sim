@@ -34,7 +34,8 @@ x = sheet.get_positions()             # (4, sheet.count, 3)
 
 `device="cpu"` is the reference device (`"reference"` is also accepted). The cloth keyword of
 `add_deformable` is `weight` (default `True`): with it the scene gravity acts through the `cloth_mass_load`
-term, which runs on cpu and the simulator only. Pass `weight=False` for a weightless cloth on trainium. All
+term, which runs on the Sim's device (on trainium the cloth program takes its force). Pass `weight=False` for a
+weightless cloth. All
 cloth bodies of a scene form one cloth model and share its stiffness, bending and drag values; `areal_density`
 may differ. See [Deformable bodies](../guide/deformables.md).
 
@@ -125,9 +126,9 @@ The cloth topic has no queries. The full list, with the status of each operator:
 
 ## Examples
 
-- `examples/cloth/hanging_cloth.py`: a square cloth pinned along one edge swings down. It runs on cpu and the
-  simulator, the devices on which `add_deformable` accepts a cloth with weight (the `cloth_mass_load` term, which
-  runs its kernel on the simulator). Run `python examples/cloth/hanging_cloth.py`.
+- `examples/cloth/hanging_cloth.py`: a square cloth pinned along one edge swings down under the
+  `cloth_mass_load` term, on cpu, the simulator and trainium (on trainium a 5 x 5 vertex sheet: the cloth program
+  keeps an environment per SBUF partition). Run `python examples/cloth/hanging_cloth.py`.
 
 ## Limits
 
@@ -135,7 +136,8 @@ The cloth topic has no queries. The full list, with the status of each operator:
 - Float32 only: a float64 scene with cloth is refused.
 - The step is explicit: a stiff or finely meshed cloth needs a small time step (about
   `edge length / sqrt(youngs_modulus / areal_density)` or less).
-- Weight needs cpu or the simulator; on trainium use `weight=False`.
+- On trainium the cloth program keeps the state of one environment in one SBUF partition: a 5 x 5 vertex sheet
+  fits, a 6 x 6 one is refused at the first step (`CapacityError`; measured on the NKI simulator).
 - `attach=` puts every cloth body of the scene on the cloth-rigid link, which has no weight term: every cloth
   body then needs `weight=False` or zero gravity.
 - Positions of a body can be set on trainium only, for a cloth advanced alone; velocities cannot be set.

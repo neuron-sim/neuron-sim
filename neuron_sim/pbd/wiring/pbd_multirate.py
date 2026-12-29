@@ -12,7 +12,7 @@ HISTORY = ('rate_id', 'rate_rest', 'rate_scale', 'rate_multiplier')
 def _groups(state, rows, inputs):
     """The plan's distance rows, then the volume group of ``inputs`` when given, as rate groups."""
     plan, data = state.plan, state.data
-    group = ops.reference('pbd_multirate', 'RateGroup')
+    group = ops.locate('pbd_multirate', 'static').RateGroup
     dtype = data['position'].dtype
     period, phase = tuple(inputs['period']), tuple(inputs['phase'])
     groups = [group(plan.endpoints('distance'), data['distance_rest'], data['distance_compliance'],

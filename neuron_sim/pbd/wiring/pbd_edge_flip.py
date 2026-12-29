@@ -26,7 +26,7 @@ def entry(timestep, position, original_position, velocity, inv_mass, valid, enab
         value = np.asarray(value)
         return on_device(device, value.astype(start.dtype) if value.dtype.kind == 'f' else value)
 
-    previous = ops.reference('pbd_dynamic_topology', 'EdgeHistory')(history_id, history_endpoints,
+    previous = ops.locate('pbd_dynamic_topology', 'static').EdgeHistory(history_id, history_endpoints,
                                                                     dev(history_multiplier))
     result = ops.run('pbd_edge_flip', timestep=dev(step)[()], position=dev(start), velocity=dev(carry),
                      acceleration=dev(acceleration), inv_mass=dev(inv_mass), material=dev(material),

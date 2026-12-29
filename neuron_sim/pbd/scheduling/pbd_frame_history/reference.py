@@ -6,16 +6,7 @@ import numpy as np
 
 from neuron_sim.pbd.core.pbd_predict.reference import pbd_predict
 from neuron_sim.pbd.core.pbd_velocity_recovery.reference import pbd_velocity_recovery
-
-
-class FrameHistory(NamedTuple):
-    timestep: np.floating
-    constraint_id: np.ndarray
-    endpoints: np.ndarray
-    rest_length: np.ndarray
-    compliance: np.ndarray
-    valid: np.ndarray
-    multiplier: np.ndarray
+from neuron_sim.pbd.scheduling.pbd_frame_history.static import FrameHistory as FrameHistory
 
 
 class FrameStep(NamedTuple):

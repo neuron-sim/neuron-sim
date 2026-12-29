@@ -675,6 +675,4 @@ def load_usd(source, nenv=1, device='reference', dtype=np.float32):
     # The same dtype rule as Sim: None is float32, anything else but float32 or float64 is InvalidTypeError.
     dtype = _real_dtype(dtype)
     model = compile_for(source, dtype)
-    if not model.nv and device in ('sim', 'trn'):
-        raise NotImplementedError('the NKI step requires at least one moving degree of freedom')
     return Sim(model, nenv=nenv, device=device, dtype=dtype)

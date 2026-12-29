@@ -6,12 +6,7 @@ import numpy as np
 
 from neuron_sim.pbd.core.pbd_predict.reference import pbd_predict
 from neuron_sim.pbd.core.pbd_velocity_recovery.reference import pbd_velocity_recovery
-
-
-class EdgeHistory(NamedTuple):
-    edge_id: np.ndarray
-    endpoints: np.ndarray
-    multiplier: np.ndarray
+from neuron_sim.pbd.scheduling.pbd_dynamic_topology.static import EdgeHistory as EdgeHistory
 
 
 class DynamicTopologyStep(NamedTuple):

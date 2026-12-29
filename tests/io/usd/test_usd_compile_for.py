@@ -94,9 +94,33 @@ def test_load_usd_uses_compile_for(dtype):
     np.testing.assert_array_equal(sim._model.jnt_range, compile_for(ONE_SIDED, dtype).jnt_range)
 
 
-def test_load_usd_keeps_the_moving_dof_check():
+def _fixed_only(device):
+    sim = load_usd(FIXED_ONLY, nenv=2, device=device)
+    sim.step(3)
+    return sim.read('time', 'xpos', 'xquat')
+
+
+def fixed_stage(device):
+    """Three steps of a stage whose only body is fixed (nv 0) on ``device`` against cpu: the time bit for bit, the
+    body poses within 16 float32 eps of 1 + |cpu| (the kinematics kernel's bound)."""
     assert compile_for(FIXED_ONLY, np.float32).nv == 0
-    with pytest.raises(NotImplementedError, match='moving degree'):
-        load_usd(FIXED_ONLY, device='sim')
-    with pytest.raises(NotImplementedError, match='moving degree'):
-        load_usd(FIXED_ONLY, device='simulator')
+    want, got = _fixed_only('cpu'), _fixed_only(device)
+    np.testing.assert_array_equal(got['time'], want['time'])
+    for name in ('xpos', 'xquat'):
+        bound = 16 * np.finfo(np.float32).eps * (1 + np.abs(want[name].astype(float)))
+        assert (np.abs(got[name].astype(float) - want[name]) <= bound).all(), name
+
+
+@pytest.mark.simulator
+@pytest.mark.parametrize('device', ['simulator', 'trainium'])
+def test_load_usd_steps_a_stage_without_a_moving_dof(device):
+    """load_usd refused a stage without a moving degree of freedom on the kernel devices until 2026-12-28 ('the NKI
+    step requires at least one moving degree of freedom'), though the step runs without one. trainium runs on
+    tests.support.simulated_trainium (its launches in the NKI simulator); tests/chip/io/test_usd_fixed_stage.py
+    runs it on a NeuronCore."""
+    from contextlib import nullcontext
+
+    from tests.support.simulated_trainium import trainium
+
+    with trainium() if device == 'trainium' else nullcontext():
+        fixed_stage(device)

@@ -42,7 +42,7 @@ def entry(timestep, position, original_position, velocity, inv_mass, valid, enab
         value = np.asarray(value)
         return on_device(device, value.astype(start.dtype) if value.dtype.kind == 'f' else value)
 
-    history = ops.reference('pbd_travelling_mass', 'LoadHistory')(history_nodes, dev(clean['history_shares']))
+    history = ops.locate('pbd_travelling_mass', 'static').LoadHistory(history_nodes, dev(clean['history_shares']))
     result = ops.run('pbd_travelling_mass', timestep=dev(step)[()], position=dev(start), velocity=dev(carry),
                      acceleration=dev(acceleration), mass=dev(clean['mass']), fixed=held_fixed, valid=held,
                      path=path, arc_length=dev(arc_length), load_mass=dev(load_mass), load_valid=load_valid,

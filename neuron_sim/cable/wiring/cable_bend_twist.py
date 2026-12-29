@@ -23,7 +23,7 @@ def run(sim, device, stiffness, rest_strain=0):
         stored = solver.read('cable_material')['cable_material']
         material = solver.remap(stored, solver.bound_ids(), snapshot['node_id'], np.zeros_like(stored))
     else:
-        material = _frames.directors(snapshot, groups, position.dtype)
+        material = _frames.directors(snapshot, groups, position.dtype, device)
     grid = position.shape[:-1]
     out = {}
     for group in groups:

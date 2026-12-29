@@ -24,12 +24,12 @@ def advance(state, rows, inputs, carried, device):
     history = None
     active = data['history_valid']
     if active.any():
-        record = ops.reference('pbd_frame_history', 'FrameHistory')
+        record = ops.locate('pbd_frame_history', 'static').FrameHistory
         duration = data['history_timestep'][active.any(axis=1)][0]
         history = record(duration, data['distance_id'], endpoints, on_device(device, data['distance_rest']),
                          on_device(device, data['history_compliance']), active,
                          on_device(device, data['history_multiplier']))
-    keep = (active & data['distance_valid'] & (policy == ops.reference('pbd_compliance_switch', 'KEEP_FORCE'))
+    keep = (active & data['distance_valid'] & (policy == ops.locate('pbd_compliance_switch', 'static').KEEP_FORCE)
             & data['valid'][:, endpoints].all(axis=-1))
     material = data['history_compliance'].copy()
     material[keep] = compliance[keep]

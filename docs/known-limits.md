@@ -170,10 +170,11 @@ is a way. The topic and guide pages give more detail.
   Sim's controls at its first step on the simulator and the saved ones on trainium.
 - Only one deformable kind of a scene may couple or attach to rigid bodies: a Sim steps one coupling link.
 - An MPM body cannot be pinned, attached (`attach=`) or coupled (`couple=`) to rigid bodies. It meets only
-  the walls of its grid domain and the scene's ground planes. Only `MpmElastic` is listed for trainium;
-  `MpmLiquid`, `MpmPlastic` and `MpmSand` are listed for the reference device and the simulator (the stress
-  models they select run on trainium through `ns.mpm.Options`, in the host advance, but no material scene has
-  been built and stepped on trainium yet). `MpmPlastic` has no volumetric stiffness.
+  the walls of its grid domain and the scene's ground planes. `MpmLiquid`, `MpmPlastic` and `MpmSand` run the
+  host MPM advance on every device; on the simulator and trainium their frame keeps one environment per SBUF
+  partition, so they have no wide, bricked or streamed step for large scenes. Their trainium scenes are checked on
+  the NKI simulator (`tests/support/simulated_trainium.py`); the chip test has not run yet. `MpmPlastic` has no
+  volumetric stiffness.
 - On trainium a selected MPM stage (`ns.mpm.Options` `transfer`, `stress`, `grid_solve`, `gradient` or a force,
   velocity or particle term) runs the host advance between the resident segments: every step copies the MPM
   frame from the device and back, and each stage launches its kernel as a standalone operator. Checked on the
@@ -238,9 +239,12 @@ is a way. The topic and guide pages give more detail.
 - `FemPlastic` and `FemViscoelastic` run on the reference device and the simulator only. They get no gravity
   and no material damping, and cannot be mixed with `FemElastic` bodies. `FemPlastic` uses small strains, so a
   large rotation reads as strain.
-- Cloth runs in float32 only. A cloth with weight runs on the reference device and the simulator only
-  (`weight=False` on trainium), and `attach=` needs `weight=False`. Cloth positions can be set on trainium
-  only; velocities cannot be set. Cloth cannot tear.
+- Cloth runs in float32 only. `attach=` needs `weight=False`. Cloth positions can be set on trainium only;
+  velocities cannot be set. Cloth cannot tear.
+- On trainium the resident cloth program keeps the cloth state of one environment in one SBUF partition: a flat
+  sheet of 5 x 5 vertices fits, one of 6 x 6 is refused at the first step with `CapacityError` (measured with two
+  environments on the NKI simulator, with and without weight). A cloth with weight on trainium is checked on the
+  NKI simulator only; the chip test has not run yet.
 - Cables run in float32 only. A cable takes new positions and velocities only as a new frame target of its
   solver; the handle's `set_positions` and `set_velocities` raise.
 - Not available: corotated and Neo-Hookean materials (MPM and FEM), MPM snow and muscle, a position-based
@@ -372,8 +376,7 @@ See [Speed and benchmarks](guide/speed.md).
   their limits and force drives, collision groups that filter whole body pairs, and at most one physics scene.
   Meshes, physics materials, acceleration drives and collision groups that filter only part of a body pair
   are not read. The model uses the CG solver with islands disabled.
-- `ns.Scene` does not read USD; use `ns.Sim` or `ns.usd.load`. On the simulator and trainium a stage needs at
-  least one moving degree of freedom.
+- `ns.Scene` does not read USD; use `ns.Sim` or `ns.usd.load`.
 - The deformable readers other than `ns.usd.cable_materials` refuse composition, instancing, animation and
   transform operations. `tet_meshes`, `meshes` and `curves` return the stage's own units, and need
   `metersPerUnit` 1 when the stage gives it; a stage without it is read as authored by them and as

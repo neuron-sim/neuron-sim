@@ -212,9 +212,12 @@ def test_curved_shell_rests_in_its_shape():
 
 # ------------------------------------------------------------------------------------------------ refusals
 
-def test_weight_on_trainium_refused():
-    with pytest.raises(SceneError, match="weight=False"):
-        build_cloth.build([_body()], _context(device="trn"))
+def test_weight_on_trainium_builds_the_load_term():
+    """Until 2026-12-28 a cloth with weight was refused on trainium; the cloth solver takes the load term there
+    (tests/api/deformables/test_trainium_materials.py steps it)."""
+    on_cpu, = build_cloth.build([_body()], _context()).options
+    options, = build_cloth.build([_body()], _context(device="trn")).options
+    assert options.terms == on_cpu.terms and len(options.terms) == 1
     options, = build_cloth.build([_body(weight=False)], _context(device="trn")).options
     assert options.terms == ()
 

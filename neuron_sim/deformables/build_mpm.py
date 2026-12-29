@@ -37,8 +37,9 @@ Boundaries
     ground lies under them (``build`` warns when the ground lies below the domain).
 
 Materials
-    ``MpmElastic`` (the default; StVK, every device), ``MpmLiquid``, ``MpmPlastic`` and ``MpmSand`` (host
-    devices "cpu" and "simulator" only). All MPM bodies of a scene share one material class, because one
+    ``MpmElastic`` (the default; StVK, the fused MPM step), ``MpmLiquid``, ``MpmPlastic`` and ``MpmSand`` (the
+    host MPM advance with their stress model, whose stages launch their kernels on the simulator and trainium).
+    Every material runs on every device. All MPM bodies of a scene share one material class, because one
     Options carries one stress model; their values may differ per body.
 
 Size on the simulator and trainium
@@ -88,7 +89,8 @@ Size on the simulator and trainium
 
     :func:`numerics` and :func:`build` refuse a scene beyond the streamed step with the sizes and how to shrink
     them (a coarser resolution, a larger ``grid_spacing``, a tighter ``domain=``, fewer environments). cpu has no
-    such limit, and the host-only materials run on the host advance on the simulator.
+    such limit, and the liquid, plastic and sand materials run the host MPM advance (one environment per
+    partition) on the simulator and on trainium.
 
 Coupling with rigid bodies
     ``couple=`` is refused. The mpm-rigid coupling step of ``ns.coupling`` moves the particles force-free:
@@ -2022,9 +2024,10 @@ def _device_path(plan, context):
     scene too large for those takes the streamed step (``mpm_stream_step``): the same exchange over the 128
     partitions with the particles in HBM, when its grid and blocks fit SBUF (:func:`_stream_choice`). Every path
     past the first needs its environments in the HBM of a core (:func:`_stream_hbm_bytes`). Beyond that it raises
-    SceneError with the numbers. Host-only materials run on the host advance and cpu has no limit: ``"one"``.
+    SceneError with the numbers. The other materials (liquid, plastic, sand) run the host MPM advance, whose frame
+    keeps one environment per partition, and cpu has no limit: ``"one"``.
     """
-    if context.device not in _KERNEL_DEVICES or "trainium" not in plan.material.devices:
+    if context.device not in _KERNEL_DEVICES or plan.material is not materials.MpmElastic:
         return _Path("one", 1)
     count, shape, nplane = len(plan.points), tuple(plan.grid.shape), plan.boundary.count
     dtype = np.dtype(getattr(context, "dtype", np.float32))

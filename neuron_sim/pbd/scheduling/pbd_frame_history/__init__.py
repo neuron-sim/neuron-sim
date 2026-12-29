@@ -5,9 +5,9 @@ from neuron_sim.ops.operator import Operator
 OPERATOR = Operator(
     name="pbd_frame_history",
     summary="One resident prediction, history transfer, ordered XPBD solve and commit.",
-    reference=("FrameHistory", "FrameStep", "pbd_frame_history"),
+    reference=("FrameStep", "pbd_frame_history"),
     kernel=("build", "BINDING", "FrameHistory", "FrameStep", "emit", "pbd_frame_history"),
-    static=(),
+    static=("FrameHistory",),
     host=(),
     device_entry="pbd_frame_history",
     status="chip",

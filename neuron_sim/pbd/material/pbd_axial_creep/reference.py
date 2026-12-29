@@ -5,14 +5,7 @@ from typing import NamedTuple
 import numpy as np
 
 from neuron_sim.pbd.core.pbd_compliant_step.reference import pbd_compliant_step
-
-
-class AxialCreepHistory(NamedTuple):
-    material_id: np.ndarray
-    endpoints: np.ndarray
-    original_length: np.ndarray
-    rest_length: np.ndarray
-    accumulated_creep: np.ndarray
+from neuron_sim.pbd.material.pbd_axial_creep.static import AxialCreepHistory as AxialCreepHistory
 
 
 class AxialCreepStep(NamedTuple):

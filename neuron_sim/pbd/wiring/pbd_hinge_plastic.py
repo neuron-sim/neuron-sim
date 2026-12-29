@@ -17,7 +17,7 @@ def entry(timestep, position, original_position, velocity, inv_mass, valid, enab
         return {'position': position, 'velocity': velocity, 'active': active, 'angle': angle,
                 'plastic_rest_angle': plastic_rest_angle}
     step, start, carry, acceleration = continued(timestep, position, original_position)
-    history = ops.reference('pbd_hinge_plastic', 'HingeHistory')(
+    history = ops.locate('pbd_hinge_plastic', 'static').HingeHistory(
         np.broadcast_to(hinge_id, active.shape).copy(), hinges, active, angle, plastic_rest_angle)
     result = ops.run('pbd_hinge_plastic', timestep=step, position=start, velocity=carry, acceleration=acceleration,
                      inv_mass=inv_mass, valid=valid, hinges=hinges, hinge_id=hinge_id, history=history,

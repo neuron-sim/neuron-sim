@@ -5,16 +5,7 @@ from typing import NamedTuple
 import numpy as np
 
 from neuron_sim.pbd.scheduling.pbd_dynamic_topology.reference import EdgeHistory, pbd_dynamic_topology
-
-
-class ChainState(NamedTuple):
-    node_id: np.ndarray
-    position: np.ndarray
-    velocity: np.ndarray
-    mass: np.ndarray
-    rest_length: np.ndarray
-    compliance: np.ndarray
-    multiplier: np.ndarray
+from neuron_sim.pbd.chains.pbd_chain_collapse.static import ChainState as ChainState
 
 
 class CollapseStep(NamedTuple):
