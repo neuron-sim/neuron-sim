@@ -248,10 +248,12 @@ def centers(height, width):
 
 def _band(ntri, nlight, height, width, G, rows):
     """The band form: each partition renders ``rows`` map rows of its lights, whose texel-center y it reads from the
-    input ``band_y`` (rows,); the x of the ``width`` columns is a constant. ``depth`` and ``hit`` hold the band's
-    ``rows * width`` texels per light, row-major. The coverage, depth and ordering of every texel are those of the
-    map form: the same center coordinates (:func:`centers`) and the same per-texel operations, on tiles of at most
-    :data:`TILE` texels within one row."""
+    input ``band_y`` (rows,); the x of the ``width`` columns is a constant. ``depth`` holds the band's
+    ``rows * width`` texels per light, row-major, 1 where no triangle covers a texel; it is the only output (the
+    kernel's ``output_names``: ``hit`` is ``depth < 1`` and stays on chip, half the bytes a launch returns). The
+    coverage, depth and ordering of every texel are those of the map form: the same center coordinates
+    (:func:`centers`) and the same per-texel operations, on tiles of at most :data:`TILE` texels within one
+    row."""
     if type(rows) is not int or not 0 < rows <= height:
         raise ValueError(f'rows must be an integer in [1, {height}], not {rows!r}')
     size = rows * width
@@ -280,9 +282,9 @@ def _band(ntri, nlight, height, width, G, rows):
     if cx.slot_bytes > _conv.CAPACITY:
         raise _conv.CapacityError(f'{cx.slot_bytes} bytes/partition exceeds {_conv.CAPACITY}')
     shapes, dtypes, ops = tuple(cx.shapes), tuple(cx.dtypes), tuple(cx.ops)
-    outputs = tuple(cx.fields[name].slot for name in BINDING.writes)
+    depth_slot = cx.fields['depth'].slot
     column_slot = columns.slot
-    cx.instructions['DMA'] = len(layouts) + 1
+    cx.instructions['DMA'] = len(layouts)
 
     @nki.jit
     def raster(world, view, projection, near, far, valid, enabled, band_y):
@@ -291,12 +293,11 @@ def _band(ntri, nlight, height, width, G, rows):
             nisa.dma_copy(dst=slots[index], src=field)
         nisa.dma_copy(dst=slots[column_slot], src=_conv.shared_constant(table))
         _conv.execute_ops(slots, ops)
-        results = [nl.ndarray(shapes[index], dtype=dtypes[index], buffer=nl.shared_hbm) for index in outputs]
-        for index, slot in enumerate(outputs):
-            nisa.dma_copy(dst=results[index], src=slots[slot])
-        return results[0], results[1]
+        depth = nl.ndarray(shapes[depth_slot], dtype=dtypes[depth_slot], buffer=nl.shared_hbm)
+        nisa.dma_copy(dst=depth, src=slots[depth_slot])
+        return depth
 
     kernel = _conv.Kernel(BINDING.segment, BAND_READS, BINDING.writes, G, cx.instructions, cx.slot_bytes, raster,
-                          shapes[:8], (np.float32,) * 5 + (np.int32,) * 2 + (np.float32,))
+                          shapes[:8], (np.float32,) * 5 + (np.int32,) * 2 + (np.float32,), output_names=('depth',))
     kernel.band = (rows, height, width)
     return kernel
