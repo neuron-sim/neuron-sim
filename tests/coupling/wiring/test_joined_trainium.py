@@ -14,7 +14,8 @@ storage (``launcher.kinematics``), since the poses the batch holds after a step 
 ``SCENES`` holds one scene per term that runs on trainium: the topics' Options, the term, the fields it writes
 and the device the run is compared with (cpu; the simulator for the scenes with a cable, which has no cpu step).
 ``compare`` runs a scene on two devices: one call of the row, then coupled steps, each written field within the
-operators' kernel bound, 16 float32 eps times (1 + |value|), of the other device. The simulator tests below run
+operators' kernel bound, 16 float32 eps times (1 + |value|), of the other device, with the propagated bounds of
+``compare`` where a value is formed by cancellation (velocities made from positions over dt, the body load). The simulator tests below run
 the scenes that no other simulator test compares with cpu; tests/chip/coupling/test_joined_resident.py runs every
 scene on a NeuronCore with the resident batch. ``test_trainium_layout`` attaches every scene on a trainium Sim
 backed by the in-memory runtime of tests/runtime (no launch): the terms are not refused and the resident batch
@@ -66,8 +67,11 @@ class Scene(NamedTuple):
     compared, ``xml`` the model, ``steps`` the coupled steps after the call, ``against`` the device compared with,
     ``nenv`` the environments and ``first`` the coupled steps taken before the call (a term that acts on the state
     of a step: the SPH pressure, the SPH density). With ``synced`` each coupled step starts on both devices from
-    the state of ``against`` (see ``compare``). ``recovered`` names the topics whose velocity the row recovers from
-    its positions, ``(position - start) / dt`` from the step's synced start (see ``compare``)."""
+    the state of ``against`` (see ``compare``). ``recovered`` names the topics whose velocity is recovered from
+    their positions, ``(position - start) / dt`` from the position the last step started from; ``projected`` those
+    whose velocity the row forms as the velocity it was given plus its displacement over dt; ``propagated`` the
+    (topic, field) pairs that hold the row's body load, ``(body_impulse, angular_impulse) / dt`` (see
+    ``compare``)."""
 
     options: object
     use: ops.Use
@@ -79,6 +83,8 @@ class Scene(NamedTuple):
     first: int = 0
     synced: bool = False
     recovered: tuple = ()
+    projected: tuple = ()
+    propagated: tuple = ()
 
 
 def sph_options(nenv=NENV):
@@ -122,11 +128,23 @@ assert STEADY_XML != CABLE_XML
 # velocities from the change of position over the step (dt 1/64), so the rounding of the call, within the bound,
 # reaches the PBD velocities of the step 64 times larger: 2.28 bounds on the simulator. From the same state on both
 # devices that step (PBD advance and the row again) is within 0.80 bounds, so that scene compares each step from
-# the state of cpu (``synced``).
+# the state of cpu (``synced``). In that step the advances move the nodes the call left fast (FEM 25, PBD 100 per
+# second) and the row pulls them back, ``v = v_in + (x - x_in) / dt`` = -0.12 and 0.71: a cancellation of terms of
+# size |v_in|, so its velocities take the ``projected`` bound. On the chip (run of 2026-12-29) they were 1.78 (FEM)
+# and 2.34 (PBD) single-value bounds apart, one and two float32 ulps of |v_in|, with the row on the same inputs
+# within 0.06 of the kernel bound and the advances' own outputs within 0.03.
+# sph_cable_load loads the cable with hundreds of newtons in its first step (dt 0.75): the cable's predicted
+# positions move about 180 before its constraints pull them back to about 1, so its positions carry float32 error
+# of the predicted ones, and the cable recovers its velocity from them (``recovered``). On the chip its loads were
+# the simulator's bit for bit and the velocities 1.12 single-value bounds apart (0.53 of the recovered bound).
+# The body terms over twenty coupled steps without a sync: the row's inputs drift apart within their own bounds
+# (the cable velocity 0.64 bounds at step 15 on the chip) and the body load is their relative velocity times the
+# effective mass over dt = 1/32 (``propagated``): 2.06 single-value bounds at step 16 on the chip, 0.68 of the
+# propagated bound, the kernel on the same inputs within 0.18 at every step.
 SCENES = {
     'fem_pbd_binding': Scene(test_fem_pbd_binding.topics, ops.Use('fem_pbd_binding', **test_fem_pbd_binding.CONSTANTS),
                              {'fem': ('position', 'velocity'), 'pbd': ('position', 'velocity')}, FEM_XML, steps=1,
-                             synced=True),
+                             synced=True, projected=('fem', 'pbd')),
     'fem_pbd_heat': Scene(lambda: (fem_options(), pbd_options(NENV)),
                           ops.Use('fem_pbd_heat', **test_fem_pbd_heat.CONSTANTS),
                           {'fem': ('temperature',), 'pbd': ('thermal_temperature',)}, FEM_XML, steps=1),
@@ -245,18 +263,19 @@ SCENES = {
     'sph_cable_exchange': Scene(lambda: (sph_options(THREE), cable_options()), test_sph_cable_exchange.USE,
                                 {'sph': ('vel',), 'cable': CABLE}, CABLE_XML, against='sim', nenv=THREE, first=1),
     'sph_cable_load': Scene(lambda: (sph_options(THREE), cable_options()), test_sph_cable_load.USE,
-                            {'sph': ('vel',), 'cable': CABLE}, CABLE_XML, against='sim', nenv=THREE, first=1),
+                            {'sph': ('vel',), 'cable': CABLE}, CABLE_XML, against='sim', nenv=THREE, first=1,
+                            recovered=('cable',)),
     # the terms that act on the bodies, over twenty coupled steps with the next cable frame bound after each; at the
     # timestep of the cable model (0.75) these scenes blow up after four to eight steps, on every device
     'rigid_cloth_cable_joint': Scene(lambda: (cable_cloth(ZERO_LOAD, dt=STEADY), cable_options()),
                                      test_rigid_cloth_cable_joint.USE,
                                      {'cloth': ('cloth_applied_force', 'position', 'velocity'), 'cable': CABLE,
                                       'coupling': ('cloth_cable_joint_load',)}, STEADY_XML, steps=20, against='sim',
-                                     nenv=THREE),
+                                     nenv=THREE, propagated=(('coupling', 'cloth_cable_joint_load'),)),
     'rigid_fem_cable_joint': Scene(lambda: (cable_fem_options(STEADY), cable_options()), test_rigid_fem_cable_joint.USE,
                                    {'fem': ('velocity', 'position'), 'cable': CABLE,
                                     'coupling': ('fem_cable_joint_load',)}, STEADY_XML, steps=20, against='sim',
-                                   nenv=THREE),
+                                   nenv=THREE, propagated=(('coupling', 'fem_cable_joint_load'),)),
 }
 # the terms that take the bodies as the coming step starts
 BODY_TERMS = ('rigid_cloth_cable_joint', 'rigid_fem_cable_joint')
@@ -331,44 +350,134 @@ def compare(scene, device):
     least one field, so the row did act, and a device that is not cpu builds the operator's kernel (the device entry
     ran, not the reference). With ``scene.synced`` every coupled step starts on ``device`` from the state of
     ``scene.against`` (every declared topic field and ``qpos``, ``qvel``, ``time``, written into the batch, the
-    resident one on trainium), so each step is compared from the same inputs. The velocity of a topic in
-    ``scene.recovered`` is ``(position - start) / dt`` with the same (synced) start on both devices, so it differs
-    by the two devices' position difference over dt, beside its own rounding: its bound is the single-value bound
-    plus ``|position difference| / dt`` (at dt = 1/64 one ulp of a position near 1 is 128 ulps of a velocity near
-    1; the position itself is held to the single-value bound)."""
+    resident one on trainium), so each step is compared from the same inputs.
+
+    Two kinds of velocity are formed from positions, and their bound carries the position differences over dt
+    (at dt = 1/64 one ulp of a position near 1 is 128 ulps of a velocity near 1; the positions themselves are held
+    to the single-value bound):
+
+    - ``scene.recovered``: the velocity is ``(position - start) / dt``, start the position the last step started
+      from, so ``|dv| <= (|dx| + |dx_start|) / dt`` plus each device's own roundings of the subtraction and the
+      division (the cable step multiplies by the reciprocal of ``recip_exact``, correctly rounded on the chip): at
+      most three half-ulps of |v| per device, within 16 eps (1 + |v|). ``dx_start`` is the position difference of
+      the last read: zero after a sync and before the first step (both Sims are built alike).
+    - ``scene.projected``: the row forms ``v = v_in + (x - x_in) / dt`` from the position and velocity it was given
+      (``x_in``, ``v_in``, recorded from its operator call on each device). The difference is that of the given
+      velocity, ``|dv_in|``, plus ``(|dx| + |dx_in|) / dt``, plus the row's own roundings, which are relative to
+      the operands, not to the result: per device the subtraction, the scaling by the reciprocal of dt (the
+      Scalar-engine table reciprocal is up to 2 ulp off on the chip) and the product take at most 6 float32 half-ulps
+      of |x - x_in| / dt <= |v| + |v_in|, the sum one half-ulp of |v|; over the two devices at most
+      4 eps |v_in| + 5 eps |v|. So the bound is ``16 eps (1 + |v|) + 4 eps |v_in| + |dv_in| + (|dx| + |dx_in|) /
+      dt``. Where |v| << |v_in| (the step moved a node fast and the row pulled it back) the result is a cancellation
+      of two terms of size |v_in| and 16 eps (1 + |v|) alone is no float32 bound for it. The given state itself is
+      held to the single-value bound (the advance's own).
+
+    ``scene.propagated`` holds the body load of the terms that act on the bodies, the operator's body impulses over
+    dt. Without a sync the two Sims give the row inputs that differ within their own bounds, and the load is the
+    effective mass times the relative anchor velocity over dt (dt = 1/32): a velocity difference within 16 eps
+    (1 + |v|) reaches the load scaled by the effective mass over dt, which 16 eps (1 + |load|) does not cover. So
+    the load on ``device`` is split as ``L_dev(in_dev) - L_ag(in_ag) = [L_dev(in_dev) - L_ag(in_dev)] +
+    [L_ag(in_dev) - L_ag(in_ag)]``: the first is the kernel on the same inputs, held to 16 eps (1 + |load|); the
+    second is the operator of ``scene.against`` run again on the inputs ``device`` gave its row, minus its own load,
+    and is added to the bound as computed."""
     from unittest import mock
 
     kernel = ops.locate(scene.use.name, 'kernel')
+    eps = np.finfo(np.float32).eps
     sims = [build(scene, device), build(scene, scene.against)]
-    for sim in sims:
-        advance(sim, scene.first)
-    before = read(sims[1], scene.fields)
-    for stage in range(scene.steps + 1):
-        for sim in sims:
-            if stage and scene.synced and sim is sims[0]:
-                sync(sim, sims[1])
-            with mock.patch.object(kernel, 'build', wraps=kernel.build) as built:
-                if stage:
-                    advance(sim)
-                else:
-                    call(sim, scene.use)
-            assert built.called == (sim._device != 'reference'), (stage, sim._device)
-        actual, expected = (read(sim, scene.fields) for sim in sims)
-        if stage == 0:
-            assert any(not np.array_equal(expected[key], before[key]) for key in before), 'the row changed nothing'
-        for key, value in expected.items():
-            assert actual[key].shape == value.shape, (stage, key)
-            if value.dtype.kind not in 'fc':
-                np.testing.assert_array_equal(actual[key], value, err_msg=str((stage, key)))
-                continue
-            value = value.astype(np.float64)
-            bound = 16 * np.finfo(np.float32).eps * (1 + np.abs(value))
-            if key[1] == 'velocity' and key[0] in scene.recovered:
-                moved = np.abs(actual[key[0], 'position'] - expected[key[0], 'position'].astype(np.float64))
-                bound = bound + moved / sims[1].timestep
-            error = np.abs(actual[key] - value) / bound
-            assert np.isfinite(actual[key]).all(), (stage, key)
-            assert error.max() <= 1, (stage, key, float(error.max()))
+    given, calls = [None, None], []
+
+    def moved(topic):
+        first, second = (read(sim, {topic: ('position',)})[topic, 'position'] for sim in sims)
+        return np.abs(first - second.astype(np.float64))
+
+    start = dict.fromkeys(scene.recovered, 0.)
+    with mock.patch.object(ops, 'run', _recorder(scene.use.name, calls)):
+        for _ in range(scene.first):
+            start = {topic: moved(topic) for topic in scene.recovered}
+            for sim in sims:
+                advance(sim)
+        before = read(sims[1], scene.fields)
+        for stage in range(scene.steps + 1):
+            if stage:
+                start = {topic: 0. if scene.synced else moved(topic) for topic in scene.recovered}
+            for index, sim in enumerate(sims):
+                if stage and scene.synced and sim is sims[0]:
+                    sync(sim, sims[1])
+                count = len(calls)
+                with mock.patch.object(kernel, 'build', wraps=kernel.build) as built:
+                    if stage:
+                        advance(sim)
+                    else:
+                        call(sim, scene.use)
+                assert built.called == (sim._device != 'reference'), (stage, sim._device)
+                if len(calls) > count:
+                    given[index] = calls[-1]
+            actual, expected = (read(sim, scene.fields) for sim in sims)
+            if stage == 0:
+                assert any(not np.array_equal(expected[key], before[key]) for key in before), 'the row changed nothing'
+            for key, value in expected.items():
+                assert actual[key].shape == value.shape, (stage, key)
+                if value.dtype.kind not in 'fc':
+                    np.testing.assert_array_equal(actual[key], value, err_msg=str((stage, key)))
+                    continue
+                value = value.astype(np.float64)
+                bound = 16 * eps * (1 + np.abs(value))
+                topic = key[0]
+                if key[1] == 'velocity' and topic in scene.recovered:
+                    shift = np.abs(actual[topic, 'position'] - expected[topic, 'position'].astype(np.float64))
+                    bound = bound + (shift + start[topic]) / sims[1].timestep
+                if key[1] == 'velocity' and topic in scene.projected:
+                    bound = bound + _projected(given, topic, actual, expected, sims[1].timestep, stage)
+                if key in scene.propagated:
+                    bound = bound + _propagated(scene, given, sims[1].timestep)
+                error = np.abs(actual[key] - value) / bound
+                assert np.isfinite(actual[key]).all(), (stage, key)
+                assert error.max() <= 1, (stage, key, float(error.max()))
+
+
+def _projected(given, topic, actual, expected, dt, stage):
+    """The part of the bound of a ``projected`` velocity beyond 16 eps (1 + |v|) (see ``compare``): 4 eps |v_in| +
+    |dv_in| + (|dx| + |dx_in|) / dt, from the state the row was given on the two devices, which is first held to
+    the single-value bound."""
+    eps = np.finfo(np.float32).eps
+    (x_in, v_in), (x_ref, v_ref) = ((np.asarray(kwargs[f'{topic}_{name}'], np.float64)
+                                     for name in ('position', 'velocity')) for _, kwargs, _ in given)
+    for name, mine, theirs in (('position', x_in, x_ref), ('velocity', v_in, v_ref)):
+        error = np.abs(mine - theirs) / (16 * eps * (1 + np.abs(theirs)))
+        assert error.max() <= 1, (stage, (topic, 'given ' + name), float(error.max()))
+    shift = np.abs(actual[topic, 'position'] - expected[topic, 'position'].astype(np.float64))
+    return 4 * eps * np.abs(v_ref) + np.abs(v_in - v_ref) + (shift + np.abs(x_in - x_ref)) / dt
+
+
+def _recorder(name, calls):
+    """A stand-in for ``ops.run`` that appends ``(args, kwargs, result)`` of every call of the operator ``name``
+    (copies, without ``device``) to ``calls``."""
+    run = ops.run
+
+    def record(operator, *args, **kwargs):
+        result = run(operator, *args, **kwargs)
+        if operator == name:
+            calls.append(([np.array(value, copy=True) if isinstance(value, np.ndarray) else value for value in args],
+                          {key: np.array(value, copy=True) if isinstance(value, np.ndarray) else value
+                           for key, value in kwargs.items() if key != 'device'}, result))
+        return result
+
+    return record
+
+
+def _body_load(result, dt):
+    """The body load a body term writes (``_rigid.applied``): the operator's body impulses over ``dt``."""
+    return np.concatenate((result.body_impulse, np.asarray(result.angular_impulse, result.body_impulse.dtype)),
+                          axis=-1) / result.body_impulse.dtype.type(dt)
+
+
+def _propagated(scene, given, dt):
+    """The part of the bound of the body load beyond 16 eps (1 + |load|) (see ``compare``): the operator of
+    ``scene.against`` on the inputs the device gave its row, minus that device's own load."""
+    args, kwargs, _ = given[0]
+    again = ops.run(scene.use.name, *args, **kwargs, device=scene.against)
+    return np.abs(_body_load(again, dt).astype(np.float64) - _body_load(given[1][2], dt))
 
 
 def follow(name, device, steps=20):
@@ -377,27 +486,33 @@ def follow(name, device, steps=20):
     (``advance``). After each call of the row every field the row writes (the scene's fields and ``xfrc_applied``)
     is the simulator's within 16 float32 eps of 1 + |value|, and the bodies the term took are those of a forward of
     the state: the body has moved, so the poses the batch holds (those of the start of the last step) would give
-    another load. Each Sim runs on its own: no state is carried from one to the other."""
+    another load. Each Sim runs on its own: no state is carried from one to the other, so the body load, and
+    ``xfrc_applied`` (the term is its only source: ``xfrc_applied - previous + load`` is the load itself on each
+    device), take the propagated bound of ``compare`` (``scene.propagated``)."""
+    from unittest import mock
+
     scene = SCENES[name]
     sims = [build(scene, device), build(scene, 'sim')]
+    given, calls = [None, None], []
     for sim in sims:
         sim.write(qvel=np.full((scene.nenv, 1), .5, np.float32))
-    for stage in range(steps):
-        for sim in sims:
-            call(sim, scene.use)
-        actual, expected = (read(sim, scene.fields) | {('rigid', 'xfrc_applied'): sim.read('xfrc_applied')[
-            'xfrc_applied']} for sim in sims)
-        assert np.any(expected[('rigid', 'xfrc_applied')]), stage
-        for key, value in expected.items():
-            value = value.astype(np.float64)
-            bound = 16 * np.finfo(np.float32).eps * (1 + np.abs(value))
-            if key[1] == 'velocity' and key[0] in scene.recovered:
-                moved = np.abs(actual[key[0], 'position'] - expected[key[0], 'position'].astype(np.float64))
-                bound = bound + moved / sims[1].timestep
-            error = np.abs(actual[key] - value) / bound
-            assert error.max() <= 1, (stage, key, float(error.max()))
-        for sim in sims:
-            advance(sim)
+    with mock.patch.object(ops, 'run', _recorder(scene.use.name, calls)):
+        for stage in range(steps):
+            for index, sim in enumerate(sims):
+                call(sim, scene.use)
+                given[index] = calls[-1]
+            actual, expected = (read(sim, scene.fields) | {('rigid', 'xfrc_applied'): sim.read('xfrc_applied')[
+                'xfrc_applied']} for sim in sims)
+            assert np.any(expected[('rigid', 'xfrc_applied')]), stage
+            for key, value in expected.items():
+                value = value.astype(np.float64)
+                bound = 16 * np.finfo(np.float32).eps * (1 + np.abs(value))
+                if key in scene.propagated or (key == ('rigid', 'xfrc_applied') and scene.propagated):
+                    bound = bound + _propagated(scene._replace(against='sim'), given, sims[1].timestep)
+                error = np.abs(actual[key] - value) / bound
+                assert error.max() <= 1, (stage, key, float(error.max()))
+            for sim in sims:
+                advance(sim)
     assert not np.allclose(sims[1].read('qpos')['qpos'], 0)
 
 

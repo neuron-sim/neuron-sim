@@ -4,7 +4,8 @@ Each scene of tests/coupling/wiring/test_joined_trainium.py is built on device "
 placed in device memory, the term reads their state from the resident batch, launches its kernels on the core and
 writes the state back, and the resident programs step from what it wrote. ``compare`` runs the call of the row and
 the coupled steps next to the same scene on cpu (the simulator for the scenes with a cable, which has no cpu step),
-every written field within 16 float32 eps of 1 + |value|, the bound of the simulator tests. The scenes with cloth
+every written field within 16 float32 eps of 1 + |value|, the bound of the simulator tests (with ``compare``'s
+propagated bounds for the velocities made from positions and for the body load). The scenes with cloth
 step the resident cloth program that takes ``cloth_applied_force``, the cable scenes with node temperatures carry
 ``cable_node_temperature`` in the resident cable batch, and pbd_fem_interface launches the kernel of its start stage
 inside the trainium step. rigid_fem_cable_joint and rigid_cloth_cable_joint take the bodies from the kinematics
@@ -12,7 +13,9 @@ passes of the step run on the resident batch into scratch storage; their scenes 
 ``follow`` runs them over ``FOLLOW`` coupled steps with a moving body. Every run binds the next cable frame after
 each step, as ``Scene.step`` does (``advance``).
 
-Written before a chip run: none of these cases has run on a NeuronCore yet.
+First run on a NeuronCore on 2026-12-29 (trn2): fem_pbd_binding, rigid_fem_cable_joint and sph_cable_load were
+then over the single-value bound by cancellation, and take the propagated bounds of ``compare`` (the derivations
+and the chip numbers are at ``SCENES``).
 """
 
 import numpy as np
