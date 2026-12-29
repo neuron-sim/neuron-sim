@@ -23,8 +23,10 @@ XML = f'''<mujoco><option timestep="{DT}" gravity="0 0 0"><flag contact="disable
 <body pos=".625 .25 -.375"><joint type="hinge" axis="0 0 1"/>
 <inertial pos="0 0 0" mass="1" diaginertia="1 1 1"/></body></worldbody>
 <actuator><motor joint="slide"/></actuator></mujoco>'''
-LEAVES = {'cloth_step_entry', 'coupling_point_motion', 'cloth_rigid_exchange', 'coupling_wrench_merge',
-          'coupling_generalized_load', 'cloth_rigid_commit'}
+# the kernels one link step launches: the cloth trial step is the resident cloth program's leaves
+# (cloth_step_entry.build runs cloth_resident.build), then the exchange
+LEAVES = {'cloth_faces', 'cloth_history', 'cloth_sums', 'cloth_nodes', 'coupling_point_motion',
+          'cloth_rigid_exchange', 'coupling_wrench_merge', 'coupling_generalized_load', 'cloth_rigid_commit'}
 
 
 @pytest.fixture(scope='module', params=['reference', 'nki', 'trn2'])
