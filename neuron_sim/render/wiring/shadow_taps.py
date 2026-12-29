@@ -206,9 +206,10 @@ def _covers(tri, view, projection, near, top, bottom, size):
     The polygon is the triangle's three moved edges and, when the clipping cuts it, the line of the triangle at
     the clipping depth; its y span is that of the pairwise intersections of the lines that satisfy all of them,
     widened by two texels; one whose x span, so widened, misses the map's texel centres covers nothing, as does one
-    entirely behind the clipping depth. A triangle is taken in
-    every band when an input is not finite, the determinant is at most its bound, the clipping line's points are
-    not clearly in front (w), or the polygon is unbounded or has no corner.
+    entirely behind the clipping depth. A triangle is taken in every band when an input is not finite, the
+    determinant is at most its bound, the clipping line's points are not clearly in front (w), or the polygon is
+    unbounded or has no corner. The result is also limited by :func:`_ahead`, the bound for triangles wholly in
+    front of the light: each is a superset of the bands the kernel covers, so both are.
     """
     tri, view, projection, near = (np.asarray(value, np.float64) for value in (tri, view, projection, near))
     corners = np.concatenate((tri, np.ones((*tri.shape[:-1], 1))), -1)
@@ -278,7 +279,48 @@ def _covers(tri, view, projection, near, top, bottom, size):
                 & np.isfinite(near)[:, :, None])
         empty = ~front.any(-1) | beside
     inside = (high[:, :, None] >= np.asarray(bottom)[:, None]) & (low[:, :, None] <= np.asarray(top)[:, None])
-    return ~sure[:, :, None] | (inside & ~empty[:, :, None])
+    return _ahead(tri, view, projection, top, bottom, size) & (~sure[:, :, None] | (inside & ~empty[:, :, None]))
+
+
+def _ahead(tri, view, projection, top, bottom, size):
+    """(E,L,B,T): as :func:`_covers`, from the y span of a triangle with every corner in front of the light, whose
+    margins are tighter than the clipped span's (the profile scene's sun and spot light at 1024 texels: 3.64
+    triangles a band with both, 3.73 with the clipped span alone, 5% more Vector instructions in the depth pass).
+
+    The kernel covers a texel where the three edge functions of the triangle's clip-space (x, y, w) corners are
+    all at least 0. For a triangle with its corners in front of the light (w > 0) the exact set is the triangle in
+    normalized coordinates (x/w, y/w), so within its y span. float32 moves the corners (each clip coordinate by
+    at most 4 ulps of the sum of its products' magnitudes) and errs an edge function by at most
+    ``3e-6 * w_i * w_j * (1 + |n_i|)(1 + |n_j|)`` against ``w_i * w_j * L * d`` at distance ``d`` from an edge of
+    length ``L``; the span is widened by ten times both bounds and two texels. The kernel orients the edges by the
+    sign of the corners' determinant, which float32 gets right when it is above 1e-4 of the product of the corners'
+    lengths (its error is below 1e-6 of it). A triangle with a corner not clearly in front (w at most 1e-3 of its
+    x and y), a corner beyond 1e3, a determinant at most that bound or a non-finite input is taken in every band.
+    """
+    tri, view, projection = (np.asarray(value, np.float64) for value in (tri, view, projection))
+    corners = np.concatenate((tri, np.ones((*tri.shape[:-1], 1))), -1)
+    local = np.einsum('elij,etkj->eltki', view, corners)
+    clip = np.einsum('elij,eltkj->eltki', projection, local)
+    magnitude = np.einsum('elij,eltkj->eltki', np.abs(projection),
+                          np.einsum('elij,etkj->eltki', np.abs(view), np.abs(corners)))
+    x, y, w = clip[..., 0], clip[..., 1], clip[..., 3]
+    with np.errstate(all='ignore'):
+        front = (w > 1e-3 * np.maximum(np.abs(x), np.abs(y))) & (w > 0)
+        safe = np.where(front, w, 1.)
+        nx, ny = x / safe, y / safe
+        reach = np.maximum(np.abs(nx), np.abs(ny))
+        moved = 4 * np.finfo(np.float32).eps * magnitude[..., [0, 1, 3]].max(-1) / safe * (1 + reach)
+        lengths = np.hypot(nx - np.roll(nx, 1, -1), ny - np.roll(ny, 1, -1))
+        edge = 3e-6 * (1 + reach.max(-1)) ** 2 / lengths.min(-1)
+        margin = 10 * (moved.max(-1) + edge) + 4. / size
+        homogeneous = clip[..., [0, 1, 3]]
+        det = np.linalg.det(homogeneous)
+        oriented = np.abs(det) > 1e-4 * np.linalg.norm(homogeneous, axis=-1).prod(-1)
+        sure = (front.all(-1) & (reach.max(-1) <= 1e3) & oriented & np.isfinite(margin)
+                & np.isfinite(clip).all((-2, -1)) & np.isfinite(magnitude).all((-2, -1)))
+        low, high = ny.min(-1) - margin, ny.max(-1) + margin
+    inside = (high[:, :, None] >= np.asarray(bottom)[:, None]) & (low[:, :, None] <= np.asarray(top)[:, None])
+    return ~sure[:, :, None] | inside
 
 
 # ---- map lookups --------------------------------------------------------------------------------------------------
