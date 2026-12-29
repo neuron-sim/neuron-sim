@@ -189,6 +189,11 @@ release is made.
 
 ### Fixed
 
+- On `"trainium"` the cloth program and the cloth couplings compile again, with the same bits as the simulator:
+  the cloth gather read its source as (rows, width), which neuronx-cc 2.29 refuses for more than 22 rows
+  (`ISA validation failed: PoolBufferLoad`), and kernels embedded read-only constant tables, which the trn2 trace
+  of NKI 0.8.1 refuses (`TypeError: shared_constant(): incompatible function arguments`); every kernel now embeds
+  its constants as a writable copy.
 - A calibrated camera (MJCF `sensorsize` with `focalpixel="120 60"`, for example) was drawn with one pixel pitch
   from its vertical field of view, so a `camprojection` keypoint, which uses both focal lengths as MuJoCo does,
   landed on background (a sphere's centre projected to column 94, drawn at columns 76 to 81). The raster camera

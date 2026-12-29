@@ -733,11 +733,11 @@ def _stream_kernel(name, xs, stream, specs, reads, roles, writes, emit, constant
     above one partition. Instruction counts are per launch: one group's times the groups, plus the counter starts
     and steps the launch runs.
 
-    Not yet run anywhere: the mesh tables are embedded as ``nl.shared_constant`` (about 200 bytes per tetrahedron
-    over the three gathering stages and the two others) and sliced per group with ``nl.ds`` inside the loop, which
-    no other kernel of the repo does; ``test_compiled_streamed_stages_match_the_simulator`` checks it on the trn2
-    compiler. If the compiler refuses it or the NEFF grows too large, the tables become HBM inputs, which needs
-    constant inputs of a resident program (``runtime.resident_plan``).
+    Not yet run anywhere: the mesh tables are embedded as kernel constants (``conv.shared_constant``, about 200
+    bytes per tetrahedron over the three gathering stages and the two others) and sliced per group with ``nl.ds``
+    inside the loop, which no other kernel of the repo does; ``test_compiled_streamed_stages_match_the_simulator``
+    checks it on the trn2 compiler. If the compiler refuses it or the NEFF grows too large, the tables become HBM
+    inputs, which needs constant inputs of a resident program (``runtime.resident_plan``).
     """
     if stream.kind != 'rows' and stream.window < 1:
         raise ValueError(f'{name}: an exchange pass needs a window')

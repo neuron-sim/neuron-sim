@@ -507,8 +507,8 @@ def _flat_view(tensor, first, size):
 
 
 def _gather_source(slot):
-    """A whole (P, G, rows, width) slot as (P, G, rows x width): the same elements in the same flat order, so a
-    gather by flat element number reads the same values.
+    """A whole (P, G, rows, width) slot as (P, G, 1, rows x width), read a group at a time as ``[:, group, 0, :]``:
+    the same elements in the same flat order, so a gather by flat element number reads the same values.
 
     neuronx-cc 2.29 loads the source of ``nisa.nc_n_gather`` into the GpSimd pool buffer with one PoolBufferLoad
     per 512 elements; for a source with two free axes (rows, width) it emits the access pattern
@@ -517,7 +517,7 @@ def _gather_source(slot):
     source with one free axis is split into loads of at most 512 elements and compiles at every size. The NKI
     simulator accepts both."""
     shape = tuple(slot.shape)
-    return slot.reshape((shape[0], shape[1], shape[2] * shape[3]))
+    return slot.reshape((shape[0], shape[1], 1, shape[2] * shape[3]))
 
 
 def _execute_ops(slots, ops, tensors=()):
@@ -540,7 +540,7 @@ def _execute_ops(slots, ops, tensors=()):
             dst, index = _conv._view(slots, dest), _conv._view(slots, right)
             data = _gather_source(slots[left[0]])
             for group in range(dst.shape[1]):
-                nisa.nc_n_gather(dst=dst[:, group], data=data[:, group], indices=index[:, group])
+                nisa.nc_n_gather(dst=dst[:, group], data=data[:, group, 0, :], indices=index[:, group])
         elif kind == 'constant':
             # _constant: the same vector in every partition and group, from one copy in the kernel's constants
             dst = _conv._view(slots, dest)
