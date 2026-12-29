@@ -56,7 +56,7 @@ def state(constants):
     return tuple((name, (count,), 'real') for name in ('lift', 'moment', 'curvature', 'acceleration', 'torque'))
 
 
-def check(model, constants):
+def check(model, constants, nenv=None):
     from neuron_sim.errors import OptionsError
 
     cams = _cams(model, constants)
@@ -67,6 +67,29 @@ def check(model, constants):
             or not np.isin(np.asarray(model.jnt_type)[joint], (JointType.HINGE, JointType.SLIDE)).all()):
         raise OptionsError('actuation Options.drive: cam_profile_drive actuators must drive a hinge or slide joint')
     chain.standard_actuators(model, 'cam_profile_drive')
+    # what the reference refuses at the step, refused here for every device (the kernel's bind refuses it too):
+    # angle, lift, slope equal real knot vectors (at least two), finite, angle from zero strictly increasing,
+    # lift and slope closing; each efficiency real, in (0, 1] and not zero in float32, scalar, per cam actuator
+    # or per environment
+    name = 'cam_profile_drive'
+    tables = {key: np.asarray(constants[key]) for key in ('angle', 'lift', 'slope')}
+    angle, lift, slope = tables.values()
+    if angle.ndim != 1 or angle.size < 2 or lift.shape != angle.shape or slope.shape != angle.shape:
+        chain.refuse(name, f'needs angle, lift and slope as knot vectors of one length (at least two), got shapes '
+                           f'{angle.shape}, {lift.shape}, {slope.shape}')
+    for key, table in tables.items():
+        if table.dtype.kind not in 'fiu':
+            chain.refuse(name, f'constant {key} must be real, got dtype {table.dtype}')
+        chain.values(name, key, table)
+    if angle[0] != 0 or lift[0] != lift[-1] or slope[0] != slope[-1]:
+        chain.refuse(name, 'constants must start at zero angle and close in lift and slope (angle[0] == 0, '
+                           'lift[0] == lift[-1], slope[0] == slope[-1])')
+    chain.increasing(name, 'angle', angle)
+    for key in ('drive_efficiency', 'regen_efficiency'):
+        value = np.asarray(constants.get(key, 1))
+        if value.dtype.kind not in 'fiu':
+            chain.refuse(name, f'constant {key} must be real, got dtype {value.dtype}')
+        chain.fraction(name, key, value, cams.shape, env=nenv)
 
 
 def transmit(m, d, force, *, angle, lift, slope, drive_efficiency=1, regen_efficiency=1, actuators=None,

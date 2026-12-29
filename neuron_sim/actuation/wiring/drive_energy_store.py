@@ -44,6 +44,9 @@ def check(model, constants, nenv=None):
         chain.constant(name, key, constants[key], groups, nonnegative=True, infinite='+', env=nenv)
     for key in ('charge_efficiency', 'discharge_efficiency'):
         chain.fraction(name, key, constants.get(key, 1.), groups, env=nenv)
+    # what the reference refuses at the step, refused here for every device (the kernel's bind refuses it too):
+    # a bypass mask that does not broadcast to (nenv, nu)
+    chain.constant(name, 'bypass', np.asarray(constants.get('bypass', False), dtype=bool), (model.nu,), env=nenv)
 
 
 @functools.cache

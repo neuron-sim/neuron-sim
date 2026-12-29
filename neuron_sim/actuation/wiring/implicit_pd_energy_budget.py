@@ -20,7 +20,7 @@ State per group ``implicit_pd_energy_budget_energy`` (carried from step to step,
 import numpy as np
 
 from neuron_sim import ops
-from neuron_sim.actuation.wiring import pd_law
+from neuron_sim.actuation.wiring import chain, pd_law
 
 READS = ('M', 'actuator_length', 'qfrc_applied')
 WRITES = ('actuator_force', 'qfrc_actuator')
@@ -37,8 +37,16 @@ def state(constants):
             *((field, (ngroup,), 'real') for field in GROUP), ('unlimited_force', ('nu',), 'real'))
 
 
-def check(model, constants):
-    pd_law.check_groups(model, 'implicit_pd_energy_budget', constants['group_slots'])
+def check(model, constants, nenv=None):
+    """Refuse constants the law cannot run with when the step is declared: ``group_slots`` actuator indices
+    padded with -1, each actuator at most once; ``capacity`` and ``regen_limit`` nonnegative (+inf allowed: the
+    energy must lie in [0, capacity]), scalar, per group or per environment."""
+    name = 'implicit_pd_energy_budget'
+    pd_law.check_groups(model, name, constants['group_slots'])
+    # what the reference and the kernel's bind refuse at the step, refused here for every device (one message)
+    groups = (len(chain.group_slots(name, constants['group_slots'], model.nu)),)
+    for key, value in (('capacity', constants['capacity']), ('regen_limit', constants.get('regen_limit', 0))):
+        chain.constant(name, key, value, groups, nonnegative=True, infinite='+', env=nenv)
 
 
 def apply(m, d, state, *, group_slots, capacity, regen_limit=0, device='reference'):

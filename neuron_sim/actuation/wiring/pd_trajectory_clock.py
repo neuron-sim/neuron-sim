@@ -18,7 +18,7 @@ import numpy as np
 
 from neuron_sim import ops
 from neuron_sim.actuation.pd.pd_trajectory_clock.reference import ClockState
-from neuron_sim.actuation.wiring import pd_law
+from neuron_sim.actuation.wiring import chain, pd_law
 
 READS = ('M', 'qpos', 'qfrc_applied')
 WRITES = ('qfrc_actuator',)
@@ -36,8 +36,26 @@ def state(constants):
             ('force', ('nv',), 'real'))
 
 
-def check(model, constants):
+def check(model, constants, nenv=None):
     pd_law.joint_space(model, 'pd_trajectory_clock')
+    # what the reference refuses at the step, refused here for every device (pd_trajectory_clock/reference.py:46-63 and
+    # implicit_pd_coupled/reference.py:42-45; NaN gains and force limits pass there; their shape is left to the step)
+    name = 'pd_trajectory_clock'
+    key_time = chain.values(name, 'key_time', constants['key_time'])
+    if key_time.ndim != 1:
+        chain.refuse(name, f'constant key_time must be a vector of key times, got shape {key_time.shape}')
+    chain.increasing(name, 'key_time', key_time)
+    for key in ('key_qpos', 'key_qvel'):
+        if np.shape(constants[key]) != (key_time.size, model.nv):
+            chain.refuse(name, f'constant {key} must have shape {(key_time.size, model.nv)} (one row per key time), '
+                               f'got shape {np.shape(constants[key])}')
+    chain.constant(name, 'slew', constants.get('slew', 1), (), positive=True, env=nenv)
+    for key in ('kp', 'kd'):
+        gain = np.asarray(constants[key], dtype=np.float64)
+        if np.any(gain < 0):
+            chain.refuse(name, f'constant {key} must be nonnegative, got {gain[gain < 0].flat[0]!r}')
+    chain.ordered(name, 'force_min', constants.get('force_min', -np.inf), 'force_max',
+                  constants.get('force_max', np.inf))
 
 
 def apply(m, d, state, *, key_time, key_qpos, key_qvel, kp, kd, device='reference', **optional):

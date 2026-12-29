@@ -17,7 +17,7 @@ table, -1: no tool; zero selects the first tool), and per degree of freedom ``_t
 import numpy as np
 
 from neuron_sim import ops
-from neuron_sim.actuation.wiring import pd_law
+from neuron_sim.actuation.wiring import chain, pd_law
 
 READS = ('M', 'qpos', 'qfrc_applied', 'qfrc_bias', 'xpos', 'xmat', 'cdof', 'subtree_com')
 WRITES = ('qfrc_actuator',)
@@ -36,6 +36,16 @@ def state(constants):
 def check(model, constants):
     pd_law.joint_space(model, 'pd_payload')
     pd_law.check_body(model, 'pd_payload', constants)
+    # what the reference refuses at the step, refused here for every device (the kernel's bind also refuses them)
+    name = 'pd_payload'
+    if {'body_mass', 'body_ipos', 'body_inertia'} <= constants.keys():  # the solver refuses them missing
+        mass = chain.values(name, 'body_mass', constants['body_mass'], nonnegative=True)
+        ipos, inertia = (np.shape(constants[key]) for key in ('body_ipos', 'body_inertia'))
+        if mass.ndim != 1 or ipos != (mass.size, 3) or inertia != (mass.size, 3, 3):
+            chain.refuse(name, f'needs matching tool tables: body_mass (tools,), body_ipos (tools, 3) and '
+                               f'body_inertia (tools, 3, 3), got shapes {mass.shape}, {ipos} and {inertia}')
+    chain.ordered(name, 'force_min', constants.get('force_min', -np.inf), 'force_max',
+                  constants.get('force_max', np.inf))
 
 
 def apply(m, d, state, *, body, body_mass, body_ipos, body_inertia, device='reference', **optional):

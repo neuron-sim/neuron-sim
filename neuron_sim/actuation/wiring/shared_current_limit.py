@@ -68,6 +68,9 @@ def check(model, constants, nenv=None):
         group = int(np.flatnonzero(below.any(axis=0))[0])
         chain.refuse(name, f'constant budget of group {group} is below {floors[:, group].max()!r}, the load of '
                            'the currents nearest zero within [lower, upper]')
+    # what the reference refuses at the step, refused here for every device (the kernel's launch refuses it too)
+    enabled = np.shape(constants.get('enabled', True))
+    chain.constant(name, 'enabled', np.zeros(enabled), (nu,), env=nenv)  # its shape only
 
 
 @functools.cache

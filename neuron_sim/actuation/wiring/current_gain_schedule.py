@@ -31,7 +31,7 @@ def state(constants):
             ('voltage', ('nu',), 'real'), ('saturated', ('nu',), 'bool'), ('disabled', ('nu',), 'bool'))
 
 
-def check(model, constants):
+def check(model, constants, nenv=None):
     """Refuse constants the insert cannot run with when the step is declared, naming the constant: the winding
     (``resistance``, ``inductance``, ``torque_constant``, ``voltage_limit``) as ``motor_current.check_winding``;
     ``speed_grid`` and ``temperature_grid`` one-dimensional, finite, at least two strictly increasing knots,
@@ -49,6 +49,9 @@ def check(model, constants):
         chain.refuse(name, f'constant speed_grid knots must be nonnegative (absolute speed), got {grids[0][0]!r}')
     for key in ('kp_table', 'ki_table'):
         chain.table(name, key, constants[key], (len(grids[0]), len(grids[1])), nonnegative=True)
+    # what the reference refuses at the step, refused here for every device (the kernel refuses it too): enabled
+    # (made boolean by apply) broadcasting to (nenv, nu)
+    chain.constant(name, 'enabled', np.asarray(constants.get('enabled', True), dtype=bool), (model.nu,), env=nenv)
 
 
 def apply(m, d, ctrl, force, state, *, torque_constant, enabled=True, device='reference', **constants):

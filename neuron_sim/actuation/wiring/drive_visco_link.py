@@ -13,6 +13,8 @@ step).
 import numpy as np
 
 from neuron_sim import ops
+from neuron_sim.actuation.wiring import chain
+from neuron_sim.actuation.wiring.implicit_pd_coupled import shaped
 from neuron_sim.actuation.wiring.motor_current import timestep
 
 STAGE = 'force'
@@ -22,12 +24,26 @@ OPTIONAL = ('enabled',)
 INPUTS = ('drive_position', 'drive_velocity')
 
 
-def check(model, constants):
+def check(model, constants, nenv=None):
+    """Refuse constants the insert cannot run with when the step is declared: ``branch_stiffness`` (nu, nbranch)
+    and ``stiffness`` (scalar or per actuator) finite and nonnegative; ``relaxation_time`` broadcasting to
+    (nu, nbranch), finite and positive on the active branches (enabled, positive stiffness); boolean ``enabled``
+    broadcasting to (nenv, nu, nbranch)."""
     from neuron_sim.errors import OptionsError
 
     shape = np.shape(constants['branch_stiffness'])
     if len(shape) != 2 or shape[0] != model.nu:
         raise OptionsError('actuation Options.inserts: drive_visco_link needs branch_stiffness of shape (nu, nbranch)')
+    # what the reference and the kernel's bind refuse at the step, refused here for every device (one message)
+    name = 'drive_visco_link'
+    chain.constant(name, 'stiffness', constants['stiffness'], (model.nu,), nonnegative=True, env=False)
+    branch = chain.constant(name, 'branch_stiffness', constants['branch_stiffness'], shape, nonnegative=True,
+                            env=False)
+    enabled = chain.boolean(name, 'enabled', constants.get('enabled', True))
+    chain.constant(name, 'enabled', enabled, shape, env=nenv)
+    times = np.broadcast_to(shaped(name, 'relaxation_time', constants['relaxation_time'], shape, False), shape)
+    active = enabled & (branch > 0)
+    chain.values(name, 'relaxation_time', np.where(active, times, 1), positive=True)
 
 
 def state(constants):

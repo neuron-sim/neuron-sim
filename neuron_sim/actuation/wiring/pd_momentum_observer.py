@@ -14,9 +14,11 @@ measured momentum, as after ``Solver.reset``); further ``_momentum``, ``_residua
 ``_unlimited_force`` and ``_force``.
 """
 
+import numpy as np
+
 from neuron_sim import ops
 from neuron_sim.actuation.pd.pd_momentum_observer.reference import History
-from neuron_sim.actuation.wiring import pd_law
+from neuron_sim.actuation.wiring import chain, pd_law
 
 READS = ('M', 'qpos', 'qfrc_applied', 'qfrc_bias')
 WRITES = ('qfrc_actuator',)
@@ -33,8 +35,17 @@ def state(constants):
             ('compensation', ('nv',), 'real'), ('unlimited_force', ('nv',), 'real'), ('force', ('nv',), 'real'))
 
 
-def check(model, constants):
+def check(model, constants, nenv=None):
     pd_law.joint_space(model, 'pd_momentum_observer')
+    # what the reference refuses at the step, refused here for every device (the kernel's bind refuses them too,
+    # with other messages)
+    name = 'pd_momentum_observer'
+    shape = (model.nv,)
+    chain.constant(name, 'time_constant', constants['time_constant'], shape, nonnegative=True, env=nenv)
+    chain.constant(name, 'compensation_limit', constants.get('compensation_limit', np.inf), shape,
+                   nonnegative=True, infinite='+', env=nenv)
+    chain.bracket(name, 'force_min', constants.get('force_min', -np.inf), 'force_max',
+                  constants.get('force_max', np.inf))
 
 
 def apply(m, d, state, *, time_constant, device='reference', **optional):

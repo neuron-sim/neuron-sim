@@ -20,7 +20,7 @@ State per group ``pd_energy_tank_energy`` (the tank, carried from step to step; 
 import numpy as np
 
 from neuron_sim import ops
-from neuron_sim.actuation.wiring import pd_law
+from neuron_sim.actuation.wiring import chain, pd_law
 
 READS = ('M', 'actuator_length', 'qfrc_applied')
 WRITES = ('actuator_force', 'qfrc_actuator')
@@ -36,8 +36,17 @@ def state(constants):
             *((field, (ngroup,), 'real') for field in GROUP), ('unlimited_force', ('nu',), 'real'))
 
 
-def check(model, constants):
+def check(model, constants, nenv=None):
     pd_law.check_groups(model, 'pd_energy_tank', constants['group_slots'])
+    # what the reference refuses at the step, refused here for every device (the kernel's bind refuses them too,
+    # with other messages); a negative capacity leaves no energy in [0, capacity], which the reference refuses
+    name = 'pd_energy_tank'
+    slots = chain.group_slots(name, constants['group_slots'], model.nu)
+    shape = (len(slots),)
+    chain.constant(name, 'capacity', constants['capacity'], shape, nonnegative=True, env=nenv)
+    ratio = chain.constant(name, 'recovery_ratio', constants['recovery_ratio'], shape, nonnegative=True, env=nenv)
+    if np.any(ratio > 1):
+        chain.refuse(name, f'constant recovery_ratio must lie in [0, 1], got {ratio[ratio > 1].flat[0]!r}')
 
 
 def apply(m, d, state, *, group_slots, capacity, recovery_ratio, device='reference'):

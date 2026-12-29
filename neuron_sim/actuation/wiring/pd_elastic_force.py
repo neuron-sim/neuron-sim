@@ -34,7 +34,7 @@ def state(constants):
             ('load_force', rotors, 'real'), ('force', ('nv',), 'real'))
 
 
-def check(model, constants):
+def check(model, constants, nenv=None):
     from neuron_sim.errors import OptionsError
 
     axis = np.asarray(constants['axis'])
@@ -43,18 +43,20 @@ def check(model, constants):
                            'per rotor')
     # what the reference refuses at the step, refused here for every device (the kernel does not check them)
     name = 'pd_elastic_force'
-    gear = chain.values(name, 'gear', constants['gear'])
+    # each constant broadcasts to (nenv, rotors), as the reference broadcasts it
+    shape = axis.shape
+    gear = chain.constant(name, 'gear', constants['gear'], shape, env=nenv)
     if np.any(gear == 0):
         chain.refuse(name, 'constant gear must be nonzero')
-    chain.values(name, 'rotor_inertia', constants['rotor_inertia'], positive=True)
+    chain.constant(name, 'rotor_inertia', constants['rotor_inertia'], shape, positive=True, env=nenv)
     for key in ('stiffness', 'damping'):
-        chain.values(name, key, constants[key], nonnegative=True)
+        chain.constant(name, key, constants[key], shape, nonnegative=True, env=nenv)
     for key in ('ki', 'backcalc'):
-        chain.values(name, key, constants.get(key, 0), nonnegative=True)
-    chain.bracket(name, 'torque_min', constants.get('torque_min', -np.inf), 'torque_max',
-                  constants.get('torque_max', np.inf))
-    chain.bracket(name, 'integral_min', constants.get('integral_min', -np.inf), 'integral_max',
-                  constants.get('integral_max', np.inf), zero=True)
+        chain.constant(name, key, constants.get(key, 0), shape, nonnegative=True, env=nenv)
+    bounds = {key: chain.constant(name, key, constants.get(key, sign * np.inf), shape, infinite=('+', '-'), env=nenv)
+              for key, sign in (('torque_min', -1), ('torque_max', 1), ('integral_min', -1), ('integral_max', 1))}
+    chain.bracket(name, 'torque_min', bounds['torque_min'], 'torque_max', bounds['torque_max'])
+    chain.bracket(name, 'integral_min', bounds['integral_min'], 'integral_max', bounds['integral_max'], zero=True)
 
 
 def apply(m, d, state, *, axis, gear, rotor_inertia, stiffness, damping, device='reference', **optional):

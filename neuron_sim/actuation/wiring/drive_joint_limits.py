@@ -25,7 +25,7 @@ def state(constants):
     return (('previous', ('nu',), 'real'), ('drive_used', (groups,), 'real'), ('regen_used', (groups,), 'real'))
 
 
-def check(model, constants):
+def check(model, constants, nenv=None):
     from neuron_sim.errors import OptionsError
 
     slots = np.asarray(constants['group_slots'])
@@ -33,6 +33,11 @@ def check(model, constants):
             or not np.array_equal(np.sort(slots[slots >= 0]), np.arange(model.nu))):
         raise OptionsError('actuation Options.inserts: drive_joint_limits needs group_slots that list every actuator '
                            'once, -1 pads')
+    # what the reference refuses at the step, refused here for every device (the kernel's bind too, with another
+    # message): finite and nonnegative, rise and fall broadcasting to (nenv, nu), the budgets to (nenv, groups)
+    for key, shape in (('rise', (model.nu,)), ('fall', (model.nu,)), ('drive_budget', (len(slots),)),
+                       ('regen_budget', (len(slots),))):
+        chain.constant('drive_joint_limits', key, constants[key], shape, nonnegative=True, env=nenv)
 
 
 def apply(m, d, ctrl, force, state, *, rise, fall, group_slots, drive_budget, regen_budget, device='reference'):

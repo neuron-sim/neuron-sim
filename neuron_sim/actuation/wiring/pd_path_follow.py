@@ -16,7 +16,7 @@ outer ends, clips the joint force once and adds it to ``qfrc_actuator``. Optiona
 import numpy as np
 
 from neuron_sim import ops
-from neuron_sim.actuation.wiring import pd_law
+from neuron_sim.actuation.wiring import chain, pd_law
 
 READS = ('xpos', 'cdof', 'subtree_com')
 WRITES = ('qfrc_actuator',)
@@ -42,6 +42,9 @@ def check(model, constants):
     if points.ndim or points.dtype.kind not in 'iu' or points < 2:
         raise OptionsError('actuation Options.pd_law: pd_law pd_path_follow needs points, a number of path points of '
                            'at least two')
+    # what the reference refuses at the step, refused here for every device (the kernel's bind also refuses them)
+    chain.ordered('pd_path_follow', 'force_min', constants.get('force_min', -np.inf), 'force_max',
+                  constants.get('force_max', np.inf))
 
 
 def apply(m, d, state, *, body, points, device='reference', **optional):

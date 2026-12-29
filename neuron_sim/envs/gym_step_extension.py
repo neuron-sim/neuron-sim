@@ -222,9 +222,16 @@ class GymStep(GymBatch):
 
         Raises InvalidArgumentError (also a ValueError) when the batch is closed.
         """
-        staged = copy(self._open())
+        live = self._open()
+        # The action is checked first (as sim.write checks it), so a refused action changes nothing.
+        live._values(live._env_ids(None), {'ctrl': action}, explain=True)
+        # The binds a step makes first (a cable binds restored rows with this Sim's controls, and rows that stepped
+        # since their bind) go through the topic handles, which work on the live Sim: make them there, before the
+        # copy, so the staged step starts from them as sim.step does.
+        for hook in live._before_step_hooks():
+            hook.before_step()
+        staged = copy(live)
         if staged._device == 'trn':
-            staged._values(staged._env_ids(None), {'ctrl': action})
             data = views._copy_fields(staged, ('ctrl',))
             staged._data = data.replace(
                 tensors={name: batches.copy() for name, batches in data.tensors.items()},

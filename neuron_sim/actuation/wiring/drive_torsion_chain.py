@@ -14,6 +14,7 @@ load prediction; the step integrates the load itself).
 import numpy as np
 
 from neuron_sim import ops
+from neuron_sim.actuation.wiring import chain
 from neuron_sim.actuation.wiring.motor_current import timestep
 
 STAGE = 'force'
@@ -34,6 +35,14 @@ def check(model, constants):
         raise OptionsError('actuation Options.inserts: drive_torsion_chain needs inertia (nodes,) or (nu, nodes) with '
                            'at least '
                            'two nodes')
+    # what the reference and the kernel's bind refuse at the step, refused here for every device (one message)
+    name, nodes = 'drive_torsion_chain', (model.nu, shape[-1])
+    segments = (model.nu, shape[-1] - 1)
+    chain.constant(name, 'inertia', constants['inertia'], nodes, positive=True, env=False)
+    for key in ('stiffness', 'damping'):
+        chain.constant(name, key, constants[key], segments, nonnegative=True, env=False)
+    connected = chain.boolean(name, 'connected', constants.get('connected', True))
+    chain.constant(name, 'connected', connected, segments, env=False)
 
 
 def state(constants):

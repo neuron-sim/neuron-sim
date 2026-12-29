@@ -36,18 +36,22 @@ def state(constants):
             ('regen_current', ('nu',), 'real'), ('shunt_current', (links,), 'real'))
 
 
-def check(model, constants):
+def check(model, constants, nenv=None):
     from neuron_sim.errors import OptionsError
 
     group = np.asarray(constants['group_id'])
     if group.shape != (model.nu,) or group.dtype.kind not in 'iu' or np.any(group < -1) or np.all(group < 0):
         raise OptionsError('actuation Options.inserts: drive_dc_link needs group_id as nu link indices or -1, at '
                            'least one link')
-    # what the reference refuses at the step, refused here for every device (the kernel does not check them)
-    name = 'drive_dc_link'
-    chain.values(name, 'capacitance', constants['capacitance'], positive=True)
-    chain.values(name, 'voltage_limit', constants['voltage_limit'], nonnegative=True)
-    chain.values(name, 'torque_constant', constants['torque_constant'], infinite=('+', '-'))
+    # what the reference refuses at the step, refused here for every device (the kernel does not check the values;
+    # it and the insert refuse the shapes too): capacitance positive, per link or per environment; voltage_limit
+    # nonnegative, per link, and torque_constant not NaN, per actuator (the insert broadcasts them without an
+    # environment axis); connected per actuator or per environment
+    name, links = 'drive_dc_link', (int(group.max()) + 1,)
+    chain.constant(name, 'capacitance', constants['capacitance'], links, positive=True, env=nenv)
+    chain.constant(name, 'voltage_limit', constants['voltage_limit'], links, nonnegative=True, env=False)
+    chain.constant(name, 'torque_constant', constants['torque_constant'], (model.nu,), infinite=('+', '-'), env=False)
+    chain.constant(name, 'connected', np.asarray(constants.get('connected', True), dtype=bool), (model.nu,), env=nenv)
 
 
 def apply(m, d, ctrl, force, state, *, group_id, capacitance, voltage_limit, torque_constant, connected=True,

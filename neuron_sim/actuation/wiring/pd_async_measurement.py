@@ -22,7 +22,8 @@ import numpy as np
 
 from neuron_sim import ops
 from neuron_sim.actuation.pd.pd_async_measurement.reference import History, Samples
-from neuron_sim.actuation.wiring import pd_law
+from neuron_sim.actuation.wiring import chain, pd_law
+from neuron_sim.actuation.wiring.implicit_pd_coupled import check_bounds
 
 READS = ('M', 'qfrc_applied', 'time')
 WRITES = ('qfrc_actuator',)
@@ -56,7 +57,11 @@ def state(constants):
             ('unlimited_force', ('nv',), 'real'), ('started', (1,), 'bool'))
 
 
-def check(model, constants):
+def check(model, constants, nenv=None):
+    """Refuse a model and constants the law cannot run with when the step is declared: hinge and slide joints
+    only; at least one source and one packet per stream; ``position_max_age`` and ``velocity_max_age``
+    nonnegative (+inf allowed) and ``position_available``, ``velocity_available`` scalar, per degree of freedom
+    and source or per environment; ``force_min`` and ``force_max`` as ``implicit_pd_coupled.check_bounds``."""
     from neuron_sim.errors import OptionsError
 
     pd_law.joint_space(model, 'pd_async_measurement')
@@ -64,6 +69,15 @@ def check(model, constants):
         if min(_sizes(constants, stream)) < 1:
             raise OptionsError('actuation Options.pd_law: pd_law pd_async_measurement needs at least one source and '
                                'one packet')
+    # what the reference and the kernel's bind refuse at the step, refused here for every device (one message)
+    name = 'pd_async_measurement'
+    for stream in STREAMS:
+        slots = (model.nv, _sizes(constants, stream)[0])
+        chain.constant(name, f'{stream}_max_age', constants.get(f'{stream}_max_age', np.inf), slots,
+                       nonnegative=True, infinite='+', env=nenv)
+        chain.constant(name, f'{stream}_available', np.asarray(constants.get(f'{stream}_available', True), bool),
+                       slots, env=nenv)
+    check_bounds(name, constants, (model.nv,), nenv)
 
 
 def apply(m, d, state, *, sources, packets, velocity_sources=None, velocity_packets=None, position_max_age=np.inf,

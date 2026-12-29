@@ -34,6 +34,9 @@ def check(model, constants, nenv=None):
     rated, peak, _ = (chain.constant(name, key, constants[key], shape, nonnegative=True, env=nenv)
                       for key in ('rated_current', 'peak_current', 'recovery'))
     chain.ordered(name, 'rated_current', rated, 'peak_current', peak)
+    # what the reference refuses at the step (reference.py:37, enabled broadcasting to (nenv, nu)), refused here for
+    # every device (the kernel's bind too, with another message); apply casts it to boolean
+    chain.constant(name, 'enabled', np.asarray(constants.get('enabled', True), dtype=bool), shape, env=nenv)
 
 
 def apply(m, d, ctrl, force, state, *, capacity, torque_constant, enabled=True, device='reference', **constants):

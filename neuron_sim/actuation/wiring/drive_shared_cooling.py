@@ -40,7 +40,7 @@ def state(constants):
             ('available_force', ('nu',), 'real'))
 
 
-def check(model, constants):
+def check(model, constants, nenv=None):
     from neuron_sim.errors import OptionsError
 
     group = np.asarray(constants['group'])
@@ -49,15 +49,18 @@ def check(model, constants):
                            'indices')
     # what the reference refuses at the step, refused here for every device (the kernel does not check them)
     name = 'drive_shared_cooling'
-    chain.values(name, 'torque_constant', constants['torque_constant'], infinite=('+', '-'))
+    # torque_constant is (nu,) with no environment axis (``parameters``); the others broadcast to (nenv, nu) per
+    # winding or (nenv, sinks) per sink, as the reference and the kernel's launch broadcast them
+    nodes = {key: (_sinks(constants),) if key in _SINK else (model.nu,) for key in CONSTANTS[2:]}
+    chain.constant(name, 'torque_constant', constants['torque_constant'], (model.nu,), infinite=('+', '-'), env=False)
     for key in ('winding_capacity', 'sink_capacity', 'contact_resistance'):
-        chain.values(name, key, constants[key], positive=True)
+        chain.constant(name, key, constants[key], nodes[key], positive=True, env=nenv)
     for key in ('resistance', 'conductance', 'force_limit'):
-        chain.values(name, key, constants[key], nonnegative=True)
-    chain.values(name, 'ambient', constants['ambient'])
+        chain.constant(name, key, constants[key], nodes[key], nonnegative=True, env=nenv)
+    chain.constant(name, 'ambient', constants['ambient'], nodes['ambient'], env=nenv)
     for low, high in (('winding_onset', 'winding_cutoff'), ('sink_onset', 'sink_cutoff')):
-        chain.ordered(name, low, chain.values(name, low, constants[low]), high, chain.values(name, high, constants[high]),
-                      strict=True)
+        chain.ordered(name, low, chain.constant(name, low, constants[low], nodes[low], env=nenv), high,
+                      chain.constant(name, high, constants[high], nodes[high], env=nenv), strict=True)
 
 
 @functools.cache

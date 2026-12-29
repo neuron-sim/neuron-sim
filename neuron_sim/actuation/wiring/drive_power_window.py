@@ -14,6 +14,7 @@ import numpy as np
 
 from neuron_sim import ops
 from neuron_sim.actuation.drives.drive_power_window.reference import WindowState
+from neuron_sim.actuation.wiring import chain
 from neuron_sim.actuation.wiring.drive_dc_bus import listed
 from neuron_sim.actuation.wiring.motor_current import timestep
 
@@ -31,13 +32,24 @@ def state(constants):
             ('drive_energy', (groups,), 'real'), ('regen_energy', (groups,), 'real'))
 
 
-def check(model, constants):
+def check(model, constants, nenv=None):
+    """Refuse constants the insert cannot run with when the step is declared: ``capacity`` a positive integer;
+    ``group_slots`` as ``chain.group_slots``; ``window`` finite and positive, ``energy_limit`` and
+    ``regen_budget`` nonnegative (+inf allowed), each scalar, per group or per environment; ``enabled`` scalar,
+    per actuator or per environment."""
     from neuron_sim.errors import OptionsError
 
     capacity = constants['capacity']
     if int(capacity) != capacity or int(capacity) < 1:
         raise OptionsError('actuation Options.inserts: drive_power_window needs capacity as a positive integer ring '
                            'length')
+    # what the reference and the kernel's bind refuse at the step, refused here for every device (one message)
+    name = 'drive_power_window'
+    groups = (len(chain.group_slots(name, constants['group_slots'], model.nu)),)
+    chain.constant(name, 'window', constants['window'], groups, positive=True, env=nenv)
+    for key in ('energy_limit', 'regen_budget'):
+        chain.constant(name, key, constants.get(key, np.inf), groups, nonnegative=True, infinite='+', env=nenv)
+    chain.constant(name, 'enabled', np.asarray(constants.get('enabled', True), dtype=bool), (model.nu,), env=nenv)
 
 
 def apply(m, d, ctrl, force, state, *, group_slots, capacity, window, energy_limit, enabled=True, device='reference',

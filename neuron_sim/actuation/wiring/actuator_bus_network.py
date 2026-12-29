@@ -35,7 +35,7 @@ def _actuators(actuator_node, optional):
     return np.asarray(optional.get('actuators', np.arange(len(np.asarray(actuator_node)))))
 
 
-def check(model, constants):
+def check(model, constants, nenv=None):
     from neuron_sim.errors import OptionsError
 
     actuators = _actuators(constants['actuator_node'], constants)
@@ -62,6 +62,13 @@ def check(model, constants):
     chain.values(name, 'torque_constant', constants['torque_constant'])
     if 'line_enabled' in constants:
         chain.boolean(name, 'line_enabled', constants['line_enabled'])
+    # what the reference refuses at the step, refused here for every device (the kernel's launch fails too, with
+    # another message): each parameter broadcasting to (nenv, sources), (nenv, lines) or (nenv, drives)
+    sizes = {'source_voltage': len(sources), 'line_resistance': len(lines), 'line_enabled': len(lines),
+             'actuator_resistance': len(drives), 'current_limit': len(drives), 'torque_constant': len(drives)}
+    for key, size in sizes.items():
+        if key in constants:
+            chain.constant(name, key, np.asarray(constants[key], dtype=np.float64), (size,), env=nenv)
 
 
 @functools.cache

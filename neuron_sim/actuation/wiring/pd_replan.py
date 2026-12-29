@@ -20,7 +20,7 @@ import numpy as np
 
 from neuron_sim import ops
 from neuron_sim.actuation.pd.pd_replan.reference import History
-from neuron_sim.actuation.wiring import pd_law
+from neuron_sim.actuation.wiring import chain, pd_law
 
 READS = ('M', 'qpos', 'qfrc_applied', 'qfrc_bias')
 WRITES = ('qfrc_actuator',)
@@ -40,6 +40,9 @@ def state(constants):
 
 def check(model, constants):
     pd_law.joint_space(model, 'pd_replan')
+    # what the reference refuses at the step, refused here for every device (the kernel's bind also refuses them)
+    chain.ordered('pd_replan', 'force_min', constants.get('force_min', -np.inf), 'force_max',
+                  constants.get('force_max', np.inf))
 
 
 def apply(m, d, state, *, device='reference', **optional):

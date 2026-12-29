@@ -24,7 +24,7 @@ def check(model, constants, nenv=None):
     """Refuse constants the insert cannot run with when the step is declared, before its state is sized:
     ``group_slots`` as ``chain.group_slots``; ``drive_budget`` (per group) and ``minimum_power`` finite and
     nonnegative; ``weight`` positive; ``power_limit`` nonnegative (+inf allowed); ``drive_efficiency`` in
-    (0, 1]; integer ``priority``. Each may carry one environment axis of ``nenv`` rows."""
+    (0, 1]; integer ``priority``; boolean ``enabled``. Each may carry one environment axis of ``nenv`` rows."""
     name, shape = 'drive_power_priority', (model.nu,)
     groups = (len(chain.group_slots(name, constants['group_slots'], model.nu)),)
     chain.constant(name, 'drive_budget', constants['drive_budget'], groups, nonnegative=True, env=nenv)
@@ -34,6 +34,8 @@ def check(model, constants, nenv=None):
                    infinite='+', env=nenv)
     chain.fraction(name, 'drive_efficiency', constants.get('drive_efficiency', 1.), shape, env=nenv)
     chain.integer(name, 'priority', constants['priority'], shape, env=nenv)
+    # what the reference and the kernel's bind refuse at the step, refused here for every device (one message)
+    chain.constant(name, 'enabled', chain.boolean(name, 'enabled', constants.get('enabled', True)), shape, env=nenv)
 
 
 def apply(m, d, ctrl, force, state, *, group_slots, drive_budget, minimum_power, priority, device='reference',

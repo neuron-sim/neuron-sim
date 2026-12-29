@@ -28,8 +28,16 @@ def state(constants):
 
 
 def check(model, constants):
+    """Refuse a model and constants the law cannot run with when the step is declared: one activation slot per
+    actuator, standard actuators; every constant finite, scalar or per actuator (no environment axis), with
+    ``engage >= release >= 0`` and ``min_dwell``, ``tau`` nonnegative."""
     chain.activation_slots(model, 'drive_relay')
     chain.standard_actuators(model, 'drive_relay')
+    # what the reference and the kernel's bind refuse at the step, refused here for every device (one message)
+    name, shape = 'drive_relay', (model.nu,)
+    values = {key: chain.constant(name, key, constants[key], shape, nonnegative=key in ('release', 'min_dwell', 'tau'),
+                                  env=False) for key in CONSTANTS}
+    chain.ordered(name, 'release', values['release'], 'engage', values['engage'])
 
 
 def apply(m, d, ctrl, force, state, *, engage, release, min_dwell, tau, gain, enabled=True, device='reference'):

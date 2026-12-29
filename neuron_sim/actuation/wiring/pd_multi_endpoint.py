@@ -14,7 +14,7 @@ step), ``_target_vel`` (world twist, linear then angular), ``_kp``, ``_kd`` (per
 import numpy as np
 
 from neuron_sim import ops
-from neuron_sim.actuation.wiring import pd_law
+from neuron_sim.actuation.wiring import chain, pd_law
 
 READS = ('xpos', 'xquat', 'cdof', 'subtree_com')
 WRITES = ('qfrc_actuator',)
@@ -39,6 +39,12 @@ def check(model, constants):
     if (bodies.ndim != 1 or not bodies.size or bodies.dtype.kind not in 'iu'
             or np.any((bodies < 1) | (bodies >= model.nbody))):
         raise OptionsError('actuation Options.pd_law: pd_law pd_multi_endpoint needs body indices other than the world')
+    # what the reference refuses at the step, refused here for every device (the kernel's bind refuses them too,
+    # with other messages)
+    name = 'pd_multi_endpoint'
+    chain.values(name, 'weight', constants.get('weight', 1), nonnegative=True)
+    chain.bracket(name, 'force_min', constants.get('force_min', -np.inf), 'force_max',
+                  constants.get('force_max', np.inf), feasible=True)
 
 
 def apply(m, d, state, *, bodies, device='reference', **optional):

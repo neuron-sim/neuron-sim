@@ -14,7 +14,7 @@ bound). Inputs per edge (``ImplicitPD(initial=...)`` and ``Solver.write``): ``pd
 import numpy as np
 
 from neuron_sim import ops
-from neuron_sim.actuation.wiring import pd_law
+from neuron_sim.actuation.wiring import chain, pd_law
 
 READS = ('M', 'qpos', 'qfrc_applied')
 WRITES = ('qfrc_actuator',)
@@ -30,7 +30,7 @@ def state(constants):
             ('unlimited_force', (nedge,), 'real'), ('edge_force', (nedge,), 'real'), ('force', ('nv',), 'real'))
 
 
-def check(model, constants):
+def check(model, constants, nenv=None):
     from neuron_sim.errors import OptionsError
 
     pd_law.joint_space(model, 'pd_sync_graph')
@@ -39,6 +39,17 @@ def check(model, constants):
             or np.any(edges < 0) or np.any(edges >= model.nv) or np.any(edges[:, 0] == edges[:, 1])):
         raise OptionsError('actuation Options.pd_law: pd_law pd_sync_graph needs edges, pairs of distinct degree of '
                            'freedom indices')
+    # what the reference refuses at the step, refused here for every device (pd_sync_graph/reference.py:41-48 and
+    # transmission_pd/reference.py:51; NaN force limits pass there, and their shape is left to the step)
+    name = 'pd_sync_graph'
+    ratio = chain.constant(name, 'ratio', constants['ratio'], (len(edges),), env=nenv)
+    zero = ratio.astype(np.float32) == 0
+    if np.any(zero):
+        chain.refuse(name, f'constant ratio must be nonzero (also in float32), got {ratio[zero].flat[0]!r}')
+    chain.constant(name, 'torque_limit', constants.get('torque_limit', np.inf), (model.nv,), nonnegative=True,
+                   infinite='+', env=nenv)
+    chain.ordered(name, 'force_min', constants.get('force_min', -np.inf), 'force_max',
+                  constants.get('force_max', np.inf))
 
 
 def apply(m, d, state, *, edges, ratio, device='reference', **optional):

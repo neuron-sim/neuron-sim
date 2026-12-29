@@ -20,7 +20,7 @@ import numpy as np
 
 from neuron_sim import ops
 from neuron_sim.actuation.pd.pd_periodic_track.reference import History, Phase
-from neuron_sim.actuation.wiring import pd_law
+from neuron_sim.actuation.wiring import chain, pd_law
 
 READS = ('M', 'qpos', 'qfrc_applied')
 WRITES = ('qfrc_actuator',)
@@ -43,6 +43,10 @@ def state(constants):
 
 def check(model, constants):
     pd_law.joint_space(model, 'pd_periodic_track')
+    # what the reference refuses at the step, refused here for every device (the kernel's bind also refuses them)
+    chain.values('pd_periodic_track', 'period', constants.get('period', 2 * np.pi), positive=True)
+    chain.ordered('pd_periodic_track', 'force_min', constants.get('force_min', -np.inf), 'force_max',
+                  constants.get('force_max', np.inf))
 
 
 def apply(m, d, state, *, device='reference', **optional):

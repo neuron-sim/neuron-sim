@@ -13,6 +13,7 @@ import numpy as np
 
 from neuron_sim import ops
 from neuron_sim.actuation.core.control_clock.reference import ClockState
+from neuron_sim.actuation.wiring import chain
 
 STAGE = 'ctrl'
 READS = ()
@@ -26,13 +27,16 @@ def state(constants):
             ('frozen', (1,), 'bool'), ('accepted', (1,), 'bool'))
 
 
-def check(model, constants):
+def check(model, constants, nenv=None):
     from neuron_sim.errors import OptionsError
 
     period = np.asarray(constants['period'])
     if period.dtype.kind not in 'iu' or period.ndim > 1 or np.any(period < 1):
         raise OptionsError('actuation Options.inserts: control_clock needs period, positive integer ticks (scalar or '
                            'per environment)')
+    # what the reference refuses at the step, refused here for every device (the kernel refuses it too): period
+    # one value or one per environment (apply broadcasts it to (nenv,)), each within int64
+    chain.integer('control_clock', 'period', period, (), minimum=1, maximum=np.iinfo(np.int64).max, env=nenv)
 
 
 def apply(m, d, ctrl, force, state, *, period, device='reference'):

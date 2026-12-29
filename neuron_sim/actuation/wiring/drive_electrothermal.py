@@ -36,12 +36,26 @@ def state(constants):
             ('bus_current', (buses,), 'real'), ('bad', (1,), 'bool'))
 
 
-def check(model, constants):
+def check(model, constants, nenv=None):
     from neuron_sim.errors import OptionsError
 
     group = np.asarray(constants['group'])
     if group.shape != (model.nu,) or group.dtype.kind not in 'iu' or np.any(group < 0):
         raise OptionsError('actuation Options.inserts: drive_electrothermal needs group as nu nonnegative bus indices')
+    # what the reference refuses at the step, refused here for every device (the kernel's bind refuses them too):
+    # the drive constants finite, scalar or per actuator, source_voltage and bus_resistance per bus (the operator
+    # broadcasts them without an environment axis), with the signs below and onset below cutoff; enabled per
+    # actuator or per environment
+    name, nu, buses = 'drive_electrothermal', model.nu, (int(group.max()) + 1,)
+    signs = dict(resistance=dict(positive=True), inductance=dict(nonnegative=True),
+                 torque_constant=dict(nonnegative=True), current_limit=dict(nonnegative=True), ambient={},
+                 capacity=dict(positive=True), conductance=dict(nonnegative=True), onset={}, cutoff={})
+    drive = {key: chain.constant(name, key, constants[key], (nu,), env=False, **sign) for key, sign in signs.items()}
+    chain.ordered(name, 'onset', drive['onset'].astype(np.float32), 'cutoff', drive['cutoff'].astype(np.float32),
+                  strict=True)
+    chain.constant(name, 'source_voltage', constants['source_voltage'], buses, positive=True, env=False)
+    chain.constant(name, 'bus_resistance', constants['bus_resistance'], buses, nonnegative=True, env=False)
+    chain.constant(name, 'enabled', np.asarray(constants.get('enabled', True), dtype=bool), (nu,), env=nenv)
 
 
 def apply(m, d, ctrl, force, state, *, group, source_voltage, enabled=True, device='reference', **constants):

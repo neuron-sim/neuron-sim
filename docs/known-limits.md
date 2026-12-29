@@ -246,6 +246,10 @@ is a way. The topic and guide pages give more detail.
   NKI simulator only; the chip test has not run yet.
 - Cables run in float32 only. A cable takes new positions and velocities only as a new frame target of its
   solver; the handle's `set_positions` and `set_velocities` raise.
+- The cable step variants (`ns.cable.Options` `axial`, `node_step`, `chain`, `bending`, `reel` and `transport`
+  other than their defaults) and the cable operators that need added step fields other than
+  `cable_node_temperature` run on the simulator only: the resident cable program of trainium has no place for them,
+  and attach refuses them there (`NotImplementedError`). See [Cable](topics/cable.md).
 - Not available: corotated and Neo-Hookean materials (MPM and FEM), MPM snow and muscle, a position-based
   liquid, and a divergence-free SPH solver (`ns.sph.Options(pressure="dual")` is the projection that exists).
   `ns.deformables.NOT_AVAILABLE` lists them with the reason.
@@ -292,10 +296,10 @@ is a way. The topic and guide pages give more detail.
   between the resident passes. The NKI simulator is slow at this: one step of a 16 x 12 frame with a 256 map takes
   about 15 s; use small images and few lights there.
 - The other lighting and texture selections launch their kernels, on the simulator and on trainium. Their
-  tables (texture atlases and frames, light profiles, decal atlases) are kept in every partition next to a tile
-  of pixels; one that does not fit raises `CapacityError` when the options are attached, with the bytes the
-  kernel build needs. The `environment_light` mip chain and the `material_layer_blend` weight texture are checked
-  at the first step only.
+  tables (texture atlases and frames, light profiles, decal atlases, the `material_layer_blend` weight texture and
+  the `environment_light` mip chain) are kept in every partition next to a tile of pixels; one that does not fit
+  raises `CapacityError` when the options are attached (the mip chain also in `sim.configure`), with the bytes the
+  kernel build needs.
 - On trainium the render pass that composes such a selection (raster with `clip`, the lighting step with an
   insert or `samples`, the texture step with a `texture_lookup`) runs on the host between the resident passes:
   every step copies the batch fields from the device and the pass's images back, as does the shadow step with a

@@ -20,6 +20,7 @@ import numpy as np
 
 from neuron_sim import ops
 from neuron_sim.actuation.wiring import pd_law
+from neuron_sim.actuation.wiring.implicit_pd_coupled import shaped
 
 READS = ('M', 'qpos', 'qfrc_applied')
 WRITES = ('actuator_force', 'qfrc_actuator')
@@ -35,8 +36,14 @@ def state(constants):
             ('unmet', ('nv',), 'real'), ('delta_qvel', ('nv',), 'real'))
 
 
-def check(model, constants):
+def check(model, constants, nenv=None):
     pd_law.joint_space(model, 'pd_actuator_allocation')
+    # what the reference and the kernel's bind refuse at the step whatever ``available`` holds, refused here for
+    # every device (one message): ``weight``, ``force_min`` and ``force_max`` not broadcasting per actuator. Their
+    # ranges are checked at the step on the available actuators only (an input), so not here.
+    for key in OPTIONAL:
+        if constants.get(key) is not None:
+            shaped('pd_actuator_allocation', key, constants[key], (model.nu,), nenv)
 
 
 def apply(m, d, state, *, weight=1, force_min=None, force_max=None, device='reference'):

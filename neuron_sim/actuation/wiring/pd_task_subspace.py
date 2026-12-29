@@ -13,8 +13,10 @@ task axis, linear then angular; false: the axis is free). State ``pd_task_subspa
 ``_force`` (its joint force) and ``_valid``.
 """
 
+import numpy as np
+
 from neuron_sim import ops
-from neuron_sim.actuation.wiring import pd_law
+from neuron_sim.actuation.wiring import chain, pd_law
 
 READS = ('xpos', 'xquat', 'cdof', 'subtree_com')
 WRITES = ('qfrc_actuator',)
@@ -33,6 +35,10 @@ def state(constants):
 
 def check(model, constants):
     pd_law.check_body(model, 'pd_task_subspace', constants)
+    # what the reference refuses at the step, refused here for every device (task_position_pd/reference.py:45; NaN
+    # passes there, and the shape is left to the step)
+    chain.ordered('pd_task_subspace', 'force_min', constants.get('force_min', -np.inf), 'force_max',
+                  constants.get('force_max', np.inf))
 
 
 def apply(m, d, state, *, body, device='reference', **optional):

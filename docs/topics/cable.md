@@ -66,7 +66,7 @@ with the MJCF custom numerics `cable_ncable` and `cable_capacity`.
 | `chain` | `"full"` | `"network"`: unilateral spring-dampers, no bending. |
 | `bending` | `"isotropic"` | `"anisotropic"` or `"plastic"`. |
 | `reel` | `"winch"` | `"dual"`, `"buffer"` or `"substeps"`. |
-| `transport` | `"batch"` | `"material"`: remap mass, momentum and markers when a frame is bound. |
+| `transport` | `"batch"` | `"material"`: remap mass, momentum and markers when a frame is bound (by `write`, or by the bind `sim.step` makes before each step; on an unchanged grid it keeps the mass and momentum as they are). The feed values must broadcast to one per end; a wrong shape is refused at attach. |
 | `parameters` | `{}` | Constants of the selected variants, by operator name. |
 | `state` | `{}` | Initial values of the added step fields the selected operators need. |
 

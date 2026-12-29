@@ -11,6 +11,7 @@ operator predicts for the pair alone (the step integrates with all forces itself
 import numpy as np
 
 from neuron_sim import ops
+from neuron_sim.actuation.wiring import chain
 from neuron_sim.primitives.support import reference as _support
 
 STAGE = 'force'
@@ -25,13 +26,28 @@ def state(constants):
             ('delta_qvel', ('nv',), 'real'))
 
 
-def check(model, constants):
+def check(model, constants, nenv=None):
     from neuron_sim.errors import OptionsError
 
     pair = np.asarray(constants['pair'])
     if (pair.shape != (2,) or pair.dtype.kind not in 'iu' or pair[0] == pair[1]
             or np.any((pair < 0) | (pair >= model.nu))):
         raise OptionsError('actuation Options.inserts: actuator_antagonistic needs pair, two distinct actuator indices')
+    # what the reference refuses at the step, refused here for every device (the kernel's bind refuses them too,
+    # with another message): branch constants broadcasting to (nenv, 2), finite in float32, kp and kd nonnegative,
+    # force_max nonnegative (+inf allowed); preload finite, scalar or per environment
+    name = 'actuator_antagonistic'
+    chain.constant(name, 'rest_length', constants['rest_length'], (2,), env=nenv)
+    for key in ('kp', 'kd'):
+        chain.constant(name, key, constants[key], (2,), nonnegative=True, env=nenv)
+    chain.constant(name, 'force_max', constants.get('force_max', np.inf), (2,), nonnegative=True, infinite='+',
+                   env=nenv)
+    preload = chain.values(name, 'preload', constants.get('preload', 0))
+    rows = preload.shape[:1]
+    if (preload.ndim > 2 or preload.shape[1:] not in ((), (1,))
+            or (rows and nenv is not None and rows[0] not in (1, nenv))):
+        chain.refuse(name, f'constant preload must be a scalar or one value per environment, got shape '
+                           f'{preload.shape}')
 
 
 def apply(m, d, ctrl, force, state, *, pair, rest_length, kp, kd, preload=0, device='reference', **optional):

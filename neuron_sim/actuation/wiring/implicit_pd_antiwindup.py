@@ -32,16 +32,22 @@ def state(constants):
             ('saturated', ('nv',), 'bool'))
 
 
-def check(model, constants):
+def check(model, constants, nenv=None):
     pd_law.joint_space(model, 'implicit_pd_antiwindup')
     # what the reference refuses at the step, refused here for every device (the kernel does not check them)
     name = 'implicit_pd_antiwindup'
-    chain.values(name, 'backcalc', constants.get('backcalc', 0), nonnegative=True)
-    chain.bracket(name, 'force_min', constants.get('force_min', -np.inf), 'force_max', constants.get('force_max', np.inf))
-    chain.bracket(name, 'integral_min', chain.values(name, 'integral_min', constants['integral_min']), 'integral_max',
-                  chain.values(name, 'integral_max', constants['integral_max']), zero=True)
+    # each constant broadcasts to (nenv, nv), as the reference and the kernel's bind broadcast it
+    shape = (model.nv,)
+    chain.constant(name, 'backcalc', constants.get('backcalc', 0), shape, nonnegative=True, env=nenv)
+    chain.bracket(name, 'force_min', chain.constant(name, 'force_min', constants.get('force_min', -np.inf), shape,
+                                                    infinite=('+', '-'), env=nenv),
+                  'force_max', chain.constant(name, 'force_max', constants.get('force_max', np.inf), shape,
+                                              infinite=('+', '-'), env=nenv))
+    low, high = (chain.constant(name, key, constants[key], shape, env=nenv) for key in ('integral_min', 'integral_max'))
+    chain.bracket(name, 'integral_min', low, 'integral_max', high, zero=True)
     if 'conditional' in constants:
-        chain.boolean(name, 'conditional', constants['conditional'])
+        chain.constant(name, 'conditional', chain.boolean(name, 'conditional', constants['conditional']), shape,
+                       env=nenv)
 
 
 @functools.cache
