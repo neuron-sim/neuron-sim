@@ -145,7 +145,9 @@ assert STEADY_XML != CABLE_XML
 # leaves out): 9.26 single-value bounds at step 4 on the chip, 0.90 of the propagated bound. For
 # rigid_cloth_cable_joint the same frame (column 2, the y load of about 20) was up to 2.12 single-value bounds
 # apart over the fifteen steps of ``follow``, 0.69 of the propagated bound, the kernel on the same inputs within
-# 0.21.
+# 0.21. Its cable velocities, which the cable step recovers from the positions (``recovered``), were up to 1.41
+# single-value bounds apart (step 9), 0.42 of the recovered bound; the cable step on the simulator's state with the
+# simulator's row result gave the simulator's cable bit for bit on the chip at every step.
 # sph_cloth_cable_step at dt 0.75 blew up (see its scene); there the cloth positions grew 3 times further apart a
 # step on the chip (0.21, 0.69, 1.98 bounds), as the SVK membrane force, cubic in the stretch, carries them, with
 # the row on the same inputs within 0.12.
@@ -281,7 +283,8 @@ SCENES = {
                                      test_rigid_cloth_cable_joint.USE,
                                      {'cloth': ('cloth_applied_force', 'position', 'velocity'), 'cable': CABLE,
                                       'coupling': ('cloth_cable_joint_load',)}, STEADY_XML, steps=20, against='sim',
-                                     nenv=THREE, propagated=(('coupling', 'cloth_cable_joint_load'), ('cable', 'controls'),
+                                     nenv=THREE, recovered=('cable',),
+                                     propagated=(('coupling', 'cloth_cable_joint_load'), ('cable', 'controls'),
                                                              ('cloth', 'cloth_applied_force'))),
     'rigid_fem_cable_joint': Scene(lambda: (cable_fem_options(STEADY), cable_options()), test_rigid_fem_cable_joint.USE,
                                    {'fem': ('velocity', 'position'), 'cable': CABLE,
@@ -512,12 +515,14 @@ def follow(name, device, steps=20):
     another load. Each Sim runs on its own: no state is carried from one to the other, so the loads the row writes
     (``scene.propagated``, read after the call), and ``xfrc_applied`` (the term is its only source:
     ``xfrc_applied - previous + load`` is the body load itself on each device), take the propagated bound of
-    ``compare``."""
+    ``compare``, and so do the velocities of ``scene.recovered`` (the start of each step is the position read after
+    the call before it; zero before the first step, both Sims being built alike)."""
     from unittest import mock
 
     scene = SCENES[name]
     sims = [build(scene, device), build(scene, 'sim')]
     given, calls = [None, None], []
+    start = dict.fromkeys(scene.recovered, 0.)
     for sim in sims:
         sim.write(qvel=np.full((scene.nenv, 1), .5, np.float32))
     with mock.patch.object(ops, 'run', _recorder(scene.use.name, calls)):
@@ -528,14 +533,20 @@ def follow(name, device, steps=20):
             actual, expected = (read(sim, scene.fields) | {('rigid', 'xfrc_applied'): sim.read('xfrc_applied')[
                 'xfrc_applied']} for sim in sims)
             assert np.any(expected[('rigid', 'xfrc_applied')]), stage
+            shift = {topic: np.abs(actual[topic, 'position'] - expected[topic, 'position'].astype(np.float64))
+                     for topic in scene.recovered}
             for key, value in expected.items():
                 value = value.astype(np.float64)
                 bound = 16 * np.finfo(np.float32).eps * (1 + np.abs(value))
+                if key[1] == 'velocity' and key[0] in scene.recovered:
+                    bound = bound + (shift[key[0]] + start[key[0]]) / sims[1].timestep
                 if key in scene.propagated or (key == ('rigid', 'xfrc_applied') and scene.propagated):
                     bound = bound + _propagated(scene._replace(against='sim'), given, sims[1].timestep, key,
                                                 value.shape)
                 error = np.abs(actual[key] - value) / bound
                 assert error.max() <= 1, (stage, key, float(error.max()))
+            # the row does not move the recovered topics: the next step starts from these positions
+            start = shift
             for sim in sims:
                 advance(sim)
     assert not np.allclose(sims[1].read('qpos')['qpos'], 0)
