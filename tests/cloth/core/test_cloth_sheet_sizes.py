@@ -101,6 +101,19 @@ def test_restore_of_a_large_sheet(launch, vertices):
 
 
 @pytest.mark.simulator
+def test_chip_restore_launch_on_simulated_trainium():
+    """The per-leaf launch of the chip test (``tests/chip/cloth/test_cloth_restore_sizes.py``) through
+    ``device._launch`` with the NeuronCore runtime replaced by the NKI simulator, on a sheet that restores as leaf
+    kernels: each leaf's inputs bound by name (``old_labels`` is read and written), the reference's bits."""
+    from tests.chip.cloth import test_cloth_restore_sizes as chip
+    from tests.support.simulated_trainium import trainium
+
+    with trainium() as runtime:
+        restored(RESTORED + 3, chip._chip(chip._Owner()))
+    assert runtime.executed and all(name.startswith('cloth_restore_') for name in runtime.executed)
+
+
+@pytest.mark.simulator
 def test_restore_leaves_of_the_largest_sheet():
     from neuron_sim.cloth.core.cloth_batch_state import kernel as batch
     from neuron_sim.runtime import conv

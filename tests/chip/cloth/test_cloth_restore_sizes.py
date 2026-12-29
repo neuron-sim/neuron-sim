@@ -42,6 +42,10 @@ def _chip(owner):
             data.fields[name] = (array.shape[1:], array.dtype)
             data.tensors[name] = [_device._upload_batch(array, name, None)]
         for name in leaf.writes:
+            if name in data.tensors:
+                # an input the leaf also writes (``old_labels``): device._launch writes it into a spare tensor
+                # and swaps, as for a resident field
+                continue
             rows, width, integer = leaf.cloth_outputs[name]
             data.fields[name] = ((1, rows, width), np.dtype(np.int32 if integer else np.float32))
             data.tensors[name] = [None]
