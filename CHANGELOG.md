@@ -11,6 +11,12 @@ release is made.
 
 ### Changed
 
+- A step with a shadow map (`shadow_map` other than `"ray"`) runs faster on `"trainium"`, with the same images and
+  fields on every device: the shadow step's receiver queries and shading go up to 16 tiles of pixels to a launch
+  (were one; a step of two 64 x 48 images with three light slots made 199 launches, now 19), and the depth pass
+  gives each band of map rows only the triangles that can cover it, in chunks of a quarter of them, and returns
+  only the depths. On the chip, two environments: 45 ms a step with 256-texel maps (was 180 ms under the same
+  load) and 94 ms with 1024-texel maps (was 258 ms; the first step compiles in 112 s, was 383 s).
 - `ns.GymBatch` takes `decimation=K` (default 1): one `step` writes the action once and makes `sim.step(K)`, so
   `ns.substeps(K)` can run the whole control interval as one device program; rewards, `elapsed_steps` and
   `max_episode_steps` count decisions. It takes `reset_policy=` (any `ns.reset` policy), used on explicit and

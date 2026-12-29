@@ -27,7 +27,7 @@ import numpy as np
 from neuron_sim import ops
 from neuron_sim.ops.operator import Operator
 from neuron_sim.runtime import launcher, layout, plan, step_extension
-from neuron_sim.runtime.layout_render import _IMAGE
+from neuron_sim.runtime.layout_render import _IMAGE, _hw
 from neuron_sim.rigid.core.com_pos import static as com_pos
 from neuron_sim.rigid.core.kinematics import static as kinematics
 from neuron_sim.render.lighting.render_shadow_step import static as render_shadow_step
@@ -258,6 +258,31 @@ def _bound(stage, launch):
     return local
 
 
+# Receiver queries and shaded pixels per partition and launch at most (``_packed``)
+_LANES = 16
+
+
+def _packed(make, count, G):
+    """``make(lanes)``: a kernel that takes ``128 * lanes`` queries or pixels a launch, for ``count`` of them. With
+    ``G`` = 1, ``lanes`` is the smallest power of two up to :data:`_LANES` that takes them in one launch, or the
+    largest that fits a partition: each standalone launch of the host form costs a round trip to the device, and
+    every lane is computed by the same operations whatever ``lanes``. A packed (``G`` > 1) build keeps ``G``."""
+    from neuron_sim.runtime import conv as _conv
+
+    if G != 1:
+        return make(G)
+    lanes = 1
+    while lanes < _LANES and 128 * lanes < count:
+        lanes *= 2
+    while True:
+        try:
+            return make(lanes)
+        except _conv.CapacityError:
+            if lanes == 1:
+                raise
+            lanes //= 2
+
+
 def build(model, G=1, *, com=None):
     from neuron_sim.runtime import conv as _conv
     from neuron_sim.rigid.core.com_pos import kernel as com_pos
@@ -269,13 +294,17 @@ def build(model, G=1, *, com=None):
     center = com_pos if com is None else (launcher._implementation(model, com.segment)
                                           or ops.locate(com.segment, 'kernel'))
     poses = kinematics.build(model, G), center.build(model, G)
-    shadow = render_shadow_step.build(model, G)
-    shader = _shader(model, G)
+    images = model.ncam * int(np.prod(_hw(model)))
+    slots = max(1, len(render_shadow_step.light_ids(model)))
 
     def execute(data, launch):
         current = data
         for stage in poses:
             current = _bound(stage, launch).simulate(current)
+        shadow = _packed(lambda lanes: render_shadow_step.build(model, G, lanes=lanes), data.nenv * images * slots,
+                         G)
+        shader = _packed(lambda lanes: model.cache((__name__, 'shader', lanes), lambda: _shader(model, lanes)),
+                         data.nenv * images, G)
         query = _bound(shadow, launch)
         query.poses = _bound(shadow.poses, launch)
         query.raster = _bound(shadow.raster, launch)
