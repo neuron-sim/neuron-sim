@@ -701,14 +701,14 @@ def _ray_launch(model, data, module, launches, transfers):
 _PART = 'raster_part'
 
 
-def _part_tensor(storage, first, core):
-    """The device tensor holding ``first`` (the first pack of one launch of a split leaf), made once per core.
-    A launch parameter, not Sim state: it is written without a transfer record."""
+def _part_tensor(storage, first, core, transfers):
+    """The device tensor holding ``first`` (the first pack of one launch of a split leaf), made once per core and
+    kept with the program's workspace. A launch parameter, not Sim state, but a host-to-device write all the same:
+    it goes through the recorded upload (one upload of 512 bytes per launch part, at the program's first run on
+    that core)."""
     key = (_PART, first, core)
     if key not in storage:
-        runtime, _ = _runtime()
-        storage[key] = runtime.NrtpyTensor.from_numpy(np.full((_ROWS, 1), first, np.int32), _PART,
-                                                      core_id=core or _CORE)
+        storage[key] = _upload_batch(np.full((_ROWS, 1), first, np.int32), _PART, transfers, core=core or _CORE)
     return storage[key]
 
 
@@ -781,7 +781,8 @@ def _resident_launch(program, data, launches, transfers):
         executable = _on_core(step.model, executable, data.core)
         kernel = step.kernel
         parts = getattr(kernel, 'parts', ())
-        split = [_part_tensor(storage, first, data.core) for first in parts] if len(parts) > 1 else [None]
+        split = ([_part_tensor(storage, first, data.core, data.recorder if transfers is None else transfers)
+                  for first in parts] if len(parts) > 1 else [None])
         for batch, start in enumerate(batches):
             for part in split:
                 reads = {key: (part if port == _PART and part is not None else
