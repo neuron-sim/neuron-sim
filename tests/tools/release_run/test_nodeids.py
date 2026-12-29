@@ -176,6 +176,74 @@ def test_several_argnames(tmp_path):
     assert nodeids.param_ids(tmp_path, 'tests/test_m.py', None, 'test_tuple_names') == ['1.5-None', 'False-b1']
 
 
+ONE_NAME = '''
+import pytest
+
+@pytest.mark.parametrize(('x',), [(7,), [8]])
+def test_tuple_one(x):
+    pass
+
+@pytest.mark.parametrize(['x'], [(7,)])
+def test_list_one(x):
+    pass
+
+@pytest.mark.parametrize('x', [(7,), 8])
+def test_string_one(x):
+    pass
+
+'''
+
+TRAILING_COMMA = '''
+import pytest
+
+@pytest.mark.parametrize('x,', [(7,)])
+def test_it(x):
+    pass
+'''
+
+
+def test_one_name_as_tuple_unpacks_each_row(tmp_path):
+    # pytest takes a value whole only when the one name is a string; ("x",) and ["x"] unpack the row, so
+    # parametrize(("x",), [(7,)]) runs test_tuple_one[7], not [x0].
+    _tree(tmp_path, {'tests/test_m.py': ONE_NAME})
+    ids = {name: nodeids.param_ids(tmp_path, 'tests/test_m.py', None, name)
+           for name in ('test_tuple_one', 'test_list_one', 'test_string_one')}
+    assert ids == {'test_tuple_one': ['7', '8'], 'test_list_one': ['7'], 'test_string_one': ['x0', '8']}
+    assert nodeids.resolve(tmp_path, 'tests/test_m.py::test_tuple_one[7]').param_checked
+    assert not nodeids.resolve(tmp_path, 'tests/test_m.py::test_tuple_one[x0]').ok
+
+
+def test_one_name_ids_agree_with_pytest(tmp_path):
+    import subprocess
+    import sys
+
+    _tree(tmp_path, {'tests/test_m.py': ONE_NAME})
+    listed = subprocess.run([sys.executable, '-m', 'pytest', '-q', '--collect-only', '-p', 'no:cacheprovider',
+                             'tests/test_m.py'], cwd=tmp_path, check=True, capture_output=True, text=True).stdout
+    collected = sorted(line for line in listed.splitlines() if line.startswith('tests/test_m.py::'))
+    computed = sorted(f'tests/test_m.py::{name}[{case}]'
+                      for name in ('test_tuple_one', 'test_list_one', 'test_string_one')
+                      for case in nodeids.param_ids(tmp_path, 'tests/test_m.py', None, name))
+    assert computed == collected
+
+
+def test_one_name_with_trailing_comma_is_not_computed(tmp_path):
+    # pytest 9.2 reads "x," as ("x",) and runs test_it[7]; older releases took the value whole (test_it[x0]).
+    assert _ids(tmp_path, TRAILING_COMMA) is None
+    resolution = nodeids.resolve(tmp_path, 'tests/test_m.py::test_it[7]')
+    assert resolution.ok and not resolution.param_checked
+
+
+@pytest.mark.parametrize('nodeid', ['./tests/sub/test_m.py::test_plain', 'tests//sub/test_m.py::test_plain',
+                                    'tests/./sub/test_m.py::test_plain', ' tests/sub/test_m.py::test_plain',
+                                    'tests/sub/test_m.py::test_plain '])
+def test_spelling_other_than_pytests_is_refused(tmp_path, nodeid):
+    _tree(tmp_path, {'tests/sub/test_m.py': MODULE})
+    resolution = nodeids.resolve(tmp_path, nodeid)
+    assert not resolution.ok
+    assert "write 'tests/sub/test_m.py::test_plain'" in resolution.problem
+
+
 def test_module_constants(tmp_path):
     source = '''
     import pytest

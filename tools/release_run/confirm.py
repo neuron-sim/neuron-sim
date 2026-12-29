@@ -383,8 +383,16 @@ def _file_of(nodeid):
 
 
 def matches(case_nodeid, node):
-    """True when a test case belongs to a node id: equal, or a parameter or child of it."""
-    return case_nodeid == node or case_nodeid.startswith(node + '[') or case_nodeid.startswith(node + '::')
+    """True when a test case belongs to a node id: equal, or a parameter or child of it.
+
+    A node id that names a parameter (``test_f[a]``) matches only the case with that id: a ``[`` after it is part
+    of another case's parameter text (``test_f[a][b]``), not a child.
+    """
+    if case_nodeid == node:
+        return True
+    if '[' in node:
+        return False
+    return case_nodeid.startswith(node + '[') or case_nodeid.startswith(node + '::')
 
 
 def item_status(item, by_file, read_tiers=None):

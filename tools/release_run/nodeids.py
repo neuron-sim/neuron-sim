@@ -431,8 +431,13 @@ def _parametrize(call, module):
     if 'argnames' not in arguments or 'argvalues' not in arguments:
         raise GiveUp('parametrize without argnames or argvalues')
     names = _evaluate(arguments['argnames'], module)
+    # pytest takes each value whole only for one name written as a string ("x"); names given as a list or tuple,
+    # even ("x",), unpack every value as a row. "x," unpacks in recent pytest (9.2 reads it as ("x",)) and was
+    # taken whole in older releases, so its ids depend on the pytest that runs: not computed.
     if isinstance(names, str):
         argnames = tuple(name.strip() for name in names.split(',') if name.strip())
+        if len(argnames) == 1 and names.rstrip().endswith(','):
+            raise GiveUp('one argname with a trailing comma: pytest releases differ on its ids')
     elif isinstance(names, (list, tuple)) and all(isinstance(name, str) for name in names):
         argnames = tuple(name.strip() for name in names)
     else:
@@ -462,16 +467,17 @@ def _parametrize(call, module):
             indirect = frozenset(value)
         elif value is not False:
             raise GiveUp('indirect is not a literal')
+    scalar = isinstance(names, str) and len(argnames) == 1
     ids = []
     for index, element in enumerate(elements):
-        ids.append(_element_id(element, index, argnames, given, module))
+        ids.append(_element_id(element, index, argnames, scalar, given, module))
     if len(set(ids)) != len(ids):
         raise GiveUp('duplicate ids in one parametrize')
     return _Parametrize(argnames, tuple(ids), indirect)
 
 
-def _element_id(element, index, argnames, given, module):
-    """The id of one parameter set."""
+def _element_id(element, index, argnames, scalar, given, module):
+    """The id of one parameter set; ``scalar`` when each value is the one argument (one name given as a string)."""
     values = None
     if _is_param_call(element):
         explicit = next((keyword.value for keyword in element.keywords if keyword.arg == 'id'), None)
@@ -490,7 +496,7 @@ def _element_id(element, index, argnames, given, module):
         return given[index]
     if values is not None:
         evaluated = tuple(_evaluate(value, module) for value in values)
-    elif len(argnames) == 1:
+    elif scalar:
         evaluated = (_evaluate(element, module),)
     else:
         whole = _evaluate(element, module)
@@ -862,6 +868,11 @@ def resolve(root, nodeid):
     relative = Path(path)
     if relative.is_absolute() or '..' in relative.parts or '\\' in path:
         return result(False, f'{path} is not a relative path inside the tree')
+    # One spelling per test: the status report finds a node's cases by its literal file part and the chip tier by
+    # its prefix, so "./tests/x.py", "tests//x.py" or surrounding spaces would validate one way and match another.
+    if nodeid != nodeid.strip() or relative.as_posix() != path:
+        return result(False, f'{nodeid!r} is not written the way pytest reports it; write '
+                             f'{relative.as_posix() + nodeid.strip()[len(path):]!r}')
     if not relative.parts or relative.parts[0] != TESTS:
         return result(False, f'{path} is not under {TESTS}/')
     if relative.suffix != '.py':

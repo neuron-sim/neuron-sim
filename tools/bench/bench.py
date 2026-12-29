@@ -13,7 +13,7 @@ records the largest position and velocity differences.
 
 A run that fails is recorded as ``{"scene", "nenv", "error"}`` and the next run goes on. The report is
 written after every run, so a stopped benchmark keeps what it measured. The exit status is 0 when every run
-and check succeeded and 1 otherwise.
+and check succeeded and 1 otherwise; a check whose engine state did not stay finite is a failed check.
 """
 
 import argparse
@@ -132,9 +132,10 @@ def _sync(sim):
 
 
 def observe(sim, notes):
-    """Contacts, solver iterations, flags, overflow counters and the SBUF peak of a simulation.
+    """Contacts, solver iterations, flags, overflow counters, non-finite environments and the SBUF peak.
 
-    A value that cannot be read is None, and the reason is appended to ``notes``.
+    ``nonfinite_envs`` counts the environments whose ``qpos`` or ``qvel`` is not finite at the end, as the
+    baseline does. A value that cannot be read is None, and the reason is appended to ``notes``.
     """
     out = {}
     for key, name in (("mean_ncon", "ncon"), ("mean_solver_niter", "solver_niter")):
@@ -152,6 +153,13 @@ def observe(sim, notes):
     except Exception as error:  # noqa: BLE001
         out.update(flags_nonzero=None, flags_set=None, overflow=None)
         notes.append(f"flags: {harness.failure(error)}")
+    try:
+        state = sim.read("qpos", "qvel")
+        finite = np.all(np.isfinite(state["qpos"]), axis=1) & np.all(np.isfinite(state["qvel"]), axis=1)
+        out["nonfinite_envs"] = int(np.count_nonzero(~finite))
+    except Exception as error:  # noqa: BLE001
+        out["nonfinite_envs"] = None
+        notes.append(f"state: {harness.failure(error)}")
     try:
         out["sbuf_peak"] = sim.accounting().get("totals", {}).get("sbuf_peak")
     except Exception as error:  # noqa: BLE001
@@ -186,7 +194,7 @@ def run(name, nenv, args):
         build_s = time.perf_counter() - start
 
         def step():
-            sim.write(**{field: draw(rng, nenv).astype(np.float32)})
+            sim.write(**{field: scenes.action_rows(draw, rng, 1, nenv)[0]})
             sim.step(steps)
 
         window = harness.timed_window(step, args.warmup_s, args.record_s, lambda: _sync(sim))
@@ -241,7 +249,7 @@ def check(name, nenv, args):
         sim = ns.Sim(model, nenv=count, device=args.device)
         sim.write(qpos=qpos, qvel=qvel)
         for index in range(args.check_steps):
-            action = draw(rng, count).astype(np.float32)
+            action = scenes.action_rows(draw, rng, 1, count)[0]
             sim.write(**{field: action})
             sim.step(1)
             for env, data in enumerate(datas):
@@ -305,6 +313,9 @@ def main(argv=None):
                     result = check(name, nenv, args)
                 except Exception as error:  # noqa: BLE001
                     result = {"scene": name, "nenv": min(nenv, CHECK_ENVS), "error": harness.failure(error)}
+                    failed = True
+                # A check that ran but whose engine state did not stay finite fails like one that raised.
+                if "error" not in result and result.get("finite") is not True:
                     failed = True
                 report["checks"].append(result)
                 print(_check_line(result), flush=True)

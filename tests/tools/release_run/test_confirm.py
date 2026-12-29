@@ -186,6 +186,24 @@ def test_chip_node_needs_chip_tier(tmp_path):
     assert 'is a chip test, so the tier must be "chip"' in problems[0]
 
 
+@pytest.mark.parametrize('prefix', ['./', ' '])
+@pytest.mark.parametrize('node', ['tests/rigid/test_a.py::test_ok[1]', 'tests//rigid/test_a.py::test_ok[1]'])
+def test_node_not_spelled_as_pytest_reports_it_is_a_problem(tmp_path, prefix, node):
+    # The status report looks a node's cases up by its literal file part, so a spelling that resolves on disk but
+    # differs from pytest's would pass the check and then never find its cases.
+    _repo(tmp_path, [_item(nodes=[prefix + node])])
+    problems = _problems(tmp_path)
+    assert len(problems) == 1
+    assert "is not written the way pytest reports it; write 'tests/rigid/test_a.py::test_ok[1]'" in problems[0]
+
+
+@pytest.mark.parametrize('spelling', ['tests/chip/rigid/test_c.py', './tests/chip/rigid/test_c.py',
+                                      'tests//chip/rigid/test_c.py', 'tests/chip//rigid/test_c.py'])
+def test_chip_node_needs_chip_tier_however_spelled(tmp_path, spelling):
+    _repo(tmp_path, [_item(tier='cpu', nodes=[spelling + '::test_on_chip'])])
+    assert len(_problems(tmp_path)) == 1
+
+
 def test_unchecked_param_is_not_a_problem(tmp_path):
     _repo(tmp_path, [_item(nodes=['tests/rigid/test_a.py::test_flavoured[1-x]'])])
     result = confirm.run_check(tmp_path)
@@ -343,6 +361,12 @@ def test_markers_are_required(tmp_path, capsys, document):
     ('tests/a.py::test_f', 'tests/a.py', True),
     ('tests/a.py::test_fast', 'tests/a.py::test_f', False),
     ('tests/ab.py::test_f', 'tests/a', False),
+    # A node id with a parameter names one case: "[b]" after "[a]" is part of another case's parameter text.
+    ('tests/a.py::test_f[a][b]', 'tests/a.py::test_f[a]', False),
+    ('tests/a.py::test_f[a]::x', 'tests/a.py::test_f[a]', False),
+    ('tests/a.py::test_f[a][b]', 'tests/a.py::test_f[a][b]', True),
+    ('tests/a.py::test_f[a][b]', 'tests/a.py::test_f', True),
+    ('tests/a.py::test_f[a][b]', 'tests/a.py', True),
 ])
 def test_matches(case, node, expected):
     assert confirm.matches(case, node) is expected
@@ -381,6 +405,41 @@ def test_statuses_from_cases():
     assert records['by-hand']['command'] == 'python examples/run.py'
     order = [record['status'] for record in confirm.statuses(items, cases)]
     assert order == sorted(order, key=confirm.STATUSES.index)
+
+
+PICK = '''
+import pytest
+
+
+@pytest.mark.parametrize('x', [1, 2], ids=['a', 'a][b'])
+def test_pick(x):
+    pass
+'''
+
+
+def test_parameter_node_is_not_confirmed_by_another_case_of_real_junit(tmp_path):
+    # Two cases, "a" and "a][b"; only the second runs. Its JUnit id test_pick[a][b] must not confirm test_pick[a].
+    from tools.release_run import junit, nodeids
+
+    path = 'tests/test_probe.py'
+    (tmp_path / 'tests').mkdir()
+    (tmp_path / path).write_text(PICK, encoding='utf-8')
+    base = path + '::test_pick'
+    subprocess.run([sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider', base + '[a][b]',
+                    '--junitxml=cpu.xml'], cwd=tmp_path, check=True, capture_output=True)
+    cases = junit.read(tmp_path / 'cpu.xml', root=tmp_path)
+    assert [case.nodeid for case in cases] == [base + '[a][b]']
+    assert nodeids.resolve(tmp_path, base + '[a]').param_checked  # both cases exist, so the check accepts both
+    assert nodeids.resolve(tmp_path, base + '[a][b]').param_checked
+
+    def status(node):
+        item = {'id': 'probe', 'area': 'api', 'check': 'c', 'tier': 'cpu', 'nodes': [node]}
+        return confirm.statuses([item], cases)[0]['status']
+
+    assert status(base + '[a]') == 'not run'
+    assert status(base + '[a][b]') == 'passed'
+    assert status(base) == 'passed'
+    assert status(path) == 'passed'
 
 
 @pytest.mark.parametrize('source, tier', [

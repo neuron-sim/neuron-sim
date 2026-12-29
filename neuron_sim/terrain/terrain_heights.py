@@ -354,7 +354,8 @@ def stepping_stones(rows, cols, horizontal_scale, *, stone_size=1.0, gap=0.2, he
     along X, ``stone_size + gap`` apart in both directions; each row of stones is shifted along X by a
     random offset in ``[0, stone_size + gap)``. Each stone's top is at a random height in
     ``[-height_noise, height_noise]`` (0 when ``height_noise`` is 0). A centre square of side
-    ``platform`` is set to height 0.
+    ``platform`` is set to height 0. The work grows with the number of samples, also when every sample is a
+    stone.
 
     Parameters
     ----------
@@ -387,29 +388,58 @@ def stepping_stones(rows, cols, horizontal_scale, *, stone_size=1.0, gap=0.2, he
     noise = _number(height_noise, "height_noise", "nonnegative")
     depth = _number(pit_depth, "pit_depth", "nonnegative")
     top = _number(platform, "platform", "nonnegative")
-    x, y = _coordinates(rows, cols, scale)
     width, length = (cols - 1) * scale, (rows - 1) * scale
     pitch = size + space
     if pitch < scale:
-        # A stone and its gap narrower than one sample cannot be drawn on the grid, and the loop below would
-        # run once per stone over the whole grid: scale both up to one sample, keeping their ratio. Inputs with
-        # a pitch of at least one sample are not touched.
+        # A stone and its gap narrower than one sample cannot be drawn on the grid: scale both up to one sample,
+        # keeping their ratio. Inputs with a pitch of at least one sample are not touched.
         factor = scale / pitch
         size *= factor
         space *= factor
         pitch = scale
+    # One pass per row of stones. A stone covers the samples in [start, start + size) less the edge tolerance,
+    # along X and along Y; on the sorted sample coordinates those are index ranges (searchsorted, side "left" at
+    # both ends), so a row costs a few sorted searches and one assignment instead of a full-grid mask per stone.
+    xs, ys = np.arange(cols) * scale, np.arange(rows) * scale
+    columns = np.arange(cols)
+    edge = _EDGE * scale
     result = np.full((rows, cols), -depth, dtype=np.float64)
     row_start = 0.0
     while row_start <= length:
-        in_row = (y >= row_start - _EDGE * scale) & (y < row_start + size - _EDGE * scale)
-        start = float(generator.uniform(0.0, pitch)) - pitch
-        while start <= width:
-            stone = in_row & (x >= start - _EDGE * scale) & (x < start + size - _EDGE * scale)
-            result[stone] = float(generator.uniform(-noise, noise)) if noise > 0 else 0.0
-            start += pitch
+        first_row = int(np.searchsorted(ys, row_start - edge, side="left"))
+        end_row = int(np.searchsorted(ys, row_start + size - edge, side="left"))
+        starts = _stone_starts(float(generator.uniform(0.0, pitch)) - pitch, pitch, width)
+        # The same draws in the same order as one draw per stone: the row's offset, then its stone heights, also
+        # for a row of stones that covers no sample.
+        stone_heights = generator.uniform(-noise, noise, len(starts)) if noise > 0 else np.zeros(len(starts))
+        if end_row > first_row:
+            left = np.searchsorted(xs, starts - edge, side="left")
+            right = np.searchsorted(xs, starts + size - edge, side="left")
+            # The last stone that starts at or before a sample; it covers the sample when the sample is before
+            # its end. Starts and ends rise with the stone, so no earlier stone covers a sample this one does not,
+            # and where stones overlap the later one wins, as when each stone was written in turn.
+            stone = np.searchsorted(left, columns, side="right") - 1
+            covered = (stone >= 0) & (columns < right[np.maximum(stone, 0)])
+            result[first_row:end_row, covered] = stone_heights[stone[covered]]
         row_start += pitch
+    x, y = _coordinates(rows, cols, scale)
     result[_centre_mask(x, y, rows, cols, scale, top)] = 0.0
     return result
+
+
+def _stone_starts(first, pitch, width):
+    """``first``, ``first + pitch``, ... while ``<= width``, each the previous plus ``pitch`` in float64.
+
+    ``np.add.accumulate`` adds in order, so the values are those of ``start += pitch`` in a loop.
+    """
+    count = max(int((width - first) / pitch), 0) + 2
+    while True:
+        steps = np.full(count, pitch, dtype=np.float64)
+        steps[0] = first
+        starts = np.add.accumulate(steps)
+        if starts[-1] > width:
+            return starts[:int(np.searchsorted(starts, width, side="right"))]
+        count *= 2
 
 
 def discrete_obstacles(rows, cols, horizontal_scale, *, count=20, min_size=0.4, max_size=2.0,

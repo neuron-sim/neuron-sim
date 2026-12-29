@@ -167,30 +167,38 @@ def _tier_facts(path, data):
     return facts
 
 
+# ratio_status values of bench_table.py under which a row's vs_baseline is a ratio.
+RATIO_GIVEN = ('ok', 'baseline')
+
+
 def _speed_facts(data):
-    """Per scene: the best env-steps/s of each configuration and its ratio to the baseline."""
+    """Per scene: the peak and best eligible env-steps/s of each configuration and its ratio to the baseline.
+
+    The ratio is the table's ``vs_baseline``, taken only when its ``ratio_status`` says it was given; it is never
+    recomputed here from two rates, since the table withholds it when a run was flagged or the check failed.
+    """
     baseline = data.get('baseline')
     baseline = baseline if isinstance(baseline, str) else None
     base_labels = {'MuJoCo CPU', baseline} - {None}
     scenes = []
     for scene, entry in sorted(_dict(data.get('scenes')).items()):
         rows = [row for row in _list(_dict(entry).get('rows')) if isinstance(row, dict)]
-        base_best = None
-        for row in rows:
-            if row.get('label') in base_labels:
-                base_best = _number(row.get('best'))
-                break
         out = []
         for row in rows:
-            best = _number(row.get('best'))
-            ratio = _number(row.get('vs_baseline'))
-            if ratio is None and best is not None and base_best:
-                ratio = best / base_best
+            status = row.get('ratio_status')
+            status = status if isinstance(status, str) and status else 'not given by the table'
+            ratio = _number(row.get('vs_baseline')) if status in RATIO_GIVEN else None
+            check = _dict(row.get('check'))
             out.append({
                 'label': _text(row.get('label'), '?'),
-                'best': best,
+                'best': _number(row.get('best')),
                 'best_nenv': row.get('best_nenv') if isinstance(row.get('best_nenv'), (int, str)) else None,
+                'eligible_best': _number(row.get('eligible_best')),
+                'eligible_nenv': row.get('eligible_nenv') if isinstance(row.get('eligible_nenv'), int) else None,
                 'vs_baseline': ratio,
+                'ratio_status': status,
+                'check': (_text(check.get('status'), 'unknown') if row.get('check') is not None
+                          else '-' if status == 'baseline' else 'not run'),
                 'baseline': row.get('label') in base_labels,
             })
         scenes.append({'scene': str(scene), 'rows': out})
@@ -403,13 +411,22 @@ def _section_speed(facts):
     scenes = _list(_dict(speed).get('scenes'))
     if not scenes:
         return lines + ['The speed table has no scene.']
-    lines.append('Best env-steps/s of each configuration; full table in bench/table.md.')
+    lines.append('Peak and best eligible env-steps/s of each configuration; full table in bench/table.md. A run '
+                 'is eligible when its own diagnostics show no BAD_STATE and no non-finite environment; the ratio '
+                 'compares best eligible rates and is withheld, with the reason, when a side has no eligible run or '
+                 'the check did not pass.')
     for scene in map(_dict, scenes):
-        rows = [(_text(row.get('label'), '?') + (' (baseline)' if row.get('baseline') else ''),
-                 _rate(row.get('best')), row.get('best_nenv'), _ratio(row.get('vs_baseline')))
-                for row in map(_dict, _list(scene.get('rows')))]
+        rows = []
+        for row in map(_dict, _list(scene.get('rows'))):
+            ratio = _number(row.get('vs_baseline'))
+            rows.append((_text(row.get('label'), '?') + (' (baseline)' if row.get('baseline') else ''),
+                         _rate(row.get('best')), row.get('best_nenv'), _rate(row.get('eligible_best')),
+                         row.get('eligible_nenv'),
+                         _ratio(ratio) if ratio is not None else f'withheld: {_text(row.get("ratio_status"), "?")}',
+                         _text(row.get('check'), 'not run')))
         lines += ['', f'### {scene.get("scene")}', '']
-        lines += _table(('configuration', 'best env-steps/s', 'nenv of best', 'vs baseline'), rows)
+        lines += _table(('configuration', 'peak env-steps/s', 'nenv of peak', 'best eligible env-steps/s',
+                         'nenv of best eligible', 'vs baseline', 'check'), rows)
     return lines
 
 

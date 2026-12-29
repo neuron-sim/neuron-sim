@@ -238,7 +238,10 @@ For each scene and each environment count:
 4. Calls until `--record-s` seconds have passed, then a sync. Only this window counts.
 
 A call writes fresh random actions for every environment and then steps: `sim.step(--steps-per-call)` in
-`bench`, `--chunk-steps` steps of every environment in `mujoco_baseline`. A sync is a one-environment read of
+`bench` (one action held for those steps), `--chunk-steps` steps of every environment in `mujoco_baseline` (a
+new action every `--hold-steps` steps, default 1). Both draw the actions time-major and round them to float32,
+so with the same seed and `--hold-steps` equal to `--steps-per-call` every environment gets the same action at
+the same step on both sides. A sync is a one-environment read of
 the state, so no queued work leaks across a window edge. The rate is
 `env_steps_per_s = calls × steps per call × environments / seconds`.
 
@@ -274,8 +277,8 @@ python -m tools.bench.mujoco_baseline --price-per-hour PRICE --output results/cp
 and `--output` (required). The settings are entered around both the creation of each simulation and its steps.
 
 `mujoco_baseline` takes `--scenes`, `--nenv`, `--warmup-s`, `--record-s`, `--seed`, `--price-per-hour` and
-`--output` as above, plus `--threads` (default: every CPU of the host, one `MjData` each) and `--chunk-steps`
-(default 50).
+`--output` as above, plus `--threads` (default: every CPU of the host, one `MjData` each), `--chunk-steps`
+(default 50) and `--hold-steps K` (default 1; `--chunk-steps` must be a multiple of K).
 
 ### The JSON report
 
@@ -283,7 +286,8 @@ Both scripts write one object: `schema`, `kind` (`neuron_sim` or `mujoco_cpu`), 
 CPU count, load average, processor, Python, platform and package versions), `arguments`, `runs`, and `checks`
 (`bench` only) or `mujoco` and `threads` (`mujoco_baseline` only). The report is written again after every
 run, so a stopped benchmark keeps what it measured. A failed run is recorded as `{"scene", "nenv", "error"}`
-and the others go on; the exit status is 1 when any run or check failed.
+and the others go on; the exit status is 1 when any run or check failed, a check whose state did not stay
+finite included.
 
 Each run record holds:
 
@@ -294,7 +298,9 @@ Each run record holds:
   `compile_estimate_s`;
 - the rates: `env_steps`, `env_steps_per_s`, `realtime_factor`, `env_steps_per_dollar` (null without a price);
 - the work done: `mean_ncon` (contacts per environment), `mean_solver_niter` (solver iterations per
-  environment), and in `bench` `flags_nonzero`, `flags_set`, `overflow` and `sbuf_peak`.
+  environment), and in `bench` `flags_nonzero`, `flags_set`, `overflow` and `sbuf_peak`;
+- whether the state stayed sound: `nonfinite_envs` (environments whose state is not finite at the end), and in
+  `bench` the `BAD_STATE` count of `flags_set`.
 
 With `--check-steps N`, `bench` steps up to 4 environments of each scene `N` times next to MuJoCo in double
 precision, from the same states with the same actions, and records whether every state stayed finite and the
@@ -312,7 +318,9 @@ A speed number means nothing without its method. Each published number states:
 - the environment count and the steps per call;
 - the work done: `mean_ncon` and `mean_solver_niter`, so that a scene with no contacts or a solver that stops
   at once is not compared with real work;
-- how the results were checked: the `checks` records of `--check-steps` next to the rate;
+- that the run itself stayed sound (no `BAD_STATE`, `nonfinite_envs` 0): a flagged run's rate is not a result;
+- how the results were checked: the `checks` records of `--check-steps` next to the rate, with their own
+  environment count and steps, since the check is a separate simulation and not the timed run;
 - for a comparison with the CPU baseline: the baseline run on an idle host (`environment.load_average` near
   zero), with every core, on the same day.
 

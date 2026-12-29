@@ -76,9 +76,11 @@ def full(tmp_path):
         'scenes': {
             'boxstack': {'nenv': [1024, 4096], 'rows': [
                 {'label': 'MuJoCo CPU', 'rates': {'1024': 50000.0}, 'best': 50000.0, 'best_nenv': 1024,
-                 'vs_baseline': None, 'check': None, 'ignored': [], 'errors': []},
+                 'eligible_best': 50000.0, 'eligible_nenv': 1024, 'vs_baseline': 1.0, 'ratio_status': 'baseline',
+                 'check': None, 'ignored': [], 'errors': []},
                 {'label': 'fused', 'rates': {'1024': 100000.0, '4096': 250000.0}, 'best': 250000.0,
-                 'best_nenv': 4096, 'vs_baseline': 5.0, 'check': None, 'ignored': [], 'errors': []},
+                 'best_nenv': 4096, 'eligible_best': 250000.0, 'eligible_nenv': 4096, 'vs_baseline': 5.0,
+                 'ratio_status': 'ok', 'check': {'status': 'passed'}, 'ignored': [], 'errors': []},
                 {'label': 'g2', 'rates': {'1024': 75000.0}, 'best': 75000.0, 'best_nenv': 1024,
                  'check': None, 'ignored': [], 'errors': []},
             ]},
@@ -156,7 +158,8 @@ def test_folder_with_every_input(full):
     rows = {row['label']: row for row in scene['rows']}
     assert rows['MuJoCo CPU']['baseline'] is True
     assert rows['fused']['vs_baseline'] == 5.0
-    assert rows['g2']['vs_baseline'] == pytest.approx(1.5)      # computed from the baseline when not given
+    # A row without a ratio status (a table from before eligibility) gets no ratio: it is never recomputed.
+    assert rows['g2']['vs_baseline'] is None and rows['g2']['ratio_status'] == 'not given by the table'
     assert rows['fused']['best_nenv'] == 4096
 
     ok, failed = facts['pathtrace']                              # notes.json is not a timing report
@@ -191,8 +194,9 @@ def test_markdown_of_every_input(full):
     assert '| cpu | 100 | 90 | 7 | 1 | 2 |' in text
     assert 'tests/rigid/test_b.py::test_x[1\\|2]' in text        # pipes inside a cell are escaped
     assert 'bad value 5' in text and 'bad value 6' not in text  # five causes per tier
-    assert '| fused | 250,000 | 4096 | 5.00x |' in text
-    assert '| MuJoCo CPU (baseline) | 50,000 | 1024 | 1.00x |' in text
+    assert '| fused | 250,000 | 4096 | 250,000 | 4096 | 5.00x | passed |' in text
+    assert '| MuJoCo CPU (baseline) | 50,000 | 1024 | 50,000 | 1024 | 1.00x | - |' in text
+    assert '| g2 | 75,000 | 1024 | - | - | withheld: not given by the table | not run |' in text
     assert '| trainium | pathtrace_room.xml | 8 | 4 | on | 41.250 | 0.125 | 1,234,567 | - |' in text
     assert 'CapacityError: too many samples' in text
     assert 'Counts: failed 1, not run 2, passed 3 (total 6).' in text
@@ -294,3 +298,54 @@ def test_read_steps_pads_and_cuts_rows(tmp_path):
 def test_main_refuses_a_missing_folder(tmp_path, capsys):
     assert summary.main([str(tmp_path / 'absent')]) == 2
     assert 'not a folder' in capsys.readouterr().err
+
+
+# The speed facts follow the table's eligibility; a flagged run or a failed check never gives a ratio -----------------
+
+def _bench_results(tmp_path, cpu_nonfinite=0, finite=True):
+    """A results folder whose bench/table.json bench_table.py made from a flagged fast run (the review's case)."""
+    from tools.release_run import bench_table
+
+    results = tmp_path / 'R'
+    cpu = _json(tmp_path / 'cpu.json', {'schema': 1, 'kind': 'mujoco_cpu', 'runs': [
+        {'scene': 'arm', 'nenv': 128, 'env_steps_per_s': 100, 'nonfinite_envs': cpu_nonfinite}]})
+    sim = _json(tmp_path / 'sim.json', {'schema': 1, 'kind': 'neuron_sim', 'runs': [
+        {'scene': 'arm', 'nenv': 128, 'env_steps_per_s': 200, 'flags_nonzero': 0, 'flags_set': {}},
+        {'scene': 'arm', 'nenv': 8192, 'env_steps_per_s': 500, 'flags_nonzero': 1, 'flags_set': {'BAD_STATE': 1}}],
+        'checks': [{'scene': 'arm', 'nenv': 4, 'steps': 50, 'finite': finite, 'qpos_max_abs_error': 0.0001,
+                    'qvel_max_abs_error': 0.002}]})
+    table = bench_table.collect([str(sim)], str(cpu))
+    _json(results / 'bench' / 'table.json', table)
+    return results
+
+
+def _speed_rows(results):
+    scene, = summary.collect(results)['speed']['scenes']
+    return {row['label']: row for row in scene['rows']}
+
+
+def test_speed_ratio_excludes_a_flagged_run(tmp_path):
+    results = _bench_results(tmp_path)
+    row = _speed_rows(results)['sim']
+    assert (row['best'], row['best_nenv']) == (500.0, 8192)
+    assert (row['eligible_best'], row['eligible_nenv']) == (200.0, 128)
+    assert row['vs_baseline'] == pytest.approx(2.0) and row['ratio_status'] == 'ok'
+    summary.main([str(results)])
+    assert '| sim | 500 | 8192 | 200 | 128 | 2.00x | passed |' in (results / 'summary.md').read_text(encoding='utf-8')
+
+
+@pytest.mark.parametrize('cpu_nonfinite, finite, status', [(3, True, 'baseline has no eligible run'),
+                                                            (0, False, 'check failed')])
+def test_speed_ratio_is_withheld_in_both_outputs(tmp_path, cpu_nonfinite, finite, status):
+    results = _bench_results(tmp_path, cpu_nonfinite, finite)
+    table = json.loads((results / 'bench' / 'table.json').read_text(encoding='utf-8'))
+    table_row = table['scenes']['arm']['rows'][1]
+    assert table_row['vs_baseline'] is None and table_row['ratio_status'] == status
+    row = _speed_rows(results)['sim']
+    assert row['vs_baseline'] is None and row['ratio_status'] == status
+    summary.main([str(results)])
+    text = (results / 'summary.md').read_text(encoding='utf-8')
+    assert f'| sim | 500 | 8192 | 200 | 128 | withheld: {status} |' in text
+    assert '5.00x' not in text and '2.00x' not in text
+    assert json.loads((results / 'summary.json').read_text(encoding='utf-8'))['speed']['scenes'][0]['rows'][1][
+        'vs_baseline'] is None

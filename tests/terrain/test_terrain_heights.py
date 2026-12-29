@@ -125,6 +125,67 @@ def test_stepping_stones_pitch_below_one_sample_is_raised():
     assert np.mean(solid == 0.0) > 0.9            # no gap: the stones cover the tile
 
 
+def _stepping_stones_one_mask_per_stone(rows, cols, scale, *, stone_size, gap, height_noise, pit_depth, platform,
+                                       rng):
+    """The previous stepping_stones (a full-grid mask per stone, O(N^4) on a dense tile), verbatim, as the
+    reference the sliced one must match bit for bit, with the same draws from ``rng``."""
+    size, space, noise, depth, top = stone_size, gap, height_noise, pit_depth, platform
+    x, y = th._coordinates(rows, cols, scale)
+    width, length = (cols - 1) * scale, (rows - 1) * scale
+    pitch = size + space
+    if pitch < scale:
+        factor = scale / pitch
+        size *= factor
+        space *= factor
+        pitch = scale
+    result = np.full((rows, cols), -depth, dtype=np.float64)
+    row_start = 0.0
+    while row_start <= length:
+        in_row = (y >= row_start - th._EDGE * scale) & (y < row_start + size - th._EDGE * scale)
+        start = float(rng.uniform(0.0, pitch)) - pitch
+        while start <= width:
+            stone = in_row & (x >= start - th._EDGE * scale) & (x < start + size - th._EDGE * scale)
+            result[stone] = float(rng.uniform(-noise, noise)) if noise > 0 else 0.0
+            start += pitch
+        row_start += pitch
+    result[th._centre_mask(x, y, rows, cols, scale, top)] = 0.0
+    return result
+
+
+STONE_CASES = [
+    # rows, cols, scale, stone_size, gap, height_noise, pit_depth, platform
+    (81, 81, 0.05, 0.5, 0.3, 0.0, 0.7, 0.6),
+    (81, 81, 0.05, 0.5, 0.3, 0.04, 1.0, 1.0),          # positive noise
+    (41, 57, 0.1, 0.1, 0.0, 0.03, 1.0, 0.0),           # one stone per sample, no gap
+    (41, 57, 0.1, 0.025, 0.025, 0.05, 1.0, 1.0),       # pitch below one sample: rescaled
+    (33, 33, 0.1, 0.02, 0.3, 0.05, 0.5, 0.0),          # stones narrower than a sample: rows that cover nothing
+    (17, 3, 1 / 3, 0.4, 0.13, 0.2, 1.0, 2.0),
+    (2, 2, 0.3, 1.5, 0.05, 0.1, 1.0, 0.0),
+]
+
+
+@pytest.mark.parametrize("case", STONE_CASES)
+@pytest.mark.parametrize("seed", [0, 1, 7, 2026])
+def test_stepping_stones_matches_one_mask_per_stone(case, seed):
+    rows, cols, scale, size, gap, noise, depth, platform = case
+    kw = dict(stone_size=size, gap=gap, height_noise=noise, pit_depth=depth, platform=platform)
+    ours, theirs = _rng(seed), _rng(seed)
+    got = th.stepping_stones(rows, cols, scale, rng=ours, **kw)
+    expected = _stepping_stones_one_mask_per_stone(rows, cols, scale, rng=theirs, **kw)
+    assert got.dtype == expected.dtype and got.tobytes() == expected.tobytes()
+    assert ours.random() == theirs.random()          # the same draws were taken, in the same number
+
+
+def test_stepping_stones_dense_tile_is_not_quartic():
+    # One stone per sample on 256 x 256: a full-grid mask per stone took about 2.7 s here; the sliced rows take
+    # about 10 ms. The bound leaves a wide margin either way.
+    import time
+
+    start = time.perf_counter()
+    th.stepping_stones(256, 256, 0.1, stone_size=0.1, gap=0.0, rng=_rng(0))
+    assert time.perf_counter() - start < 1.0
+
+
 def test_discrete_obstacles_heights_away_from_zero():
     heights = th.discrete_obstacles(81, 81, SCALE, count=30, min_size=0.4, max_size=1.5, max_height=0.2,
                                     platform=1.0, rng=_rng(6))

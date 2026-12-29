@@ -46,7 +46,9 @@ A commit is released only when all of these hold on that exact commit:
    JSON report and the chip journals (`chip/journals/` of the results folder) are kept for the release notes
    (see `ci/chip.md`).
 5. The benchmark table for this commit is ready to attach: `bench/table.md` of the chip day results folder,
-   written by `tools/release_run/bench_table.py`.
+   written by `tools/release_run/bench_table.py`. Quote the best eligible rate and the ratio the table gives;
+   the peak of a run flagged `BAD_STATE` or with a non-finite environment is not a result, and a ratio the table
+   withholds (with its reason) is not published.
 6. The wheel is built from this commit, installed in a clean virtual environment without the toolchain, and
    the quick start runs there on the cpu device (`device="cpu"`). The `quickstart` step of
    `bash tools/release_run/cpu_full.sh` does this in a fresh virtual environment, but only in a run with

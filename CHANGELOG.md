@@ -162,6 +162,15 @@ release is made.
   `UnsupportedModelError`, "the NKI step requires at least one moving degree of freedom"); the step runs without
   one.
   Checked against cpu on the simulator and on simulated trainium.
+- `ns.terrain` `stepping_stones` (and `grid` and `generate` with it) does work in proportion to the samples of the
+  tile, also with one stone per sample (was: a full-grid mask per stone, so a dense N x N tile cost N^4): 256 x 256
+  at one stone per sample takes 8 ms instead of 2.7 s. The heights and the random draws are the same bits as before
+  (3,315 seeds and parameter sets compared).
+- The benchmark table (`tools/release_run/bench_table.py`) gives each row its peak rate and its best eligible rate
+  (a run without `BAD_STATE` and without a non-finite environment), marks flagged runs `(flagged)` and runs without
+  those diagnostics `(unknown)`, and states the check's environments and steps. `tools.bench.bench` records
+  `nonfinite_envs` for every run, and `tools.bench.mujoco_baseline` takes `--hold-steps K` to hold each action for
+  K steps as `--steps-per-call K` does on the engine; both draw the same time-major float32 actions for a seed.
 
 ### Fixed
 
@@ -444,6 +453,26 @@ release is made.
   mask or back-calculation rate of the wrong shape at attach, on every device, with the `OptionsError` of the other
   members ("constant force_min must be a scalar or broadcast to (2,), got shape (3,)"). Before, it attached and the
   first step refused it (numpy's broadcast error on cpu, the kernel's bind on the simulator and trainium).
+- `ns.terrain.grid` refused some legal difficulty ranges on its last row, after building every earlier one:
+  `difficulty_range=(0.2, 1.0)` over 4 levels computed 1.0000000000000002 ("difficulty must be between 0 and 1,
+  got 1"), `(0.9, 0.0)` over 14 levels -1.1e-16. The first and last rows now take the given ends exactly.
+- Release confirmation (`tools/release_run/confirm.py status`) could mark an item passed by a case that is not
+  its node: a node id with a parameter, `test_f[a]`, matched the case `test_f[a][b]` by prefix. A node id with a
+  parameter now matches only the case with that id.
+- `confirm.py check` accepted a node id spelled otherwise than pytest reports it (`./tests/...`, `tests//...`,
+  surrounding spaces), which then skipped the chip-tier rule and never found its cases in `status`; it is now a
+  problem that names the spelling to use.
+- The static node id resolver gave `parametrize(("x",), [(7,)])` the id `x0`; pytest unpacks a row when the names
+  are a list or tuple and runs `[7]`. A single name with a trailing comma (`"x,"`, read differently by older and
+  recent pytest releases) is now reported unchecked instead of guessed.
+- The release summary (`tools/release_run/summary.py`) and the benchmark table gave a ratio to the CPU baseline
+  from the highest rate even when that run raised `BAD_STATE`, the baseline's run was not finite, or the check
+  failed; the summary also recomputed a missing ratio from the two peaks. The ratio now compares best eligible
+  rates and is withheld with its reason (`ratio_status`) otherwise; the summary never recomputes it.
+- `tools.bench.bench` exited 0 when a `--check-steps` check returned with a non-finite engine state (only a check
+  that raised gave 1); it now exits 1 and still writes the report.
+- `tools.bench.mujoco_baseline` drew each call's actions environment-major in float64, so for the same seed the
+  engine and the baseline gave an environment different actions; both now draw time-major and round to float32.
 
 ## [0.1.0] - 2026-12-28
 

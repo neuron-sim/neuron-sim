@@ -223,7 +223,7 @@ difficulty)` maps a difficulty in [0, 1] to those parameters.
   **params)`: one tile of a kind. Keyword parameters override the difficulty's.
 - `ns.terrain.grid(kinds=KINDS, *, levels=5, tile_size=(8.0, 8.0), horizontal_scale=0.1, border=0.0,
   difficulty_range=(0.0, 1.0), seed=0)`: one column of tiles per kind and one row per difficulty level;
-  difficulty grows along +Y. Each tile has its own random generator, so changing one tile's kind does not
+  difficulty grows along +Y, from exactly `lo` on the first row to exactly `hi` on the last. Each tile has its own random generator, so changing one tile's kind does not
   change the others.
 - `ns.terrain.from_heights(heights, horizontal_scale)`: wrap your own `(rows, cols)` height array.
 - Every random choice comes from `seed`, so the same arguments give the same terrain; `seed=None` takes

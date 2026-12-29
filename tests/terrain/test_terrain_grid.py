@@ -117,6 +117,16 @@ def test_grid_difficulty_range_and_single_level():
     assert single.kinds == (("wave",),) and single.difficulties == ((0.3,),)
 
 
+@pytest.mark.parametrize("levels, bounds", [(4, (0.2, 1.0)), (14, (0.9, 0.0)), (2, (0.0, 1.0)), (7, (1.0, 0.0))])
+def test_grid_difficulty_range_ends_are_the_given_values(levels, bounds):
+    # low + (high - low) * r / (levels - 1) rounds to 1.0000000000000002 for (0.2, 1.0) over 4 levels and to
+    # -1.1e-16 for (0.9, 0.0) over 14, which the kind refused as outside [0, 1]: the ends are the given values.
+    terrain = tg.grid("slope", levels=levels, tile_size=(1.0, 1.0), difficulty_range=bounds)
+    assert terrain.difficulties[0] == (bounds[0],)
+    assert terrain.difficulties[-1] == (bounds[1],)
+    assert all(0.0 <= row[0] <= 1.0 for row in terrain.difficulties)
+
+
 def test_grid_default_kinds():
     terrain = tg.grid(levels=2, tile_size=(1.0, 1.0), horizontal_scale=0.1)
     assert terrain.kinds == (th.KINDS, th.KINDS)

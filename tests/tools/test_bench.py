@@ -42,8 +42,8 @@ EXPECTED_SCENES = {
 BENCH_FLAGS = ("--device", "--scenes", "--nenv", "--warmup-s", "--record-s", "--steps-per-call", "--fused",
                "--substeps", "--cores", "--envs-per-partition", "--convergence-exit", "--balance-engines",
                "--dense-inertia", "--matrix-engine-hessian", "--check-steps", "--price-per-hour", "--seed", "--output")
-BASELINE_FLAGS = ("--scenes", "--nenv", "--threads", "--warmup-s", "--record-s", "--chunk-steps", "--seed",
-                  "--price-per-hour", "--output")
+BASELINE_FLAGS = ("--scenes", "--nenv", "--threads", "--warmup-s", "--record-s", "--chunk-steps", "--hold-steps",
+                  "--seed", "--price-per-hour", "--output")
 
 # A free base, a ball joint and a hinge: nq 12 (7 + 4 + 1), nv 10 (6 + 3 + 1).
 CHAIN_XML = """
@@ -769,7 +769,9 @@ class FakeSim:
     """The read, flags and accounting calls of a simulation, with fixed answers."""
 
     def read(self, *fields, env_ids=None):
-        values = {"ncon": np.array([2, 4]), "solver_niter": np.array([3, 5]), "time": np.array([0.0])}
+        values = {"ncon": np.array([2, 4]), "solver_niter": np.array([3, 5]), "time": np.array([0.0]),
+                  "qpos": np.array([[0.0, 1.0], [np.nan, 0.0]], dtype=np.float32),
+                  "qvel": np.array([[0.0], [0.0]], dtype=np.float32)}
         return {name: values[name] for name in fields}
 
     def flags(self):
@@ -798,7 +800,7 @@ def test_bench_observe_reads_contacts_iterations_flags_and_peak():
     out = bench.observe(FakeSim(), notes)
     assert notes == []
     assert out == dict(mean_ncon=3.0, mean_solver_niter=4.0, flags_nonzero=1, flags_set={"nan": 1},
-                       overflow={"contact": 3, "constraint": 0}, sbuf_peak=4096)
+                       overflow={"contact": 3, "constraint": 0}, nonfinite_envs=1, sbuf_peak=4096)
     json.dumps(harness.jsonable(out), allow_nan=False)
 
 
@@ -806,8 +808,8 @@ def test_bench_observe_records_what_it_could_not_read():
     notes = []
     out = bench.observe(BrokenSim(), notes)
     assert out == dict(mean_ncon=None, mean_solver_niter=None, flags_nonzero=None, flags_set=None, overflow=None,
-                       sbuf_peak=None)
-    assert len(notes) == 4
+                       nonfinite_envs=None, sbuf_peak=None)
+    assert len(notes) == 5
     assert notes[2] == "flags: RuntimeError: no flags"
 
 
@@ -880,6 +882,127 @@ def test_bench_main_records_a_failed_check(tmp_path, monkeypatch):
     assert report["checks"] == [{"scene": "arm", "nenv": bench.CHECK_ENVS, "error": "FloatingPointError: diverged"}]
 
 
+def test_bench_main_fails_on_a_check_that_did_not_stay_finite(tmp_path, monkeypatch):
+    # A check can return normally with finite=False (no exception): that is a failed check, exit status 1, and
+    # the report still holds it and the later scenes.
+    output = tmp_path / "report.json"
+
+    def check(name, nenv, args):
+        return {**fake_check(name, nenv, args), "finite": name != "arm", "qpos_max_abs_error": float("nan")}
+
+    monkeypatch.setattr(bench, "run", fake_record)
+    monkeypatch.setattr(bench, "check", check)
+    status = bench.main(["--scenes", "arm,boxstack", "--nenv", "8", "--check-steps", "2", "--output", str(output)])
+    assert status == 1
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert [(entry["scene"], entry["finite"]) for entry in report["checks"]] == [("arm", False), ("boxstack", True)]
+    assert len(report["runs"]) == 2
+
+
+# ---------------------------------------------------------------------------------------------------------
+# The same actions on both sides
+
+
+class RecordingSim:
+    """The calls bench.run makes on a simulation: every action written and every step, nothing stepped."""
+
+    instances = []
+
+    def __init__(self, model, nenv, device):
+        self.nenv, self.writes = nenv, []
+        RecordingSim.instances.append(self)
+
+    def write(self, **fields):
+        for name, value in fields.items():
+            if name not in ("qpos", "qvel"):
+                self.writes.append((name, np.array(value)))
+
+    def step(self, n):
+        self.writes.append(("step", n))
+
+    def read(self, *fields, env_ids=None):
+        count = 1 if env_ids is not None else self.nenv
+        return {name: np.zeros((count, 1), dtype=np.float32) for name in fields}
+
+    def flags(self):
+        return {"flags": np.zeros(self.nenv), "decoded": {}, "counters": {}}
+
+    def accounting(self):
+        return {}
+
+
+class RecordingPool:
+    """mujoco.rollout.Rollout without MuJoCo: records the controls of every call and keeps the state."""
+
+    controls = []
+
+    def __init__(self, nthread):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def rollout(self, model, datas, current, control, control_spec, state, sensordata):
+        RecordingPool.controls.append(np.array(control))
+        state[:] = current[:, None, :]
+
+
+def _fixed_calls(calls):
+    """A timed_window that makes exactly ``calls`` calls."""
+    def window(step, warmup_s, record_s, sync, clock=None):
+        for _ in range(calls):
+            step()
+        return dict(first_call_s=1.0, warmup_calls=0, warmup_s=0.0, calls=calls - 1, seconds=1.0)
+    return window
+
+
+@pytest.mark.parametrize("name, hold", [("humanoid_native", 1), ("arm", 1), ("arm", 2), ("boxstack", 3)])
+def test_engine_and_baseline_get_the_same_actions_step_by_step(tmp_path, monkeypatch, name, hold):
+    # For the same seed, every environment gets the same float32 action at the same step on both sides: the engine
+    # draws one time step per call and holds it for --steps-per-call steps, the baseline draws whole chunks
+    # time-major and holds each action for --hold-steps steps.
+    nenv, chunk, steps = 3, 6, 12
+    RecordingSim.instances.clear()
+    RecordingPool.controls.clear()
+    monkeypatch.setattr(bench.ns, "Sim", RecordingSim)
+    monkeypatch.setattr(mujoco_baseline.rollout, "Rollout", RecordingPool)
+
+    monkeypatch.setattr(harness, "timed_window", _fixed_calls(steps // hold))
+    args = bench.parse_args(["--scenes", name, "--steps-per-call", str(hold), "--seed", "5", "--output", "x.json"])
+    bench.run(name, nenv, args)
+    engine, written = [], None
+    for kind, value in RecordingSim.instances[0].writes:
+        if kind == "step":
+            engine.extend([written] * value)
+        else:
+            assert kind == scenes.action_field(name) and value.dtype == np.float32
+            written = value
+    engine = np.stack(engine, axis=1)                                        # (nenv, steps, width)
+
+    monkeypatch.setattr(harness, "timed_window", _fixed_calls(steps // chunk))
+    args = mujoco_baseline.parse_args(["--scenes", name, "--chunk-steps", str(chunk), "--hold-steps", str(hold),
+                                       "--threads", "1", "--seed", "5", "--output", "x.json"])
+    record = mujoco_baseline.run(name, nenv, args)
+    assert record["hold_steps"] == hold
+    baseline = np.concatenate(RecordingPool.controls, axis=1)               # (nenv, steps, width)
+    assert baseline.dtype == np.float64 and baseline.shape == engine.shape
+    np.testing.assert_array_equal(baseline, engine.astype(np.float64))
+    assert not np.array_equal(engine[0], engine[1])                         # environments differ
+
+
+def test_action_rows_are_time_major_float32(models):
+    model = models["arm"]
+    draw = scenes.sampler("arm", model)
+    rows = scenes.action_rows(draw, np.random.default_rng([0, 2]), 3, 2)
+    assert rows.shape == (3, 2, scenes.action_width("arm", model)) and rows.dtype == np.float32
+    rng = np.random.default_rng([0, 2])
+    one_at_a_time = np.stack([scenes.action_rows(draw, rng, 1, 2)[0] for _ in range(3)])
+    np.testing.assert_array_equal(rows, one_at_a_time)
+
+
 # ---------------------------------------------------------------------------------------------------------
 # mujoco_baseline
 
@@ -904,10 +1027,12 @@ def test_baseline_defaults_and_flags(tmp_path):
                                        "--record-s", "2", "--chunk-steps", "10", "--seed", "4",
                                        "--price-per-hour", "0.5", "--output", output])
     assert vars(args) == dict(scenes=["quadruped"], nenv=[4, 32], threads=3, warmup_s=1.0, record_s=2.0,
-                              chunk_steps=10, seed=4, price_per_hour=0.5, output=output)
+                              chunk_steps=10, hold_steps=1, seed=4, price_per_hour=0.5, output=output)
+    assert mujoco_baseline.parse_args(["--chunk-steps", "10", "--hold-steps", "5", "--output", output]).hold_steps == 5
 
 
-@pytest.mark.parametrize("argv", [["--threads", "0"], ["--chunk-steps", "0"], ["--nenv", "-4"], ["--scenes", "x"]])
+@pytest.mark.parametrize("argv", [["--threads", "0"], ["--chunk-steps", "0"], ["--nenv", "-4"], ["--scenes", "x"],
+                                  ["--hold-steps", "0"], ["--chunk-steps", "10", "--hold-steps", "3"]])
 def test_baseline_refuses_bad_arguments(argv):
     with pytest.raises(SystemExit) as exit_info:
         mujoco_baseline.parse_args([*argv, "--output", "x.json"])
@@ -927,8 +1052,12 @@ def test_baseline_control_shapes(models, name):
     values = mujoco_baseline.controls(name, model, 3, 5, np.random.default_rng(0))
     assert values.shape == (3, 5, mujoco.mj_stateSize(model, spec))
     assert values.shape[-1] == scenes.action_width(name, model)
-    assert values.dtype == np.float64
+    assert values.dtype == np.float64 and values.flags.c_contiguous
+    np.testing.assert_array_equal(values, values.astype(np.float32))          # float32 values
     assert not np.array_equal(values[:, 0], values[:, 1])
+    held = mujoco_baseline.controls(name, model, 3, 6, np.random.default_rng(0), hold=2)
+    np.testing.assert_array_equal(held[:, 0::2], held[:, 1::2])
+    np.testing.assert_array_equal(held[:, 0::2], values[:, :3])
 
 
 def test_baseline_start_states_tile_float32_states(models):
