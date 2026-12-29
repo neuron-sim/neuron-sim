@@ -322,3 +322,85 @@ def test_blocks_give_the_same_bits(block):
                                       nki.simulate(blocked.function)(*args), strict=True):
         expected, actual = (np.asarray(value).reshape(128, nodes, -1) for value in (expected, actual))
         np.testing.assert_array_equal(actual.view(np.int32), expected.view(np.int32), err_msg=name)
+
+
+@pytest.mark.simulator
+def test_weight_term_compiles_once_on_trainium():
+    """The weight term launches ``cloth_mass_load`` from the host every step and for every environment. Its kernel
+    is built once per mesh (``kernel._built``), so the device compiles it once: a kernel built anew per call is a new
+    kernel function, which the chip compiled again on every step (5.7 s a step for an 11 x 11 sheet)."""
+    from unittest.mock import patch
+
+    from neuron_sim.runtime import device as _device
+    from tests.cloth.core.test_cloth_sheet_sizes import sheet
+    from tests.support.simulated_trainium import trainium
+
+    compiled = []
+    with trainium():
+        stand_in = _device._compile
+
+        def count(kernel):
+            compiled.append(kernel.segment)
+            return stand_in(kernel)
+
+        with patch.object(_device, '_compile', count):
+            sim, _ = sheet('trainium', 5)
+            sim.step(3)
+    assert compiled.count('cloth_mass_load') == 1, compiled
+
+
+@pytest.mark.simulator
+def test_routed_sees_the_device_launch_of_a_kept_kernel():
+    """``wiring_device.routed`` proves that the weight term ran its kernel on trainium by the launch alone: the
+    kernel is built once per mesh, so a later step builds nothing, and on a chip the launch runs the compiled
+    program without ``nki.simulate``. Here the stand-in runtime does the same (it runs the NKI simulator through
+    a function the block does not watch), so only ``executor.launch`` can show the launch."""
+    from unittest.mock import patch
+
+    import nki
+
+    from tests.api.deformables.test_trainium_materials import _cloth
+    from tests.support import simulated_trainium
+    from tests.support.wiring_device import routed
+
+    unwatched = nki.simulate
+
+    def chip(kernel, args):
+        return unwatched(kernel.function)(*args)
+
+    with simulated_trainium.trainium(), patch.object(simulated_trainium, 'simulate', chip):
+        sim, _ = _cloth('trainium')
+        sim.step()
+        with routed(['cloth_mass_load'], device='trn') as record:
+            sim.step()
+    assert record.builds['cloth_mass_load'] == 0
+    assert any(module.startswith('neuron_sim.cloth.loads.cloth_mass_load') for module in record.launches)
+
+
+@pytest.mark.simulator
+def test_a_cloth_field_read_copies_that_field_only_on_trainium():
+    """``sim.solver('cloth').read(name)`` copies only the fields it is asked for from the device: the weight term
+    reads seven cloth fields a step, and each read copied the whole declared state (on a chip about 92 ms a step
+    of host time for a 32 x 32 sheet). The values are those of a read of every field."""
+    from unittest.mock import patch
+
+    from neuron_sim.runtime import device as _device
+    from tests.api.deformables.test_trainium_materials import _cloth
+    from tests.support.simulated_trainium import trainium
+
+    with trainium():
+        sim, _ = _cloth('trainium')
+        sim.step()
+        cloth = sim.solver('cloth')
+        everything = cloth.read()
+        transfer = _device._transfer_tensor
+        with patch.object(_device, '_transfer_tensor', side_effect=transfer) as copies:
+            one = cloth.read('position')
+        assert copies.call_count == 1
+        assert one.keys() == {'position'}
+        np.testing.assert_array_equal(one['position'], everything['position'])
+        with patch.object(_device, '_transfer_tensor', side_effect=transfer) as copies:
+            two = cloth.read('velocity', 'position', env_ids=[1])
+        assert copies.call_count == 2
+        for name in two:
+            np.testing.assert_array_equal(two[name], everything[name][[1]])

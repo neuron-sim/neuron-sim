@@ -1,5 +1,6 @@
 """Lumped mass and applied loads on a static triangle mesh."""
 
+from functools import lru_cache
 from types import SimpleNamespace
 from typing import NamedTuple
 
@@ -234,6 +235,14 @@ def _build_whole(G, faces, nvertex):
                   shapes[:len(inputs)], input_dtypes=types)
 
 
+@lru_cache(maxsize=32)
+def _built(G, nvertex, shape, dtype, data):
+    """``build`` of one mesh, made once: the cloth weight term launches this operator every step, and a kernel
+    built anew is a new kernel function, which the device compiled again on every call (about 5.7 s a step for an
+    11 x 11 sheet on a chip). The same kernel object gives the same program and the same bits."""
+    return build(G=G, faces=np.frombuffer(data, dtype).reshape(shape), nvertex=nvertex)
+
+
 def cloth_mass_load(reference, current, faces, density, fixed, acceleration, traction, *, G=1):
     """Simulate float32 (environment, vertex, xyz) positions and broadcast loads."""
     if current.ndim != 3 or current.shape[-1] != 3 or reference.shape not in (current.shape, current.shape[1:]):
@@ -241,7 +250,8 @@ def cloth_mass_load(reference, current, faces, density, fixed, acceleration, tra
     if reference.dtype != np.float32 or current.dtype != np.float32:
         raise TypeError('expected float32 vertices')
     nenv, nvertex = current.shape[:2]
-    program = build(G=G, faces=faces, nvertex=nvertex)
+    faces = np.ascontiguousarray(faces)
+    program = _built(G, nvertex, faces.shape, faces.dtype.str, faces.tobytes())
     fixed = np.broadcast_to(fixed, (nenv, nvertex))
     if fixed.dtype != np.bool_:
         raise TypeError('expected boolean fixed flags')

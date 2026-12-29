@@ -481,13 +481,18 @@ def qualified_names(sim, topic):
     return dict(getattr(sim, '_qualified', {}).get(topic, {}))
 
 
-def read_state(sim, topic=None):
+def read_state(sim, topic=None, names=None):
     """Snapshot declared state, excluding render inputs (:func:`read_inputs`) and implementation scratch.
 
     With ``topic``, the fields of that topic stored under a topic-qualified name (``Sim.attach``) are
-    returned under the names the topic declared.
+    returned under the names the topic declared. With ``names`` (declared names), only those fields are read
+    (on trainium each field is a copy from the device, so a term that reads one field does not copy them all).
     """
     specs = [spec for item in declarations(sim._model) if isinstance(item, StepExtension) for spec in item.state]
+    if names is not None:
+        stored = qualified_names(sim, topic) if topic is not None else {}
+        wanted = {stored.get(name, name) for name in names}
+        specs = [spec for spec in specs if spec.name in wanted]
     if sim._adapter:
         # The stored values, piece geom ids included: a snapshot must restore what the step stores.
         result = sim._read(*(spec.name for spec in specs))
