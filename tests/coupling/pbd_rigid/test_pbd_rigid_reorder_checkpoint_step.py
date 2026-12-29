@@ -70,12 +70,19 @@ def _distance(before, actual, edges, errors):
     matches = (ids[:, :, None] == nodes['distance_id'][:, None, :]) & nodes['history_valid'][:, None, :]
     keep = matches.any(-1) & edges['constraint_valid']
     source = matches.argmax(-1)
-    seed = np.where(keep, np.take_along_axis(nodes['history_multiplier'], source, axis=1), 0)
+    seed = np.where(keep, np.take_along_axis(nodes['history_multiplier'], source, axis=1), 0).astype(float)
+    # Half the force-preserving seed, over the most claimed rows at a movable node of the row (the seed moves
+    # every row at once; see pbd_frame_history), as test_pbd_rigid_step_behaviour._verify.
+    hits = np.zeros(edges['inv_mass'].shape)
+    for slot, pair in enumerate(edges['endpoints']):
+        hits[:, pair] += keep[:, slot, None]
+    hits *= edges['valid'] & (edges['inv_mass'] > 0)
+    seed *= .5 / np.maximum(hits[:, edges['endpoints']].max(axis=-1), 1)
     assert_array_equal(current['claimed_slot'], np.where(keep, source, -1))
     assert_array_equal(current['initial_multiplier'][~keep], 0)
-    errors.check('distance seed', current['initial_multiplier'], seed.astype(float))
+    errors.check('distance seed', current['initial_multiplier'], seed)
     inputs = dict(edges, position=nodes['position'], velocity=nodes['velocity'])
-    prior, target = list(ref.distance(inputs, seed.astype(float)))[-2:]
+    prior, target = list(ref.distance(inputs, seed))[-2:]
     valid = target['valid']
     assert_array_equal(current['history_valid'], valid)
     assert_array_equal(current['history_slot'], np.where(valid, np.arange(ids.shape[1]), -1))
