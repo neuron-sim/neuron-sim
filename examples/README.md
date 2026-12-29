@@ -41,10 +41,10 @@ writes. The scripts find their own model files next to them, so the current fold
   for a scene, at the first `sim.step` for a plain `ns.Sim`.
 
 Each script lists the devices it supports in a `DEVICES` tuple near the top, and `--device` accepts only
-those. Most run on all three. Three do not: `add_deformable` accepts a cloth with weight (the `cloth_mass_load`
-term) on `cpu` and `simulator` only, so `cloth/hanging_cloth.py` runs on those two; there is no cpu cable step, so `cable/cable_hang.py`
-runs on `simulator` (its default) and `trainium`; `coupling/liquid_and_ball.py` runs on `cpu` only, because
-the pair tables of its SPH pool coupled to a ball do not fit one SBUF partition on the kernel devices.
+those. Most run on all three. Two do not: there is no cpu cable step, so `cable/cable_hang.py` runs on
+`simulator` (its default) and `trainium`; `coupling/liquid_and_ball.py` runs on `cpu` only, because the pair tables
+of its SPH pool coupled to a ball do not fit one SBUF partition on the kernel devices. `cloth/hanging_cloth.py`
+runs on all three, with a smaller sheet on `trainium` (its cloth program keeps an environment per partition).
 
 ## Optional packages
 
@@ -116,7 +116,7 @@ shown are the ones worth trying first.
 | [sph/liquid_in_box.py](sph/liquid_in_box.py) | An SPH liquid column collapses in a box container (a dam break) | cpu, simulator, trainium | `python examples/sph/liquid_in_box.py --steps 1200` |
 | [pbd/elastic_bar.py](pbd/elastic_bar.py) | A position-based elastic bar pinned at one face sags under gravity | cpu, simulator, trainium | `python examples/pbd/elastic_bar.py` |
 | [fem/beam.py](fem/beam.py) | An FEM beam pinned at one face: the solver tables, `ns.deformables.fem_tables` and the tip sag | cpu, simulator, trainium | `python examples/fem/beam.py --resolution 0.025 --steps 4000` |
-| [cloth/hanging_cloth.py](cloth/hanging_cloth.py) | A square cloth pinned along one edge swings down | cpu, simulator | `python examples/cloth/hanging_cloth.py` |
+| [cloth/hanging_cloth.py](cloth/hanging_cloth.py) | A square cloth pinned along one edge swings down | cpu, simulator, trainium | `python examples/cloth/hanging_cloth.py` |
 | [cable/cable_hang.py](cable/cable_hang.py) | A cable held at one end swings like a pendulum; stepped with `advance` (one `sim.step(n)`) | simulator, trainium | `python examples/cable/cable_hang.py` |
 
 ### Coupling

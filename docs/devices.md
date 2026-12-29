@@ -61,6 +61,12 @@ machine without `/dev/neuron0` raises `ns.errors.DeviceError`.
   `add_deformable("cable", ...)` needs one of those two devices, with or without `attach=`. The cable-rigid
   link used directly, `ns.coupling.Options(ns.coupling.Link("cable", "rigid", ...))`, also runs on `"cpu"` in
   float32.
+- **Deformable materials**: every material of `add_deformable` but `FemPlastic` and `FemViscoelastic` (their
+  history advance is host-run) runs on all three devices: `MpmLiquid`, `MpmPlastic` and `MpmSand` through the host
+  MPM advance (below), a cloth with weight through its `cloth_mass_load` term, whose force the resident cloth
+  program takes on trainium. `Material.devices` lists them (see [Deformables](guide/deformables.md)).
+- **A model without a moving degree of freedom** (every body fixed, `nv` 0) steps on every device, also when it
+  comes from `ns.usd.load`.
 - **On trainium** the state is placed in device memory when the Sim is created, and it stays there between
   steps. `sim.read` copies rows from the device to the host, and `sim.write` copies rows back; those are the
   host round trips. The first step compiles the step's kernels. `scene.build` does that during the build

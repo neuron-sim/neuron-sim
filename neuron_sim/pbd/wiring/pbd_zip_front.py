@@ -18,7 +18,7 @@ def entry(timestep, position, original_position, velocity, inv_mass, valid, enab
         return {'position': position, 'velocity': velocity, **carried}
     reverse = bool(reverse)
     step, start, carry, acceleration = continued(timestep, position, original_position)
-    previous = ops.reference('pbd_zip_front', 'ZipHistory')(
+    previous = ops.locate('pbd_zip_front', 'static').ZipHistory(
         reverse, history_endpoints.astype(np.int64), history_weights, history_closure, history_multiplier)
     result = ops.run('pbd_zip_front', timestep=step, position=start, velocity=carry, acceleration=acceleration,
                      inv_mass=inv_mass, valid=valid, front=front, reverse=reverse, previous=previous, device=device,

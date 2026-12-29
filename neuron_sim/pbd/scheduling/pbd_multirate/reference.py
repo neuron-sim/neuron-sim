@@ -7,18 +7,7 @@ import numpy as np
 from neuron_sim.pbd.core.pbd_gather_corrections import pbd_row_scale
 from neuron_sim.pbd.core.pbd_predict.reference import pbd_predict
 from neuron_sim.pbd.core.pbd_velocity_recovery.reference import pbd_velocity_recovery
-
-
-class RateGroup(NamedTuple):
-    endpoints: np.ndarray
-    rest: np.ndarray
-    compliance: np.ndarray
-    constraint_id: np.ndarray
-    valid: np.ndarray
-    period: int = 1
-    phase: int = 0
-    enabled: bool = True
-    reset: bool = False
+from neuron_sim.pbd.scheduling.pbd_multirate.static import RateGroup as RateGroup
 
 
 class RateHistory(NamedTuple):

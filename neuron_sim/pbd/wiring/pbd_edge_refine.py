@@ -29,12 +29,12 @@ def entry(timestep, position, original_position, velocity, inv_mass, valid, enab
         value = np.asarray(value)
         return on_device(device, value.astype(start.dtype) if value.dtype.kind == 'f' else value)
 
-    chain = ops.reference('pbd_edge_refine', 'Chain')(
+    chain = ops.locate('pbd_edge_refine', 'static').Chain(
         dev(start), dev(carry), dev(acceleration), dev(inv_mass), valid, endpoints, edge_id, dev(rest_length),
         dev(compliance), constraint_valid)
-    requests = ops.reference('pbd_edge_refine', 'Refinement')(parent_slot, dev(ratio), dev(mass_share), child_id,
+    requests = ops.locate('pbd_edge_refine', 'static').Refinement(parent_slot, dev(ratio), dev(mass_share), child_id,
                                                               request_enabled)
-    previous = ops.reference('pbd_dynamic_topology', 'EdgeHistory')(history_id, history_endpoints,
+    previous = ops.locate('pbd_dynamic_topology', 'static').EdgeHistory(history_id, history_endpoints,
                                                                     dev(history_multiplier))
     result = ops.run('pbd_edge_refine', timestep=dev(step)[()], chain=chain, requests=requests, previous=previous,
                      device=device)

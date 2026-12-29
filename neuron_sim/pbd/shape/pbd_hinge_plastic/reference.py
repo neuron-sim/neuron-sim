@@ -8,14 +8,7 @@ from neuron_sim.pbd.core.pbd_dihedral.reference import _dihedral_gradients
 from neuron_sim.pbd.core.pbd_gather_corrections import pbd_row_scale
 from neuron_sim.pbd.core.pbd_predict.reference import pbd_predict
 from neuron_sim.pbd.core.pbd_velocity_recovery.reference import pbd_velocity_recovery
-
-
-class HingeHistory(NamedTuple):
-    hinge_id: np.ndarray
-    hinges: np.ndarray
-    active: np.ndarray
-    angle: np.ndarray
-    rest_angle: np.ndarray
+from neuron_sim.pbd.shape.pbd_hinge_plastic.static import HingeHistory as HingeHistory
 
 
 class PlasticHingeStep(NamedTuple):

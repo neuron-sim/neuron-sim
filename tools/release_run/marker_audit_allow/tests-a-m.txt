@@ -4,10 +4,8 @@
 
 device-literal tests/api/deformables/test_bodies.py::test_check_devices_takes_another_list_and_a_hint_function  # check_devices on a plain namespace; the simulator device is only compared with a device list
 device-literal tests/api/deformables/test_bodies.py::test_check_devices_uses_the_public_device_names  # check_devices on a plain namespace; checks the refusal message for trainium
-device-literal tests/api/deformables/test_build_cloth.py::test_weight_on_trainium_refused  # host build of cloth options for trainium; the device only selects the refusal of the weight term
+device-literal tests/api/deformables/test_build_cloth.py::test_weight_on_trainium_builds_the_load_term  # host build of cloth options for trainium; nothing is launched and no kernel module is imported
 device-literal tests/api/deformables/test_build_fem.py::test_elastic_builds_for_trainium_without_a_device  # host build of FEM options for trainium; nothing is launched and no kernel module is imported
 device-literal tests/api/deformables/test_build_fem.py::test_history_materials_are_refused_on_trainium  # history materials are refused by check_devices before any build work
-device-literal tests/api/deformables/test_build_mpm.py::test_host_material_is_refused_on_trainium  # the host material is refused by check_devices before the trainium memory estimate
+device-literal tests/api/deformables/test_build_mpm.py::test_host_material_builds_on_trainium_as_on_the_simulator  # host numerics of a probe for trainium and the simulator; nothing is launched and no kernel module is imported
 device-literal tests/api/test_gym_batch_scene.py::test_built_scene_with_other_nenv_is_refused  # a built cpu scene refuses device='simulator' before any Sim is made
-device-literal tests/io/usd/test_usd_compile_for.py::test_load_usd_keeps_the_moving_dof_check  # load_usd refuses a model without a moving dof before it makes a Sim
-device-literal tests/io/usd/test_usd_step_extension_behaviour.py::test_sim_fixed_only_rejected_before_dispatch  # load_usd refuses a model without a moving dof before it makes a Sim

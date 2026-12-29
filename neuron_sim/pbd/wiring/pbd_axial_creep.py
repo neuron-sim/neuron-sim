@@ -13,7 +13,7 @@ def entry(timestep, position, original_position, velocity, inv_mass, valid, enab
         return {'position': position, 'velocity': velocity, 'rest_length': rest_length,
                 'accumulated_creep': accumulated_creep}
     step, start, carry, acceleration = continued(timestep, position, original_position)
-    history = ops.reference('pbd_axial_creep', 'AxialCreepHistory')(
+    history = ops.locate('pbd_axial_creep', 'static').AxialCreepHistory(
         material_id, np.sort(endpoints, axis=1), original_length, rest_length, accumulated_creep)
     result = ops.run('pbd_axial_creep', timestep=step, position=start, velocity=carry, acceleration=acceleration,
                      inv_mass=inv_mass, valid=valid, material_id=material_id, endpoints=endpoints,

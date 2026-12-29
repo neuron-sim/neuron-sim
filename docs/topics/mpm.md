@@ -171,9 +171,9 @@ NumPy reference and in the kernels.
   write it back. Every term launches its operator on the Sim's device: the NumPy reference on cpu, the kernel
   on the simulator and trainium. `sim.query` and the resampling and remeshing tools of `sim.tool` do the same;
   they still read and write the frame on the host.
-- Of the materials, only `MpmElastic` is listed for trainium. `MpmLiquid`, `MpmPlastic` and `MpmSand` select
-  other stress models and are listed for cpu and the simulator; the stress models themselves run on trainium
-  through `ns.mpm.Options`.
+- Every material runs on every device. `MpmLiquid`, `MpmPlastic` and `MpmSand` select other stress models,
+  which run in the host advance (`ns.mpm.Options(stress=...)`): on trainium between the resident segments, their
+  kernels launched on the core.
 - On the simulator and trainium the build picks the path of the default step by the scene's size. A scene
   that fits one SBUF partition of 212,984 bytes (a few hundred particles on a grid of a few hundred nodes)
   keeps one environment per partition, 128 environments per launch. A larger one is spread over the 128
@@ -268,5 +268,6 @@ NumPy reference and in the kernels.
   - On the bricked path a particle that moves more than about one cell in a step, or finds its new bucket
     full, keeps its slot. If its stencil has left the window it is flagged in `abnormal` and loses part of its
     exchange for that step. `sim.solver("mpm").rebucket()`, or a write of the positions, moves it on the host.
-  - `MpmLiquid`, `MpmPlastic` and `MpmSand` run on the host on the simulator and have no such limit. The
-    force-free mpm-rigid link (`build_mpm.build_linked`) runs its own kernels and only warns.
+  - `MpmLiquid`, `MpmPlastic` and `MpmSand` run the host advance on the simulator and trainium and are not
+    refused by these sizes. The force-free mpm-rigid link (`build_mpm.build_linked`) runs its own kernels and
+    only warns.

@@ -243,8 +243,8 @@ class MpmElastic(_MpmMaterial):
 
     Notes
     -----
-    The stress is StVK: it softens under strong compression, so keep the strain moderate. This is the
-    only MPM material Trainium takes.
+    The stress is StVK: it softens under strong compression, so keep the strain moderate. The only MPM
+    material whose step is the fused MPM kernel, with the wide, bricked and streamed steps for large scenes.
     """
 
     devices: ClassVar[tuple] = _ALL
@@ -273,11 +273,13 @@ class MpmLiquid(_MpmMaterial):
 
     Notes
     -----
-    Runs on the host advance only (devices cpu and simulator). A large bulk modulus needs a small timestep: the
-    sound speed is ``sqrt(K / density)``.
+    Runs on every device: the stages of the host MPM advance (``ns.mpm.Options(stress=...)``) are the NumPy
+    references on cpu and launch their kernels on the simulator and trainium. The frame keeps one environment
+    per SBUF partition; the wide, bricked and streamed steps are MpmElastic's. A large bulk modulus needs a small
+    timestep: the sound speed is ``sqrt(K / density)``.
     """
 
-    devices: ClassVar[tuple] = _HOST
+    devices: ClassVar[tuple] = _ALL
     model: ClassVar[str] = "liquid (compressible Newtonian)"
     stress: ClassVar[str] = "mpm_fluid_stress"
     _POSITIVE: ClassVar[frozenset] = frozenset({"density"})
@@ -316,11 +318,14 @@ class MpmPlastic(_MpmMaterial):
 
     Notes
     -----
-    The model carries no pressure (no volumetric stiffness) and no finite rotations. Host advance only
-    (devices cpu and simulator).
+    The model carries no pressure (no volumetric stiffness) and no finite rotations.
+
+    Runs on every device: the stages of the host MPM advance (``ns.mpm.Options(stress=...)``) are the NumPy
+    references on cpu and launch their kernels on the simulator and trainium. The frame keeps one environment
+    per SBUF partition; the wide, bricked and streamed steps are MpmElastic's.
     """
 
-    devices: ClassVar[tuple] = _HOST
+    devices: ClassVar[tuple] = _ALL
     model: ClassVar[str] = "plastic (small-strain J2)"
     stress: ClassVar[str] = "mpm_deviatoric_plasticity"
     _POSITIVE: ClassVar[frozenset] = frozenset({"youngs_modulus", "density"})
@@ -361,10 +366,12 @@ class MpmSand(_MpmMaterial):
 
     Notes
     -----
-    Host advance only (devices cpu and simulator).
+    Runs on every device: the stages of the host MPM advance (``ns.mpm.Options(stress=...)``) are the NumPy
+    references on cpu and launch their kernels on the simulator and trainium. The frame keeps one environment
+    per SBUF partition; the wide, bricked and streamed steps are MpmElastic's.
     """
 
-    devices: ClassVar[tuple] = _HOST
+    devices: ClassVar[tuple] = _ALL
     model: ClassVar[str] = "sand (Drucker-Prager)"
     stress: ClassVar[str] = "mpm_frictional_yield"
     _POSITIVE: ClassVar[frozenset] = frozenset({"youngs_modulus", "density"})
@@ -690,13 +697,14 @@ class Cloth(_Areal):
     Notes
     -----
     The base cloth step has no weight: gravity comes from the ``cloth_mass_load`` term, which runs on the
-    Sim's device (its kernel on the simulator); a cloth with weight is accepted on ``"cpu"`` and
-    ``"simulator"`` only (``weight_devices``). A weightless cloth runs on every device.
+    Sim's device (its NumPy reference on cpu, its kernel on the simulator and trainium; on trainium the resident
+    cloth program takes the term's force). A cloth with or without weight runs on every device
+    (``weight_devices``).
     """
 
     kind: ClassVar[str] = "cloth"
     devices: ClassVar[tuple] = _ALL
-    weight_devices: ClassVar[tuple] = _HOST
+    weight_devices: ClassVar[tuple] = _ALL
     model: ClassVar[str] = "cloth (StVK membrane, hinge bending)"
     _POSITIVE: ClassVar[frozenset] = frozenset({"youngs_modulus", "areal_density"})
 

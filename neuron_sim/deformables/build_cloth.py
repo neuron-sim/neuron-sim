@@ -31,9 +31,8 @@ Weight (option ``weight``, default True)
     The base cloth step has no gravity. With ``weight=True`` and a nonzero scene gravity the body force of
     the cloth is the ``cloth_mass_load`` term (``density`` = the body's ``areal_density`` on its triangles,
     ``acceleration`` = the scene gravity, ``traction`` = 0). That term runs on the Sim's device (its NumPy
-    reference on ``cpu``, its kernel on the simulator). ``weight=True`` is accepted on ``cpu`` and the
-    simulator only (``Cloth.weight_devices``); on trainium it is refused (pass ``weight=False`` for a
-    weightless cloth).
+    reference on ``cpu``, its kernel on the simulator and trainium, where the resident cloth program takes its
+    force). ``weight=True`` is accepted on every device (``Cloth.weight_devices``).
 
 Rigid bodies (``attach=``)
     ``attach=[(selector, name), ...]`` ties the selected vertices to a rigid body through the cloth-rigid
@@ -597,7 +596,7 @@ def build(bodies, context):
     Raises
     ------
     SceneError
-        A float64 scene; a device the material or the weight term does not run on; bodies with different
+        A float64 scene; a device the material does not run on; bodies with different
         step values; triangles the cloth step cannot take; ``attach=`` with weight, to an unknown name, to a
         body fixed to the world, to a mocap body (or a body fixed to one) or to a body without mass.
     """
@@ -607,8 +606,8 @@ def build(bodies, context):
     _check(bodies, context)
     loaded = _loaded(bodies, context)
     check_devices(loaded, context, devices="weight_devices",
-                  hint="The weight of a cloth is the cloth_mass_load term, which add_deformable accepts on cpu "
-                       "and the simulator only; pass weight=False for a weightless cloth on trainium.")
+                  hint="The weight of a cloth is the cloth_mass_load term; pass weight=False for a weightless "
+                       "cloth.")
     attached = [body for body in bodies if body.attach]
     if attached and loaded:
         raise _scene_error(f"cloth {_names(attached)}: attach= puts every cloth body of the scene on the "

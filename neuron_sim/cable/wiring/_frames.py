@@ -13,19 +13,21 @@ from neuron_sim.cable.wiring import _thermal
 timestep = _thermal.timestep
 
 
-def directors(target, groups, dtype):
+def directors(target, groups, dtype, device='reference'):
     """Initial ``cable_material``: the transported directors of ``cable_frame_transport`` on the pose of
     ``target`` (live chains ``groups``) with zero spin, seeded per chain with the world axis least aligned with
-    its first segment."""
+    its first segment. ``device`` is where the operator runs: the attach makes the initial field on the host
+    (the default); a query that needs the directors of the committed pose passes the Sim's device, where it
+    runs the operator's kernel."""
     out = np.zeros(np.shape(target['position']), dtype)
-    transport = ops.reference('cable_frame_transport')
     for group in groups:
         if not len(group.edges):
             continue
         position = group.nodes(np.asarray(target['position'], dtype))
         first = np.abs(position[:, 1] - position[:, 0])
         seed = np.eye(3, dtype=dtype)[np.argmin(first, axis=-1)][:, None]
-        group.place(out, transport(position, group.edges, seed).director, segment=True)
+        frames = ops.run('cable_frame_transport', position, group.edges, seed, device=device)
+        group.place(out, frames.director, segment=True)
     return out
 
 

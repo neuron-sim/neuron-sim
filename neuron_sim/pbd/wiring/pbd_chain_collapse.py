@@ -67,7 +67,7 @@ def entry(timestep, position, original_position, velocity, inv_mass, valid, enab
         value = value.astype(start.dtype) if value.dtype.kind == 'f' else value
         return on_device(device, value.reshape(nenv * count, width, *value.shape[3:]))
 
-    state = ops.reference('pbd_chain_collapse', 'ChainState')(
+    state = ops.locate('pbd_chain_collapse', 'static').ChainState(
         ids, dev(start[:, slots]), dev(carry[:, slots]), dev(mass[:, slots]), dev(clean['rest_length']),
         dev(clean['compliance']), dev(clean['multiplier']))
     result = ops.run('pbd_chain_collapse', timestep=on_device(device, step)[()], state=state,

@@ -350,10 +350,15 @@ def test_mixed_material_classes_are_refused():
         build_mpm.numerics([first, second], _probe([first, second]))
 
 
-def test_host_material_is_refused_on_trainium():
-    body = _body(material=materials.MpmLiquid())
-    with pytest.raises(SceneError, match="trainium"):
-        build_mpm.numerics([body], _probe([body], device="trainium"))
+@pytest.mark.parametrize("material", [materials.MpmLiquid(), materials.MpmPlastic(), materials.MpmSand()],
+                         ids=lambda material: type(material).__name__)
+def test_host_material_builds_on_trainium_as_on_the_simulator(material):
+    """Until 2026-12-28 the liquid, plastic and sand materials were refused on trainium; they run the host MPM
+    advance there with the simulator's one-environment-per-partition frame (tests/api/deformables/
+    test_trainium_materials.py steps them)."""
+    body = _body(material=material)
+    numerics = build_mpm.numerics([body], _probe([body], device="trainium"))
+    assert numerics == build_mpm.numerics([body], _probe([body], device="simulator"))
 
 
 def test_disagreeing_grid_spacing_is_refused():
@@ -1160,9 +1165,17 @@ def test_bricked_jelly_steps_on_the_simulator():
     assert_allclose(end, _positions(reference, reference_built), rtol=0, atol=1e-5)
 
 
-def test_host_material_is_not_size_checked_on_the_simulator():
+@pytest.mark.parametrize("device", ["simulator", "trainium"])
+def test_host_material_is_not_size_checked_on_the_kernel_devices(device):
+    """1,000 liquid particles: too many for one partition of the elastic step, which would take the wide path; the
+    host advance keeps the one-partition frame on both kernel devices (on trainium since 2026-12-28)."""
     body = _jelly(material=materials.MpmLiquid())
-    assert build_mpm.numerics([body], _probe([body], device="simulator"))["mpm_nparticle"] == (1000.0,)
+    numerics = build_mpm.numerics([body], _probe([body], device=device))
+    assert numerics["mpm_nparticle"] == (1000.0,)
+    assert numerics == build_mpm.numerics([body], _probe([body], device="simulator"))
+    elastic = _jelly()
+    assert build_mpm._device_path(build_mpm._plan([elastic], _probe([elastic], device=device)),
+                                  _probe([elastic], device=device)).partitions == 128
 
 
 def test_force_free_link_warns_instead_of_refusing():

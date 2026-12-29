@@ -5,11 +5,7 @@ from typing import NamedTuple
 import numpy as np
 
 from neuron_sim.pbd.boundary.pbd_mass_transfer.reference import pbd_mass_transfer
-
-
-class LoadHistory(NamedTuple):
-    nodes: np.ndarray
-    shares: np.ndarray
+from neuron_sim.pbd.chains.pbd_travelling_mass.static import LoadHistory as LoadHistory
 
 
 class TravellingMassStep(NamedTuple):

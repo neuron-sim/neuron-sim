@@ -182,8 +182,8 @@ def load(source: Source, nenv: int = 1, device: str = "cpu", dtype=np.float32) -
 
     The model is the one of :func:`compile`, with missing limit sides set to the largest value of ``dtype``
     so that the step never multiplies an infinity by zero. ``device`` is ``"cpu"``, ``"simulator"`` or
-    ``"trainium"`` (the short names also work). The simulator and trainium need at least one moving degree
-    of freedom.
+    ``"trainium"`` (the short names also work). A stage without a moving degree of freedom (every body fixed)
+    steps on every device.
 
     Parameters
     ----------
@@ -204,8 +204,7 @@ def load(source: Source, nenv: int = 1, device: str = "cpu", dtype=np.float32) -
     Raises
     ------
     UnsupportedModelError
-        A binary USD file, a USD feature that is not read, or a stage with no moving degree of freedom on
-        the simulator or trainium (also a NotImplementedError).
+        A binary USD file or a USD feature that is not read (also a NotImplementedError).
     InvalidArgumentError
         A source that is neither USDA text nor a ``.usda`` path, a malformed stage, or a joint range that
         cannot be represented at ``dtype`` (also a ValueError).

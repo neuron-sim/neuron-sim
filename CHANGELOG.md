@@ -108,6 +108,21 @@ release is made.
   On the simulator each case builds or launches its kernel, never calls the reference, and agrees with it within 16
   float32 eps of 1 + |value| (`tests/<topic>/wiring/test_wiring_on_device.py`). The chip rerun files
   `tests/chip/<topic>/test_wiring_on_device.py` have not run yet.
+- On `"trainium"` `add_deformable` now takes a cloth with weight (`Cloth.weight_devices` is every device; was cpu
+  and simulator) and the materials `MpmLiquid`, `MpmPlastic` and `MpmSand` (their `devices`; were cpu and
+  simulator). The refusals were older than the solvers: the cloth solver takes the `cloth_mass_load` term on trainium
+  (the resident cloth program adds its force) and the MPM host advance runs their stress models there.
+  `build_mpm` gives those three materials the one-environment-per-partition frame on trainium too, as on the
+  simulator. `examples/cloth/hanging_cloth.py` runs on trainium, with a 5 x 5 vertex sheet: the trainium cloth
+  program keeps an environment per SBUF partition, and a 6 x 6 sheet does not fit (with or without weight).
+  Checked on trainium code whose launches run in the NKI simulator (`tests/api/deformables/test_trainium_materials.py`:
+  MPM bit for bit with the simulator, cloth and MPM against cpu); `tests/chip/api/test_trainium_materials.py` has
+  not run on a chip yet.
+- `ns.usd.load` (`load_usd`) takes a stage without a moving degree of freedom on `"simulator"` and `"trainium"` (was:
+  `UnsupportedModelError`, "the NKI step requires at least one moving degree of freedom"); the step runs without
+  one.
+  Checked against cpu on the simulator and on simulated trainium.
+
 ### Fixed
 
 - Without the NKI toolchain, attaching render Options with a table (`light_profiles`, `decals`, `texture_tables`)
@@ -318,6 +333,17 @@ release is made.
 - `Options(observation_decimator=...)` with a `period` above 2**31 - 1 frames was refused with `ValueError` at the
   first step on `"simulator"` and wrapped its int32 phase on `"cpu"`. Every device now refuses it when the options
   attach (`OptionsError`): the phase is int32 state on every device.
+- The PBD glue of ten terms and advance variants (`pbd_hinge_plastic`, `pbd_travelling_mass`, `pbd_edge_refine`,
+  `pbd_zip_front`, `pbd_edge_flip`, `pbd_release_energy`, `pbd_compliance_switch`, `pbd_axial_creep`,
+  `pbd_mass_transfer`, `pbd_chain_collapse`) and of `pbd_multirate` built the operators' input records with
+  `ops.reference(name, record)` on every device, so the device path read the NumPy reference role. The records
+  (`HingeHistory`, `LoadHistory`, `Chain`, `Refinement`, `EdgeHistory`, `ZipHistory`, `FrameHistory`,
+  `AxialCreepHistory`, `TransferHistory`, `ChainState`, `RateGroup`) and the switch policies of
+  `pbd_compliance_switch` moved to each operator's static role (re-exported by its reference). The directors of
+  `sim.query("cable_bend_twist")` on a cable without `cable_material` ran `cable_frame_transport`'s reference on
+  every device; they now run on the Sim's device. Checked on the simulator (`tests/pbd/wiring/test_wiring_on_device.py`,
+  `tests/cable/wiring/test_wiring_on_device.py`); the chip rerun files have not run.
+  `docs/design/wiring-audit-pbd-cable.md` lists every call site.
 
 ## [0.1.0] - 2026-12-28
 

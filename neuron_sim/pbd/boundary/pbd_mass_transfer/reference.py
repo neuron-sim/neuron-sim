@@ -6,16 +6,7 @@ import numpy as np
 
 from neuron_sim.pbd.core.pbd_predict.reference import pbd_predict
 from neuron_sim.pbd.core.pbd_velocity_recovery.reference import pbd_velocity_recovery
-
-
-class TransferHistory(NamedTuple):
-    timestep: np.floating
-    endpoints: np.ndarray
-    rest_length: np.ndarray
-    compliance: np.ndarray
-    inv_mass: np.ndarray
-    valid: np.ndarray
-    multiplier: np.ndarray
+from neuron_sim.pbd.boundary.pbd_mass_transfer.static import TransferHistory as TransferHistory
 
 
 class MassTransferStep(NamedTuple):
