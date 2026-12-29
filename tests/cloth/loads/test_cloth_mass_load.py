@@ -322,3 +322,28 @@ def test_blocks_give_the_same_bits(block):
                                       nki.simulate(blocked.function)(*args), strict=True):
         expected, actual = (np.asarray(value).reshape(128, nodes, -1) for value in (expected, actual))
         np.testing.assert_array_equal(actual.view(np.int32), expected.view(np.int32), err_msg=name)
+
+
+@pytest.mark.simulator
+def test_weight_term_compiles_once_on_trainium():
+    """The weight term launches ``cloth_mass_load`` from the host every step and for every environment. Its kernel
+    is built once per mesh (``kernel._built``), so the device compiles it once: a kernel built anew per call is a new
+    kernel function, which the chip compiled again on every step (5.7 s a step for an 11 x 11 sheet)."""
+    from unittest.mock import patch
+
+    from neuron_sim.runtime import device as _device
+    from tests.cloth.core.test_cloth_sheet_sizes import sheet
+    from tests.support.simulated_trainium import trainium
+
+    compiled = []
+    with trainium():
+        stand_in = _device._compile
+
+        def count(kernel):
+            compiled.append(kernel.segment)
+            return stand_in(kernel)
+
+        with patch.object(_device, '_compile', count):
+            sim, _ = sheet('trainium', 5)
+            sim.step(3)
+    assert compiled.count('cloth_mass_load') == 1, compiled
