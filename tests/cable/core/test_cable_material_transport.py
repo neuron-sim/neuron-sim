@@ -1,5 +1,6 @@
 """Check the remap by cutting the material line at every discontinuity, then the same dynamic transport frames in both NKI execution levels."""
 
+import inspect
 from pathlib import Path
 from unittest.mock import patch
 
@@ -324,10 +325,9 @@ def test_nki_detect_bad_commit(monkeypatch, fault):
             cx.issue('copy', cx.fields['marker'], original)
 
     monkeypatch.setattr(transport, 'emit', broken)
-    transport.build.cache_clear()  # build() keeps one kernel per shape; this one must be built from ``broken``
-    try:
-        result = transport.run(*inputs)
-    finally:
-        transport.build.cache_clear()
+    # build() keeps one kernel per shape, and the chip rerun wraps it once more: the undecorated builder makes this
+    # one from ``broken`` and leaves the kept kernels alone.
+    data = transport.pack(*inputs)
+    result = transport.unpack(inspect.unwrap(transport.build)(*data.marker.shape[1:]).simulate(data))
     with pytest.raises(AssertionError, match='outgoing' if fault == 'drop-outgoing' else 'marker'):
         kernel_check(result, expected, inputs)
