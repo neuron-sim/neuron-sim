@@ -140,7 +140,12 @@ assert STEADY_XML != CABLE_XML
 # The body terms over twenty coupled steps without a sync: the row's inputs drift apart within their own bounds
 # (the cable velocity 0.64 bounds at step 15 on the chip) and the body load is their relative velocity times the
 # effective mass over dt = 1/32 (``propagated``): 2.06 single-value bounds at step 16 on the chip, 0.68 of the
-# propagated bound, the kernel on the same inputs within 0.18 at every step.
+# propagated bound, the kernel on the same inputs within 0.18 at every step. In ``follow`` the cable's bound frame
+# holds the row's cable load after the call (controls column 3, the z load; not the payout column 10 ``read``
+# leaves out): 9.26 single-value bounds at step 4 on the chip, 0.90 of the propagated bound.
+# sph_cloth_cable_step at dt 0.75 blew up (see its scene); there the cloth positions grew 3 times further apart a
+# step on the chip (0.21, 0.69, 1.98 bounds), as the SVK membrane force, cubic in the stretch, carries them, with
+# the row on the same inputs within 0.12.
 SCENES = {
     'fem_pbd_binding': Scene(test_fem_pbd_binding.topics, ops.Use('fem_pbd_binding', **test_fem_pbd_binding.CONSTANTS),
                              {'fem': ('position', 'velocity'), 'pbd': ('position', 'velocity')}, FEM_XML, steps=1,

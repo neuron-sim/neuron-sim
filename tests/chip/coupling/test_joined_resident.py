@@ -15,7 +15,8 @@ each step, as ``Scene.step`` does (``advance``).
 
 First run on a NeuronCore on 2026-12-29 (trn2): fem_pbd_binding, rigid_fem_cable_joint and sph_cable_load were
 then over the single-value bound by cancellation, and take the propagated bounds of ``compare`` (the derivations
-and the chip numbers are at ``SCENES``).
+and the chip numbers are at ``SCENES``); sph_cloth_cable_step blew up at the cable model's timestep on every device
+and now steps at ``STEADY``.
 """
 
 import numpy as np
