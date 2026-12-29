@@ -2,9 +2,11 @@
 
 With a shadow map selected (``Options.shadow_map``, model statics), the visibility of the lights the map
 covers comes from the map (``neuron_sim.render.wiring.shadow_maps``), the rest from the ray pass. On the
-simulator the step's local plan launches the pose, ray and shading kernels, and computes the maps with their
-NumPy references on the host: the depth-pass and map kernels take whole frames and whole maps, which do not
-fit on-chip memory at the default ``shadow_size`` or at normal camera sizes.
+simulator the step's local plan launches the pose, ray and shading kernels and the map kernels: shadow_depth_pass
+in bands of map rows and the lookups on tiles of pixels with the texels they read (``render.wiring.shadow_taps``),
+so maps of any ``shadow_size`` fit on-chip memory. On trainium a step with a shadow map runs that local plan on the
+host between the resident segments (``Implementation.host_trainium``), its kernels launched on the NeuronCore
+(``declare(..., device='trn')``).
 
 Both backend roles of this step are provided by this adapter, not by the existing
 shadow modules. Only the explicit SHADOW declaration schedules it. Base fields are
@@ -94,14 +96,16 @@ class _Adapter:
         return build(model, G, com=self.com)
 
 
-def declare(items, *, host=False):
+def declare(items, *, host=False, device=None):
     """The shadow item of a step that declares ``items``; registers its segment.
 
     Without a centre-of-mass pass among ``items`` this is :data:`SHADOW`. With one (randomized body mass,
     centre of mass or inertia, ``ns.rigid.Options(body_override=...)``), the item has its own segment and also
     reads the body records of that pass, so cameras and lights that track a centre of mass are posed from the
-    same centres of mass as the step uses. ``host`` runs the item with its references on the host (device
-    "simulator" with shadow maps, ``Options._host_shadow``).
+    same centres of mass as the step uses. ``host`` runs the item with its references on the host (devices
+    "simulator" and "trainium" with clip planes or a fitted cascade, ``Options._host_shadow``). ``device='trn'``
+    (shadow maps on trainium) runs the item on the host between the resident segments (``host_trainium``): its
+    host form with ``host``, else the local plan of :func:`build` with every leaf launched on the NeuronCore.
 
     Raises
     ------
@@ -123,9 +127,24 @@ def declare(items, *, host=False):
                 raise ImportError(f'conflicting step implementation: {ops.label(binding.segment, role)}')
         item = replace(SHADOW, binding=binding, resident=partial(_resident, com=com.binding))
         run_host, build_host = adapter.run, adapter.build
-    if host:
+    if device == 'trn':
+        run_trn = run_host if host else partial(_run_launched, build=build_host)
+        item = replace(item, implementation=plan.Implementation(item.binding, run_trn, build_host, host=True,
+                                                                host_trainium=True))
+    elif host:
         item = replace(item, implementation=plan.Implementation(item.binding, run_host, build_host, host=True))
     return item
+
+
+def _run_launched(model, data, *, build):
+    """The local plan ``build(model)`` on ``data`` with every leaf launched as a standalone kernel launch on the
+    NeuronCore (the step's host form on trainium, ``Implementation.host_trainium``)."""
+    from neuron_sim.runtime import executor
+
+    model = model.cast(np.float32)
+    local = model.cache((__name__, 'launched', build), lambda: build(model))
+    with executor.using('trn'):
+        return local.run(data, lambda leaf, *args: leaf.simulate_batch(*args))
 
 
 def enable(sim):
@@ -260,8 +279,8 @@ def build(model, G=1, *, com=None):
         query = _bound(shadow, launch)
         query.poses = _bound(shadow.poses, launch)
         query.raster = _bound(shadow.raster, launch)
-        # maps on the host: their kernels are untiled and overflow on-chip memory at the default sizes
-        frame, shaded = shadow_maps.apply(model, query.simulate(current))
+        # the map kernels launch through the plan too: depth maps in bands of rows, lookups on tiles of pixels
+        frame, shaded = shadow_maps.apply(model, query.simulate(current), route=partial(_bound, launch=launch))
         return _commit(data, frame, _shade(shaded, query.rays, shader, launch))
 
     return _conv.LocalPlan(execute)

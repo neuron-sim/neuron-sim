@@ -9,6 +9,10 @@ pass uses) with the table itself, and builds it. The build sizes depend only on 
 check gives the bytes per partition the step's build would (``conv.CapacityError``: ``N bytes/partition exceeds
 212984``) and raises :class:`~neuron_sim.runtime.conv.CapacityError` naming the option. Nothing is launched.
 
+Without the NKI toolchain (``nki`` cannot be imported) no kernel can be built, so there is nothing to measure: the
+check is skipped and the options attach, as every Sim on ``"simulator"`` does without the toolchain; its first step
+raises ``ops.ToolchainMissing`` with the install command, before any kernel build (``Sim`` documents it).
+
 cpu runs the NumPy references on whole frames and has no such limit; the check is skipped there. The environment_light
 term's mip chain and material_layer_blend's weight texture are not checked here (their tables are small next to
 these, and the step's build still refuses them).
@@ -104,11 +108,26 @@ def _decals(chosen):
           chosen['constants'].astype(_F32))
 
 
+def _toolchain():
+    """True when the kernel runtime imports; False when a package of the NKI toolchain is missing (any other missing
+    module raises)."""
+    from neuron_sim.ops import toolchain
+
+    try:
+        import neuron_sim.runtime.conv  # noqa: F401
+    except ModuleNotFoundError as error:
+        if (error.name or '').partition('.')[0] in toolchain.PACKAGES:
+            return False
+        raise
+    return True
+
+
 def check(chosen, device):
     """Build, for one tile, the kernels of the tables in ``chosen`` (the model statics ``Options.attach`` stores)
     on ``device`` ``'sim'`` or ``'trn'``; raise :class:`~neuron_sim.runtime.conv.CapacityError` for a table that
-    does not fit one partition with its tile. Nothing on ``'reference'``."""
-    if device not in ('sim', 'trn'):
+    does not fit one partition with its tile. Nothing on ``'reference'``, nor without the NKI toolchain (the first
+    step raises ``ops.ToolchainMissing``)."""
+    if device not in ('sim', 'trn') or not _toolchain():
         return
     if chosen.get('texture_lookup') is not None:
         _texture(chosen['texture_lookup'], chosen['texture_tables'])

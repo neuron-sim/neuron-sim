@@ -194,9 +194,11 @@ frame = sim.read("raster_rgb")["raster_rgb"]      # float, (nenv, ncam, height, 
   (per-pixel kernels on tiles of pixels). On trainium such a pass runs between the resident passes, on a host
   copy of the batch, and puts its images back on the device (checked on the NKI simulator; not yet run on a
   chip). The shadow maps (`shadow_map` other than `"ray"`), `spotlight="shadow_map"` and `projector_light`
-  stay NumPy references on the host of the simulator, and trainium refuses them with `NotImplementedError`,
-  together with `clip` next to `shadows`: their kernels hold a whole map in each partition, which does not
-  fit on-chip memory at the default `shadow_size=256` (see [Limits](../known-limits.md#rendering)).
+  launch their kernels at any `shadow_size`: the depth pass renders bands of map rows, and the shading kernels
+  fetch only the texels their pixels sample, so no map is held whole on chip. On trainium the shadow step with a
+  map (or with `clip`) runs on the host between the resident passes, like the passes above (checked on the NKI
+  simulator; not yet run on a chip). The simulator is slow at a 256 map: use small images there (see
+  [Limits](../known-limits.md#rendering)).
   `materials` works on trainium only, and combines with `terms`.
 - The `environment_light` term runs on every device: the NumPy reference on cpu, its kernel form
   `environment_lighting` on the simulator and trainium. By name, it takes the same arguments as the reference, on float32
@@ -509,7 +511,8 @@ bytes per partition):
 - The environment table must fit too. Lower `PathEnvironment.texels` when it raises `CapacityError`.
 - The tables of `ns.render.Options` (`light_profiles`, `decals`, `texture_tables`) are kept in every partition
   next to a tile of pixels. One that does not fit raises `CapacityError` when the options are attached, with
-  the bytes the kernel build needs.
+  the bytes the kernel build needs. Without the NKI toolchain the options attach unchecked, and the first step
+  raises `ns.ops.ToolchainMissing`.
 - The primitive table (planes, spheres, capsules, ellipsoids, cylinders, boxes) is held whole in on-chip
   memory: a scene with many hundreds of primitive geoms raises `CapacityError`.
 - `resident=True` sweeps at most 256 mesh instance tiles (a tile is 102 faces); larger scenes raise

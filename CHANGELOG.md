@@ -27,10 +27,15 @@ release is made.
   force, velocity or particle term) now attaches (was: refused). It runs on the host between the resident segments,
   on the frame read from and written back to the device, and its stages launch their kernels on the core. Render on
   `"trainium"`: the lighting inserts, the texture lookups, `clip`, `samples` and the `environment_light` term now
-  attach too (were refused); their pass runs on the host between the resident passes. Still refused there, with
-  their reasons: shadow maps, `spotlight="shadow_map"`, `clip` next to `shadows`, `projector_light`. Checked against
+  attach too (were refused); their pass runs on the host between the resident passes. Checked against
   the simulator (bit for bit) on the simulated trainium; the chip tests `tests/chip/mpm/test_host_advance_resident.py`
   and `tests/chip/render/test_host_passes_resident.py` have not run on a chip yet.
+- Render shadow maps (`shadow_map` other than `"ray"`, with the cascade fits), `spotlight="shadow_map"` and the
+  `projector_light` term now launch their kernels on `"simulator"` and `"trainium"` at any `shadow_size` (was: NumPy
+  references on the simulator's host, refused on trainium, together with `clip` next to `shadows`). The depth pass
+  renders bands of map rows per partition and the shading kernels fetch only the texels their pixels sample, so the
+  default 256 map (262,144 bytes, over one 212,984-byte partition) and maps up to 2048 fit. Checked on the
+  simulator and the simulated trainium; `tests/chip/render/test_shadow_maps_resident.py` has not run on a chip yet.
 - A render table (`light_profiles`, `decals`, `texture_tables`) too large for one partition now raises
   `CapacityError` when the options are attached on `"simulator"` and `"trainium"`, with the bytes of the kernel
   build (was: at the first step).
@@ -97,6 +102,10 @@ release is made.
   `tests/chip/<topic>/test_wiring_on_device.py` have not run yet.
 ### Fixed
 
+- Without the NKI toolchain, attaching render Options with a table (`light_profiles`, `decals`, `texture_tables`)
+  to a `"simulator"` Sim raised a bare `ModuleNotFoundError` from the attach-time capacity check. The options now
+  attach, as every other selection does without the toolchain, and the first step raises `ns.ops.ToolchainMissing`
+  with the install command.
 - On `"simulator"` a step whose declared implementation builds a plan of kernels (`conv.LocalPlan`) stopped at the
   first `sim.step()` with "kernel binding mismatch": the cloth-rigid link with `variant='cloth_wet_anchor'`, the
   cable-rigid link with `slider` and every PBD `advance=` variant. The launcher now runs the plan and its kernels on

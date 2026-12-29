@@ -260,23 +260,28 @@ def _execute(slots, ops):
             shadow_filter._execute(slots, (instruction,))
 
 
-def build(model, G=1):
+def build(model, G=1, *, taps=False):
+    """The kernel for ``model``; with ``taps`` the taps form (``shadow_filter._Taps``): no shadow map in on-chip
+    memory (the patterns stay in every partition)."""
     cx = _conv.Context(G)
     samples, lights, pattern, shadow, _ = model
     reads, writes = BINDING.reads, BINDING.writes
     sizes = [(samples, width) for width in (3, 3, 3, 1, 3, 1, 1)]
-    sizes.extend((lights, width) for width in (3, 9, 16, 3, 3, 3 * prod(pattern), prod(shadow), 1, 1))
+    sizes.extend((lights, width) for width in (3, 9, 16, 3, 3, 3 * prod(pattern), 1 if taps else prod(shadow), 1, 1))
     sizes.extend((samples, lights * width) for width in (4, 1, 2, 8, 4, 3, 1, 1, 8, 4, 3))
     sizes.append((samples, 3))
     if not lights:
-        reads, writes, sizes = ('pnt',), ('rgb',), [sizes[0], sizes[-1]]
+        reads, writes, sizes, taps = ('pnt',), ('rgb',), [sizes[0], sizes[-1]], False
     integer = ('valid', 'light_valid', 'projected', 'texel_rc', 'shadow_projected', 'shadow_texel_rc', 'passed')
     for name, size in zip(reads + writes, sizes, strict=True):
         cx.fields[name] = cx.temp(*size, nl.int32 if name in integer else nl.float32)
+    fetch = shadow_filter._Taps(cx, {'depth': prod(shadow)}) if taps else None
     emit(cx, model)
+    cx.instructions['DMA'] = len(sizes)
+    ports = shadow_filter._Ports(BINDING, cx, fetch, reads, writes)
     shapes, types, ops = tuple(cx.shapes), tuple(cx.dtypes), tuple(cx.ops)
-    count, total = len(reads), len(sizes)
-    cx.instructions['DMA'] = total
+    count = len(reads)
+    targets, results = ports.targets, ports.results
 
     @nki.jit
     def kernel(pnt, normal=None, view=None, valid=None, base_rgb=None, mat_specular=None, mat_shininess=None,
@@ -285,16 +290,17 @@ def build(model, G=1):
         inputs = (pnt, normal, view, valid, base_rgb, mat_specular, mat_shininess, light_xpos, light_xmat,
                   light_projection, light_diffuse, light_specular, texture, depth, bias, light_valid)
         slots = [nl.ndarray(shape, types[index], buffer=nl.sbuf) for index, shape in enumerate(shapes)]
-        for index in range(count):
-            nisa.dma_copy(dst=slots[index], src=inputs[index])
+        for index, source in zip(targets, inputs[:count], strict=True):
+            nisa.dma_copy(dst=slots[index], src=source)
         _execute(slots, ops)
-        outputs = [nl.ndarray(shapes[index], types[index], buffer=nl.shared_hbm) for index in range(count, total)]
-        for index in range(total - count):
-            nisa.dma_copy(dst=outputs[index], src=slots[count + index])
+        outputs = [nl.ndarray(shapes[index], types[index], buffer=nl.shared_hbm) for index in results]
+        for target, index in zip(outputs, results, strict=True):
+            nisa.dma_copy(dst=target, src=slots[index])
         return tuple(outputs)
 
-    return _conv.Kernel(BINDING.segment, BINDING.reads, BINDING.writes, G, cx.instructions, cx.slot_bytes,
-                        kernel, shapes[:count], tuple(np.dtype(dtype) for dtype in types[:count]), reads, writes)
+    return ports.kernel(_conv.Kernel(BINDING.segment, BINDING.reads, BINDING.writes, G, cx.instructions,
+                                     cx.slot_bytes, kernel, shapes[:count],
+                                     tuple(np.dtype(dtype) for dtype in types[:count]), reads, writes))
 
 
 def projector_light(*args, **kwargs):

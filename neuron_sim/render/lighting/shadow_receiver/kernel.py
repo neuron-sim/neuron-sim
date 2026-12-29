@@ -245,18 +245,22 @@ def emit(cx, model):
         cx.release(tile)
 
 
-def build(m: ReceiverSpec, G=1):
+def build(m: ReceiverSpec, G=1, *, taps=False):
+    """The kernel for ``m``; with ``taps`` the taps form (``shadow_filter._Taps``): no map in on-chip memory."""
     if min(m) < 1:
         raise ValueError('physical tiles require nonempty dimensions')
     cx = _conv.Context(G)
     samples, lights, height, width = m
-    sizes = ((samples, 3), (samples, 3), (lights, 16), (lights, height * width),
+    sizes = ((samples, 3), (samples, 3), (lights, 16), (lights, 1 if taps else height * width),
              *((lights, 1),) * 4, (samples, 1), (lights, 1), (lights, 1), *((samples, lights),) * 4)
     for index, (name, size) in enumerate(zip(BINDING.reads + BINDING.writes, sizes, strict=True)):
         cx.fields[name] = cx.temp(*size, nl.int32 if index in (8, 9, 10, 14) else nl.float32)
     cx.instructions['DMA'] = len(sizes)
+    fetch = shadow_filter._Taps(cx, {'depth': height * width}) if taps else None
     emit(cx, m)
+    ports = shadow_filter._Ports(BINDING, cx, fetch)
     shapes, dtypes, ops = tuple(cx.shapes), tuple(cx.dtypes), tuple(cx.ops)
+    targets, results = ports.targets, ports.results
 
     @nki.jit
     def kernel(pnt, normal, light_matrix, depth, normal_offset, base_bias, slope_scale,
@@ -264,16 +268,16 @@ def build(m: ReceiverSpec, G=1):
         slots = [nl.ndarray(shapes[index], dtypes[index], buffer=nl.sbuf) for index in range(len(shapes))]
         inputs = (pnt, normal, light_matrix, depth, normal_offset, base_bias, slope_scale,
                   max_bias, valid, matrix_valid, light_valid)
-        for index in range(11):
-            nisa.dma_copy(dst=slots[index], src=inputs[index])
+        for index, source in zip(targets, inputs, strict=True):
+            nisa.dma_copy(dst=slots[index], src=source)
         shadow_filter._execute(slots, ops)
-        outputs = [nl.ndarray(shapes[index], dtypes[index], buffer=nl.shared_hbm) for index in range(11, 15)]
-        for index in range(4):
-            nisa.dma_copy(dst=outputs[index], src=slots[index + 11])
-        return outputs[0], outputs[1], outputs[2], outputs[3]
+        outputs = [nl.ndarray(shapes[index], dtypes[index], buffer=nl.shared_hbm) for index in results]
+        for target, index in zip(outputs, results, strict=True):
+            nisa.dma_copy(dst=target, src=slots[index])
+        return tuple(outputs)
 
-    return _conv.Kernel(BINDING.segment, BINDING.reads, BINDING.writes, G, cx.instructions, cx.peak,
-                        kernel, shapes[:11], (np.float32,) * 8 + (np.int32,) * 3)
+    return ports.kernel(_conv.Kernel(BINDING.segment, BINDING.reads, BINDING.writes, G, cx.instructions, cx.peak,
+                                     kernel, shapes[:11], (np.float32,) * 8 + (np.int32,) * 3))
 
 
 def shadow_receiver(*args, **kwargs):

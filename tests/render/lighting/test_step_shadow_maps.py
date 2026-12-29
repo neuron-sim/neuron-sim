@@ -1,7 +1,8 @@
-"""Shadow maps in the shadow step on the simulator at the default shadow_size: the maps are computed on the host.
+"""Shadow maps in the shadow step on the simulator at the default shadow_size: the maps are kernels.
 
-The depth-pass and map kernels take whole frames and whole maps; at the default 256-texel maps they do not fit
-on-chip memory, so the step's local plan computes the maps with their NumPy references.
+The step's local plan renders the maps with shadow_depth_pass's band form and reads them with the lookups' taps form
+(``render.wiring.shadow_taps``; 2026-12-28: the whole-map kernels did not fit on-chip memory at the default 256-texel
+maps, and the maps ran as NumPy references on the host). The published shadow fields agree with cpu's.
 """
 
 import numpy as np

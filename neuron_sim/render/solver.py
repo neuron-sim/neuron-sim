@@ -48,8 +48,9 @@ reflection_probe     material specular times box-projected reflections of placed
 render_env_specular  Fresnel specular light of a prefiltered cubemap (levels, roughness and metallic per geom).
 projector_light      spotlight light of pattern projectors with shadows on their own depth maps
                      (light_xpos, light_xmat, light_projection, near, far, light_diffuse, light_specular,
-                     texture; ``shadow_size`` and ``shadow_bias``); the NumPy references of shadow_depth_pass
-                     and projector_light on the host, on cpu and simulator.
+                     texture; ``shadow_size`` and ``shadow_bias``); on the host after the step: on cpu the
+                     NumPy references of shadow_depth_pass and projector_light, on simulator and trainium their
+                     kernels (maps in bands of rows, the lookup on tiles of pixels).
 
 The frame terms (camera_distortion, depth_fog, temporal_resolve and the light terms) each start from the
 frame the term before them wrote in this step, the first from the published images. camera_distortion
@@ -66,11 +67,17 @@ cascade   cascade_shadow, directional lights, maps per camera and cascade (``cas
           fit 'stable' runs shadow_stable_cascades, fit 'union' shadow_camera_union.
 point     point_shadow, point lights, six cube faces per light.
 
+On cpu the maps and lookups are NumPy references. On the simulator and trainium they are kernels at any
+``shadow_size`` (``neuron_sim.render.wiring.shadow_taps``): shadow_depth_pass renders each map in bands of rows,
+one band per partition, and the lookups run on tiles of 64 pixels with the texels each pixel reads fetched from
+the maps by address. On trainium a step with a shadow map runs the shadow step on the host between the resident
+segments, its kernels launched on the NeuronCore; without one the resident shadow program ray-traces as before.
+
 Inside the lighting step, with lighting, on every device (``Options`` fields; see
 ``neuron_sim.render.wiring.light_step``). On the simulator and trainium the lighting step runs on the host (on
 trainium between the resident passes, on a host copy of the batch) and these operators launch their kernels on the
 Sim's device, the per-pixel ones on tiles of pixels (``neuron_sim.render.wiring.tiles``); the shadow maps of
-spotlight stay NumPy references (see the shadow maps above), and trainium refuses spotlight='shadow_map':
+spotlight are kernels there too (see the shadow maps above):
 
 layers          material_layer_blend: per-geom material layers blended per pixel (colour and shininess).
 decals          surface_decal: box decals attached to bodies (placed by render_instances), with normal maps
@@ -93,8 +100,8 @@ tile_set     texture_tile_set: sparse UV tiles with their own mip chains, a fixe
 
 Inside the step, with lighting or texture, on every device: ``Options.clip`` (per-camera near and
 far) makes the raster pass of the lit and textured frame and the shadow step's frame render through
-raster_clip instead of raster (on the simulator and trainium the raster_clip kernel; trainium refuses clip next to
-shadows, whose frame only the shadow step's host form clips). ``camera.render()`` and
+raster_clip instead of raster (on the simulator and trainium the raster_clip kernel; next to shadows the shadow
+step runs its host form, on trainium between the resident segments). ``camera.render()`` and
 ``sim.query('batch_camera')`` ignore clip on every device.
 
 Inside the lighting step, with lighting, on every device: ``Options.samples`` (an n-by-n grid or given positions
@@ -380,8 +387,7 @@ OPERATORS = {
     'raster_clip':
         Stage('step', option='clip',
               reason='with lighting or texture: Options(lighting=True, clip=...). The step renders through it on '
-                     'the host on cpu (its reference), simulator and trainium (its kernel); trainium refuses clip '
-                     'next to shadows. The kernel '
+                     'the host on cpu (its reference), simulator and trainium (its kernel). The kernel '
                      'is called directly: kernel = ns.ops.build("raster_clip", model, intervals), then kernel.simulate(data) '
                      'on a float32 engine batch, inside neuron_sim.runtime.executor.using("trainium") to launch on '
                      'the chip'),
@@ -489,7 +495,7 @@ OPERATORS = {
         Stage('step', option='shadow_map',
               reason="renders the maps of every shadow map, with shadows: Options(shadows=True, "
                      "shadow_map='filter'), 'soft', 'point', or 'cascade' with cascade=...; also the maps of "
-                     "spotlight='shadow_map'; on cpu and simulator"),
+                     "spotlight='shadow_map' and projector_light; on every device"),
     'shadow_filter': Stage('step', option='shadow_map', value='filter'),
     'shadow_receiver':
         Stage('step', option='shadow_bias',
@@ -736,18 +742,18 @@ class Options:
     it every pick and every pixel comes back invalid. The tool pose_publish_shard_layout needs ``poses``
     (without it the tool raises ``ValueError``). The tool render_world_pose is a kernel without a NumPy
     reference: it runs on simulator and raises ``DeviceUnavailable`` on cpu (use render_pose there).
-    Shadow maps, the term projector_light (its maps and shading run as NumPy references on the host),
-    spotlight='shadow_map' and clip next to shadows are not available on trainium. The term environment_light
+    Shadow maps, the term projector_light, spotlight='shadow_map' and clip next to shadows run on every device.
+    The term environment_light
     (on the host; on simulator and trainium it launches its kernel form environment_lighting) and light_profiles,
     layers, decals, two_sided, texture_lookup, clip and samples run on every device: on simulator and trainium
     the render passes that compute them (raster, render_light_step, render_texture_step) run their references on
     the host (``RenderChain.host``; on trainium between the resident passes, on a host copy of the resident
-    batch), and with clip or the cascade fits 'stable' and 'union' the shadow step runs its host form (simulator
-    only); inside them the operators of these selections launch their kernels on the Sim's device (raster_clip,
-    render_msaa_resolve, the lighting inserts and the texture lookups, the per-pixel ones on tiles of pixels, and
-    the fits shadow_stable_cascades and shadow_camera_union), while the shadow maps (shadow_depth_pass and the
-    map lookups) stay NumPy references: their kernels hold whole maps, which overflow on-chip memory at the
-    default ``shadow_size``.
+    batch), and with clip or the cascade fits 'stable' and 'union' the shadow step runs its host form (on
+    trainium between the resident segments, as a step with any shadow map); inside them the operators of these
+    selections launch their kernels on the Sim's device (raster_clip, render_msaa_resolve, the lighting inserts
+    and the texture lookups, the per-pixel ones on tiles of pixels, the fits shadow_stable_cascades and
+    shadow_camera_union, and the shadow maps: shadow_depth_pass in bands of map rows and the map lookups on tiles
+    of pixels with the texels they read, ``neuron_sim.render.wiring.shadow_taps``).
 
     Poses publish frame zero at attach on every device, also next to other step extensions (another
     render field or another topic): the publication runs the pose export items only.
@@ -952,15 +958,9 @@ class Options:
             ('poses', poses),
         ) if on)
 
-    def _shadow_device(self, device):
-        operator = wiring_shadow_maps.VARIANTS[self.shadow_map]
-        if device == 'trn':
-            raise NotImplementedError(f'render Options.shadow_map: shadow_map={self.shadow_map!r} ({operator}) is not '
-                                      'available on device trainium: the resident shadow program ray-traces its '
-                                      'visibility')
-
     def _host_shadow(self):
-        """True when the shadow step needs its host form on sim: clip planes, or a cascade fit with no kernel."""
+        """True when the shadow step needs its host form on sim and trn: clip planes, or a cascade fit with no
+        kernel."""
         fit = wiring_statics.cascade(self.cascade)['fit'] if self.shadow_map == 'cascade' else 'frustum'
         return self.clip is not None or fit != 'frustum'
 
@@ -975,28 +975,13 @@ class Options:
             passes.append(step_texture.CHAIN.bindings[-1].segment)
         return tuple(passes)
 
-    def _trainium_refusals(self, sim):
-        """Refuse on trainium the selections that need what its programs lack, each with its reason.
-
-        The lighting inserts, the texture lookups, clipping and multisampling run there as on the simulator: the
-        pass that composes them runs on the host between the resident passes (``RenderChain.host``) and the
-        operators inside launch their kernels on the NeuronCore. Refused: the spot-light shadow maps (``spotlight=
-        'shadow_map'``: the maps and their lookup run as NumPy references on the host on every device, see
-        ``wiring.spotlight_shading``) and clipping next to shadows (the shadow step renders its frame through
-        raster_clip in its host form only).
-        """
-        if sim._device != 'trn':
-            return
-        if getattr(self, 'spotlight', 'cone') == 'shadow_map':
-            raise NotImplementedError(
-                "render Options.spotlight: spotlight='shadow_map' (spotlight_shading) is not available on trainium: "
-                'its shadow maps and their lookup run as the NumPy references of shadow_depth_pass and '
-                'spotlight_shading on the host (devices cpu and simulator)')
-        if self.shadows and self.clip is not None:
-            raise NotImplementedError(
-                'render Options.clip: clipping next to shadows=True is not available on trainium: the shadow step '
-                'renders its frame through raster_clip in its host form, which runs on cpu and the simulator; the '
-                'trainium shadow program renders the frame without the clip planes')
+    def _shadow_on_host(self, device):
+        """``device`` when the shadow step runs on the host between the resident segments of trainium: with a
+        shadow map, clip planes or a fitted cascade (the resident shadow program ray-traces its visibility and
+        renders without clip planes); else None."""
+        if device == 'trn' and self.shadows and (self.shadow_map != 'ray' or self._host_shadow()):
+            return device
+        return None
 
     def attach(self, sim):
         """Build the render part of ``sim``; ``Sim.attach`` calls this.
@@ -1024,10 +1009,7 @@ class Options:
             ``"trainium"`` or holds an id outside [-1, nmat), or terms that work on the published frame have no
             lighting or texture pass.
         NotImplementedError
-            On device ``"trainium"``: a ``shadow_map`` other than ``'ray'``, ``spotlight='shadow_map'``,
-            ``clip`` next to ``shadows`` or the term ``projector_light``; these run on devices ``"cpu"``
-            and ``"simulator"``.
-            Also a path tracing scene with an unsupported geom or light.
+            A path tracing scene with an unsupported geom or light.
         """
         self._check_precision(sim)
         if self.pathtrace is not None:
@@ -1039,11 +1021,8 @@ class Options:
             keys = None if self.poses is True else self.poses
             # checks the keys here; the items are declared in ``compose``, next to the other topics' items
             objects = len(exchange.scene_objects(sim._model, keys))
-        host_shadow = False
-        if self.shadows:
-            if self.shadow_map != 'ray':
-                self._shadow_device(sim._device)
-            host_shadow = sim._device == 'sim' and self._host_shadow()
+        host_shadow = self.shadows and sim._device in ('sim', 'trn') and self._host_shadow()
+        shadow_device = self._shadow_on_host(sim._device)
         if self.lighting and self.texture is not None:
             passes = step_lighting.LIGHTING.bindings
             group = tuple(binding.segment for binding in passes)
@@ -1066,15 +1045,7 @@ class Options:
                     else step_texture.resident_chain(self.outputs)
                 extensions.append(chain)
                 initial = dict(initial, raster_uv=self.texture, geom_matid=self.materials)
-        self._trainium_refusals(sim)
         names = wiring_statics.term_names(self.terms)
-        if 'projector_light' in names and sim._device == 'trn':
-            raise NotImplementedError('render Options.terms: the term projector_light is not available on '
-                                      f'{sim._device}: '
-                                      'its depth maps and shading run as the NumPy references of shadow_depth_pass '
-                                      'and projector_light on the host, on cpu and simulator (the kernels take whole '
-                                      f'maps of shadow_size={self.shadow_size} texels a side and whole frames, which '
-                                      'do not fit on-chip memory at normal sizes)')
         stateful = tuple(name for name in names if name in wiring_frame.NEEDS)
         state = {}
         if stateful:
@@ -1115,7 +1086,7 @@ class Options:
                 solver._poses, built['initial'], built['finish'] = _poses(sim, keys, items)
                 head.extend(solver._poses)
             if self.shadows:
-                head.append(step_shadow.declare(items, host=host_shadow))
+                head.append(step_shadow.declare(items, host=host_shadow, device=shadow_device))
             return (*head, *extensions)
 
         def finish(sim):

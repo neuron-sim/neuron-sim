@@ -21,13 +21,14 @@ point_shadow addresses them (the faces are mirror views; the depth pass is two-s
 a fraction: the step shades with it and ``shadow_visibility`` holds, per light, whether any of its light
 reaches the pixel (map fraction > 0).
 
-The shadow step computes every map with the NumPy references, on cpu and on the simulator (the depth-pass
-and map kernels take whole frames and whole maps and do not fit on-chip memory at normal sizes). ``route``
-launches the kernels instead; only direct callers use it. cascade_shadow's kernel fits only the camera slices
-itself, so the cascade fits 'stable' and 'union' are computed apart, by shadow_stable_cascades and
-shadow_camera_union on the device the selections were attached on (``statics.device``: their kernels on the
-simulator, their references on cpu); on the host they keep cascade_shadow's cascade selection and blend weights
-and sample the maps through the fitted projections with shadow_filter (``fitted_projection``, ``fitted_shadow``).
+On cpu every map and lookup is its NumPy reference. On the simulator and trainium they are kernels
+(``shadow_taps``): shadow_depth_pass renders the maps in bands of rows over the partitions, and the lookups run
+in their taps form on tiles of 64 pixels, reading only the texels each pixel samples, so maps of any
+``shadow_size`` fit on-chip memory; ``route`` (the step's local plan) carries their launches, else they launch on
+the device the selections were attached on (``statics.device``). cascade_shadow's kernel fits only the camera
+slices itself, so the cascade fits 'stable' and 'union' are computed apart, by shadow_stable_cascades and
+shadow_camera_union on that device; they keep cascade_shadow's cascade selection and blend weights and sample the
+maps through the fitted projections with shadow_filter (``fitted_projection``, ``fitted_shadow``).
 """
 
 from types import SimpleNamespace
@@ -37,7 +38,7 @@ import numpy as np
 from neuron_sim import ops
 from neuron_sim.render.core.render_mesh import make_render_mesh
 from neuron_sim.render.lighting.render_shadow_step.static import DIRECTIONAL, POINT, SPOT
-from neuron_sim.render.wiring import statics
+from neuron_sim.render.wiring import shadow_taps, statics
 from neuron_sim.runtime.layout_render import _hw
 
 MAPS = ('filter', 'soft', 'cascade', 'point')
@@ -58,7 +59,8 @@ def apply(model, frame, *, route=None):
 
     Without a shadow map both are ``frame``. With one, ``shaded`` carries the map visibility (a fraction)
     and the committed frame its lit bits (fraction > 0). ``route(kernel)`` returns the kernel with its
-    launches routed through the step's local plan; None runs the NumPy references.
+    launches routed through the step's local plan; None launches the kernels on the device the selections were
+    attached on, or runs the NumPy references on cpu (``shadow_taps.launches``).
     """
     kind = statics.selected(model, 'shadow_map')
     if kind is None:
@@ -79,6 +81,11 @@ def covered(model, frame, kind):
 
 def visibility(model, frame, kind, route=None):
     """Visibility (E,C,H,W,L) in the frame's precision: the map's for the covered lights, else the ray pass's."""
+    with shadow_taps.launches(model, route) as route:
+        return _visibility(model, frame, kind, route)
+
+
+def _visibility(model, frame, kind, route):
     dtype = frame.position.dtype
     result = frame.visibility.astype(dtype)
     slots = np.flatnonzero(covered(model, frame, kind))
@@ -96,8 +103,9 @@ def visibility(model, frame, kind, route=None):
         maps = depth_maps(model, tri, view, projection, near, far, size, route)
         maps = maps.reshape(len(tri), len(slots), 6, size, size)
         rotation = np.broadcast_to(np.eye(3, dtype=dtype), (len(slots), 3, 3))
-        values = _call(model, 'point_shadow', route, frame.position, data.light_xpos[:, lights].astype(dtype),
-                       rotation, maps, near[..., ::6], far[..., ::6], constant, frame.valid).visibility
+        values = _call(model, 'point_shadow', route, frame.valid, frame.position,
+                       data.light_xpos[:, lights].astype(dtype), rotation, maps, near[..., ::6], far[..., ::6],
+                       constant, frame.valid, env=(1, 4, 5), maps=3).visibility
     elif kind == 'cascade':
         values = np.stack([_cascade(model, frame, tri, light, size, constant, route, result[..., slot])
                            for slot, light in zip(slots, lights, strict=True)], -1)
@@ -106,14 +114,15 @@ def visibility(model, frame, kind, route=None):
         maps = depth_maps(model, tri, view, projection, near, far, size, route)
         matrix = (projection @ view).astype(dtype)
         if kind == 'soft':
-            values = _call(model, 'soft_shadow', route, frame.position, matrix, maps, constant, frame.valid,
-                           statics.selected(model, 'light_size')).visibility
+            values = _call(model, 'soft_shadow', route, frame.valid, frame.position, matrix, maps, constant,
+                           frame.valid, statics.selected(model, 'light_size'), env=(1,), maps=2).visibility
         elif offset or slope:
-            values = _call(model, 'shadow_receiver', route, frame.position, data.raster_normal.astype(dtype), matrix,
-                           maps, frame.valid, normal_offset=offset, bias=constant, slope_scale=slope).visibility
+            values = _call(model, 'shadow_receiver', route, frame.valid, frame.position,
+                           data.raster_normal.astype(dtype), matrix, maps, frame.valid, normal_offset=offset,
+                           bias=constant, slope_scale=slope, env=(2,), maps=3).visibility
         else:
-            values = _call(model, 'shadow_filter', route, frame.position, matrix, maps, constant,
-                           frame.valid).visibility
+            values = _call(model, 'shadow_filter', route, frame.valid, frame.position, matrix, maps, constant,
+                           frame.valid, env=(1,), maps=2).visibility
     result[..., slots] = values
     return result
 
@@ -259,15 +268,17 @@ def cube_views(light_xpos, points):
 
 
 def depth_maps(model, tri, view, projection, near, far, size, route=None):
-    """Depth maps (E,L,size,size) of the scene triangles by shadow_depth_pass; clear texels hold 1."""
+    """Depth maps (E,L,size,size) of the scene triangles by shadow_depth_pass; clear texels hold 1.
+
+    ``route`` None: the NumPy reference; else the kernel's band form launched through ``route``
+    (``shadow_taps.depth_maps``; ``shadow_taps.launches`` gives the route of the Sim's device).
+    """
     dtype = tri.dtype
     view, projection, near, far = (np.asarray(value, dtype) for value in (view, projection, near, far))
-    valid = np.ones(tri.shape[:2], bool)
     if route is None:
+        valid = np.ones(tri.shape[:2], bool)
         return ops.reference('shadow_depth_pass')(tri, view, projection, near, far, valid, size, size).depth
-    shape = (tri.shape[1], view.shape[1], size, size)
-    kernel = model.cache(('shadow_maps', 'shadow_depth_pass', shape), lambda: ops.build('shadow_depth_pass', *shape))
-    return route(kernel).simulate(tri, view, projection, near, far, valid).depth
+    return shadow_taps.depth_maps(model, tri, view, projection, near, far, size, route)
 
 
 def _cascade(model, frame, tri, light, size, bias, route, fallback):
@@ -299,13 +310,8 @@ def _cascade(model, frame, tri, light, size, bias, route, fallback):
     nenv, ncam, levels = fitted.light_matrix.shape[:3]
     view, projection, near, far = split(fitted.light_matrix.reshape(nenv, ncam * levels, 4, 4))
     maps = depth_maps(model, tri, view, projection, near, far, size, route).reshape(nenv, ncam, levels, size, size)
-    if route is None:
-        values = fitted_shadow(position, valid, *camera, splits, maps, overlap, bias, fit, device)
-    else:
-        module = ops.locate('cascade_shadow', 'kernel')
-        spec, batch = module.bind(position, valid, *camera, splits, maps, overlap, bias)
-        kernel = model.cache(('shadow_maps', 'cascade_shadow', spec), lambda: module.build(spec))
-        values = module.unpack(route(kernel).simulate(batch), valid.shape).visibility
+    values = fitted_shadow(position, valid, *camera, splits, maps, overlap, bias, fit, device,
+                           route=None if route is None else (model, route))
     if ok.all():
         return values
     rows = ok.reshape(-1, *(1,) * (values.ndim - 1))
@@ -352,17 +358,17 @@ def fitted_projection(cam_xpos, cam_xmat, cam_fovy, aspect, light_xdir, splits, 
 
 
 def fitted_shadow(pnt, valid, cam_xpos, cam_xmat, cam_fovy, aspect, light_xdir, splits, depth, overlap=0, bias=0,
-                  fit='frustum', device='reference'):
+                  fit='frustum', device='reference', *, route=None):
     """Visibility (E,C,...) of world points against cascade maps (E,C,K,H,W) rendered from the ``fit`` projections.
 
     'frustum' is cascade_shadow's visibility. Otherwise cascade_shadow selects the cascade and its blend weight
     of every point (they do not depend on the projection) and shadow_filter samples each map through the
     fitted projection (``fitted_projection`` on ``device``); the two cascades are blended by that weight.
-    cascade_shadow and shadow_filter are NumPy references here: their kernels keep every map of the lookup in
-    on-chip memory, which overflows at the default ``shadow_size``.
+    cascade_shadow and shadow_filter are their NumPy references with ``route`` None, else ``(model, route)``: their
+    kernels in the taps form on tiles of pixels, launched through ``route`` (``shadow_taps.lookup``).
     """
-    shadow = ops.reference('cascade_shadow')(pnt, valid, cam_xpos, cam_xmat, cam_fovy, aspect, light_xdir, splits,
-                                             depth, overlap, bias)
+    shadow = _cascade_lookup(pnt, valid, cam_xpos, cam_xmat, cam_fovy, aspect, light_xdir, splits, depth, overlap,
+                             bias, route)
     if fit == 'frustum':
         return shadow.visibility
     dtype = pnt.dtype
@@ -372,10 +378,14 @@ def fitted_shadow(pnt, valid, cam_xpos, cam_xmat, cam_fovy, aspect, light_xdir, 
     envs, cameras, levels = depth.shape[:3]
     batch = envs * cameras
     shape = (batch, *valid.shape[2:])
-    samples = ops.reference('shadow_filter')(
-        pnt.reshape(*shape, 3), projection.light_matrix.reshape(batch, levels, 4, 4),
-        depth.reshape(batch, levels, *depth.shape[-2:]),
-        np.broadcast_to(bias, depth.shape[:3]).reshape(batch, levels), valid.reshape(shape))
+    arguments = (pnt.reshape(*shape, 3), projection.light_matrix.reshape(batch, levels, 4, 4),
+                 depth.reshape(batch, levels, *depth.shape[-2:]),
+                 np.broadcast_to(bias, depth.shape[:3]).reshape(batch, levels), valid.reshape(shape))
+    if route is None:
+        samples = ops.reference('shadow_filter')(*arguments)
+    else:
+        samples = shadow_taps.lookup(route[0], 'shadow_filter', route[1], arguments[-1], *arguments, env=(1, 3),
+                                     maps=2)
     values = samples.visibility.reshape(*valid.shape, levels)
     inside = shadow.cascade >= 0
     index = np.where(inside, shadow.cascade, 0)
@@ -384,13 +394,36 @@ def fitted_shadow(pnt, valid, cam_xpos, cam_xmat, cam_fovy, aspect, light_xdir, 
     return np.where(inside, (1 - shadow.weight) * current + shadow.weight * following, 0)
 
 
-def _call(model, name, route, *args, **kwargs):
-    """``name`` on the frame: its NumPy reference, or its kernel launched through ``route``."""
+def _cascade_lookup(pnt, valid, cam_xpos, cam_xmat, cam_fovy, aspect, light_xdir, splits, depth, overlap, bias,
+                    route):
+    """cascade_shadow's cascade, weight and visibility (E,C,...): its reference with ``route`` None, else
+    ``(model, route)``: its kernel in the taps form, camera by camera on tiles of the camera's pixels."""
+    if route is None:
+        shadow = ops.reference('cascade_shadow')(pnt, valid, cam_xpos, cam_xmat, cam_fovy, aspect, light_xdir,
+                                                 splits, depth, overlap, bias)
+        return SimpleNamespace(cascade=shadow.cascade, weight=shadow.weight, visibility=shadow.visibility)
+    model, route = route
+    envs, cameras = valid.shape[:2]
+    fovy = np.broadcast_to(np.asarray(cam_fovy), (cameras,))
+    edges = np.broadcast_to(np.asarray(splits), (cameras, np.shape(splits)[-1]))
+    result = {name: np.empty(valid.shape, dtype) for name, dtype in
+              (('cascade', np.int32), ('weight', np.float32), ('visibility', np.float32))}
+    for camera in range(cameras):
+        # one camera per call: the kernel's camera parameters are those of its partition's camera
+        lane = slice(camera, camera + 1)
+        part = shadow_taps.lookup(model, 'cascade_shadow', route, valid[:, lane], pnt[:, lane], valid[:, lane],
+                                  cam_xpos[:, lane], cam_xmat[:, lane], fovy[lane], aspect, light_xdir,
+                                  edges[lane], depth[:, lane], overlap, bias, env=(2, 3, 6), maps=8, camera=True,
+                                  ports=tuple(result))
+        for name, values in result.items():
+            values[:, lane] = getattr(part, name).reshape(values[:, lane].shape)
+    return SimpleNamespace(**result)
+
+
+def _call(model, name, route, valid, *args, env=(), maps=None, **kwargs):
+    """``name`` on the frame: its NumPy reference with ``route`` None, else its kernel in the taps form on tiles of
+    the pixels of ``valid`` launched through ``route`` (``shadow_taps.lookup``; ``env`` and ``maps`` name the
+    per-environment arguments and the maps)."""
     if route is None:
         return ops.reference(name)(*args, **kwargs)
-    module = ops.locate(name, 'kernel')
-    spec, batch = module.bind(*args, **kwargs)
-    if getattr(batch, module.BINDING.writes[0]).size:
-        kernel = model.cache(('shadow_maps', name, spec), lambda: module.build(spec))
-        batch = route(kernel).simulate(batch)
-    return SimpleNamespace(**{port: getattr(batch, port) for port in module.BINDING.writes})
+    return shadow_taps.lookup(model, name, route, valid, *args, env=env, maps=maps, **kwargs)

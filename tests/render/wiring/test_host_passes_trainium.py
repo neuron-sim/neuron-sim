@@ -14,9 +14,10 @@ on the inputs the pass gave it the kernel's result matches the reference within 
 published images (for the term, its frame) are the simulator's bit for bit; the same kernels run on the same inputs,
 the trainium images going through the resident batch.
 
-Still refused on trainium, each with its reason (``Options._trainium_refusals``, ``Options._shadow_device``): shadow
-maps (with them the cascade fits of ``test_host_passes_on_device``), spotlight='shadow_map', clip next to shadows,
-and the projector_light term (``test_projector_light``).
+Since the shadow maps run as kernels at any shadow_size (``render.wiring.shadow_taps``), the cascade fits of
+``test_host_passes_on_device`` run on trainium too: the shadow step's host form runs on the host between the resident
+segments, the fits and the map kernels launched on the NeuronCore. spotlight='shadow_map', clip next to shadows and
+the projector_light term are compared in ``test_shadow_maps_trainium``; trainium refuses none of them.
 
 The simulator tests run ``compare`` on ``tests.support.simulated_trainium``; ``tests/chip/render/
 test_host_passes_resident.py`` runs it on a NeuronCore.
@@ -25,15 +26,9 @@ test_host_passes_resident.py`` runs it on a NeuronCore.
 import numpy as np
 import pytest
 
-from neuron_sim.render.solver import Options
-from neuron_sim.runtime.render_chain import IMAGES
-from neuron_sim.sim import Sim
 from tests.render.wiring import test_host_passes_on_device as cases
-from tests.render.wiring.test_material_atlas import coordinates
 
-# the cases that need shadow maps, which trainium refuses
-MAPS = ('shadow_camera_union', 'shadow_stable_cascades')
-CASES = tuple(case for case in sorted(cases.CASES) if case not in MAPS)
+CASES = tuple(sorted(cases.CASES))
 STEPS = 2
 
 
@@ -77,29 +72,3 @@ def test_host_pass_record_and_resident_neighbours():
     assert records['render_light_step'] == 'host'
     assert records['raster'] == 'chip'
     assert 'render_light_step' not in runtime.executed
-
-
-@pytest.mark.simulator
-@pytest.mark.parametrize('case', MAPS)
-def test_shadow_maps_stay_refused_on_trainium(case):
-    from tests.support.simulated_trainium import trainium
-
-    (source, options), _, _ = cases.CASES[case]
-    with trainium(), pytest.raises(NotImplementedError, match='not available on device trainium'):
-        Sim(source, 2, 'trainium').attach(options)
-
-
-@pytest.mark.simulator
-@pytest.mark.parametrize('options, match', [
-    (dict(lighting=True, spotlight='shadow_map'), "spotlight='shadow_map'"),
-    (dict(texture=coordinates(), outputs=IMAGES, shadows=True, clip=cases.CLIP), 'clipping next to shadows'),
-])
-def test_refusals_keep_their_reasons(options, match):
-    from tests.support.simulated_trainium import trainium
-
-    with trainium(), pytest.raises(NotImplementedError, match=match):
-        Sim(cases.SCENE, 2, 'trainium').attach(Options(**options))
-
-
-def test_every_case_is_compared_or_refused():
-    assert set(CASES) | set(MAPS) == set(cases.CASES)

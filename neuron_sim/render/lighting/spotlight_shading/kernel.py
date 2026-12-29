@@ -154,25 +154,29 @@ def emit(cx, model):
         cx.release(tile)
 
 
-def build(model, G=1):
+def build(model, G=1, *, taps=False):
+    """The kernel for ``model``; with ``taps`` the taps form (``shadow_filter._Taps``): no map in on-chip memory."""
     if min(model) < 1:
         raise ValueError('physical tiles require nonempty dimensions')
     samples, lights, height, width = model
     cx = _conv.Context(G)
     sizes = ((samples, 3),) * 3 + ((samples, 1), (samples, 3), (samples, 1), (samples, 1))
     sizes += ((lights, 3),) * 4 + ((lights, 1),) * 2
-    sizes += ((lights, 16), (lights, height * width), (lights, 1), (lights, 1))
+    sizes += ((lights, 16), (lights, 1 if taps else height * width), (lights, 1), (lights, 1))
     sizes += ((samples, lights),) * 3 + ((samples, lights * 8), (samples, lights * 4), (samples, lights * 3),
                                        (samples, 3))
     for name, size in zip(BINDING.reads + BINDING.writes, sizes, strict=True):
         dtype = nl.int32 if name in ('projected', 'texel_rc', 'passed') else nl.float32
         cx.fields[name] = cx.temp(*size, dtype)
     cx.instructions['DMA'] = len(sizes)
+    fetch = shadow_filter._Taps(cx, {'depth': height * width}) if taps else None
     emit(cx, model)
+    ports = shadow_filter._Ports(BINDING, cx, fetch)
     if cx.slot_bytes > _conv.CAPACITY:
         raise _conv.CapacityError(f'{cx.slot_bytes} bytes/partition exceeds {_conv.CAPACITY}')
     shapes, types, ops = tuple(cx.shapes), tuple(cx.dtypes), tuple(cx.ops)
     count = len(BINDING.reads)
+    targets, results = ports.targets, ports.results
 
     @nki.jit
     def kernel(pnt, normal, view, valid, base_rgb, mat_specular, mat_shininess, light_xpos, light_xdir,
@@ -180,20 +184,20 @@ def build(model, G=1):
         inputs = (pnt, normal, view, valid, base_rgb, mat_specular, mat_shininess, light_xpos, light_xdir,
                   light_diffuse, light_specular, inner_angle, outer_angle, light_matrix, depth, bias, light_valid)
         slots = [nl.ndarray(shapes[index], types[index], buffer=nl.sbuf) for index in range(len(shapes))]
-        for index in range(count):
-            nisa.dma_copy(dst=slots[index], src=inputs[index])
+        for index, source in zip(targets, inputs, strict=True):
+            nisa.dma_copy(dst=slots[index], src=source)
         for instruction in ops:
             if instruction[0] in ('power', 'min', 'max'):
                 lighting_diffuse._execute(slots, (instruction,))
             else:
                 shadow_filter._execute(slots, (instruction,))
-        outputs = [nl.ndarray(shapes[index], types[index], buffer=nl.shared_hbm) for index in range(count, count + 7)]
-        for index in range(7):
-            nisa.dma_copy(dst=outputs[index], src=slots[count + index])
-        return outputs[0], outputs[1], outputs[2], outputs[3], outputs[4], outputs[5], outputs[6]
+        outputs = [nl.ndarray(shapes[index], types[index], buffer=nl.shared_hbm) for index in results]
+        for target, index in zip(outputs, results, strict=True):
+            nisa.dma_copy(dst=target, src=slots[index])
+        return tuple(outputs)
 
-    return _conv.Kernel(BINDING.segment, BINDING.reads, BINDING.writes, G, cx.instructions, cx.slot_bytes,
-                        kernel, shapes[:count])
+    return ports.kernel(_conv.Kernel(BINDING.segment, BINDING.reads, BINDING.writes, G, cx.instructions,
+                                     cx.slot_bytes, kernel, shapes[:count]))
 
 
 def spotlight_shading(*args, **kwargs):
