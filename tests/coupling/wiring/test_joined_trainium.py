@@ -70,8 +70,8 @@ class Scene(NamedTuple):
     the state of ``against`` (see ``compare``). ``recovered`` names the topics whose velocity is recovered from
     their positions, ``(position - start) / dt`` from the position the last step started from; ``projected`` those
     whose velocity the row forms as the velocity it was given plus its displacement over dt; ``propagated`` the
-    (topic, field) pairs that hold the row's body load, ``(body_impulse, angular_impulse) / dt`` (see
-    ``compare``)."""
+    (topic, field) pairs that hold a load of the row, an operator impulse over dt: the body load, the cable's bound
+    frame, the cloth's applied force (see ``compare``)."""
 
     options: object
     use: ops.Use
@@ -119,7 +119,7 @@ def cable_cloth(*terms, dt=cases.DT):
 
 # the cable's committed nodes and payout, and the bound frame's controls (see ``read``)
 CABLE = ('position', 'velocity', 'length', 'controls')
-# the timestep of the scenes of the two terms that act on the bodies, and their model
+# the timestep of the scenes of the two terms that act on the bodies (and of sph_cloth_cable_step), and their model
 STEADY = 1 / 32
 STEADY_XML = CABLE_XML.replace(f'timestep="{cases.DT}"', f'timestep="{STEADY}"')
 assert STEADY_XML != CABLE_XML
@@ -244,10 +244,12 @@ SCENES = {
                             ops.Use('sph_cable_heat', **test_sph_cable_heat.CONSTANTS),
                             {'sph': ('temperature',), 'cable': ('cable_node_temperature',)}, CABLE_XML,
                             against='sim', nenv=THREE, first=1),
-    'sph_cloth_cable_step': Scene(lambda: (sph_options(THREE), cable_cloth(ZERO_LOAD), cable_options()),
+    # at the cable model's timestep (0.75) this scene blows up on every device (cloth positions 1.7e3 after the
+    # first coupled step, 2e10 after the second): it steps at STEADY, as the body terms do
+    'sph_cloth_cable_step': Scene(lambda: (sph_options(THREE), cable_cloth(ZERO_LOAD, dt=STEADY), cable_options()),
                                   test_sph_cloth_cable_step.USE,
                                   {'sph': ('vel',), 'cloth': ('cloth_applied_force', 'position', 'velocity'),
-                                   'cable': CABLE}, CABLE_XML, against='sim', nenv=THREE, first=1),
+                                   'cable': CABLE}, STEADY_XML, against='sim', nenv=THREE, first=1),
     'wet_cloth_cable': Scene(lambda: (cable_cloth(ZERO_LOAD), cable_options()), test_wet_cloth_cable.USE,
                              {'cloth': ('cloth_applied_force', 'position', 'velocity'), 'cable': CABLE}, CABLE_XML,
                              against='sim', nenv=THREE),
@@ -271,11 +273,12 @@ SCENES = {
                                      test_rigid_cloth_cable_joint.USE,
                                      {'cloth': ('cloth_applied_force', 'position', 'velocity'), 'cable': CABLE,
                                       'coupling': ('cloth_cable_joint_load',)}, STEADY_XML, steps=20, against='sim',
-                                     nenv=THREE, propagated=(('coupling', 'cloth_cable_joint_load'),)),
+                                     nenv=THREE, propagated=(('coupling', 'cloth_cable_joint_load'), ('cable', 'controls'),
+                                                             ('cloth', 'cloth_applied_force'))),
     'rigid_fem_cable_joint': Scene(lambda: (cable_fem_options(STEADY), cable_options()), test_rigid_fem_cable_joint.USE,
                                    {'fem': ('velocity', 'position'), 'cable': CABLE,
                                     'coupling': ('fem_cable_joint_load',)}, STEADY_XML, steps=20, against='sim',
-                                   nenv=THREE, propagated=(('coupling', 'fem_cable_joint_load'),)),
+                                   nenv=THREE, propagated=(('coupling', 'fem_cable_joint_load'), ('cable', 'controls'))),
 }
 # the terms that take the bodies as the coming step starts
 BODY_TERMS = ('rigid_cloth_cable_joint', 'rigid_fem_cable_joint')
@@ -372,8 +375,9 @@ def compare(scene, device):
       of two terms of size |v_in| and 16 eps (1 + |v|) alone is no float32 bound for it. The given state itself is
       held to the single-value bound (the advance's own).
 
-    ``scene.propagated`` holds the body load of the terms that act on the bodies, the operator's body impulses over
-    dt. Without a sync the two Sims give the row inputs that differ within their own bounds, and the load is the
+    ``scene.propagated`` holds the loads of the terms that act on the bodies, the operator's impulses over dt: the
+    body load, and the cable and cloth loads in the cable's bound frame and the cloth's ``cloth_applied_force``
+    (after the call; a step takes them). Without a sync the two Sims give the row inputs that differ within their own bounds, and the load is the
     effective mass times the relative anchor velocity over dt (dt = 1/32): a velocity difference within 16 eps
     (1 + |v|) reaches the load scaled by the effective mass over dt, which 16 eps (1 + |load|) does not cover. So
     the load on ``device`` is split as ``L_dev(in_dev) - L_ag(in_ag) = [L_dev(in_dev) - L_ag(in_dev)] +
@@ -429,8 +433,9 @@ def compare(scene, device):
                     bound = bound + (shift + start[topic]) / sims[1].timestep
                 if key[1] == 'velocity' and topic in scene.projected:
                     bound = bound + _projected(given, topic, actual, expected, sims[1].timestep, stage)
-                if key in scene.propagated:
-                    bound = bound + _propagated(scene, given, sims[1].timestep)
+                # the cable's frame and the cloth's accumulator hold the row's load until the step takes it
+                if key in scene.propagated and (stage == 0 or key[0] == 'coupling'):
+                    bound = bound + _propagated(scene, given, sims[1].timestep, key, value.shape)
                 error = np.abs(actual[key] - value) / bound
                 assert np.isfinite(actual[key]).all(), (stage, key)
                 assert error.max() <= 1, (stage, key, float(error.max()))
@@ -466,18 +471,28 @@ def _recorder(name, calls):
     return record
 
 
-def _body_load(result, dt):
-    """The body load a body term writes (``_rigid.applied``): the operator's body impulses over ``dt``."""
-    return np.concatenate((result.body_impulse, np.asarray(result.angular_impulse, result.body_impulse.dtype)),
-                          axis=-1) / result.body_impulse.dtype.type(dt)
+def _load(key, result, dt, shape):
+    """The load a body term writes into ``key`` from its operator ``result`` (as the wiring forms it): the body
+    load (``_rigid.applied``, also all of ``xfrc_applied`` when the term is its only source) is the body impulses
+    over ``dt``; the cable's bound frame (``controls``, columns 1 to 3) and the cloth's ``cloth_applied_force`` take
+    the cable and cloth impulses over ``dt``."""
+    dtype = np.float64
+    if key == ('cable', 'controls'):
+        load = np.zeros(shape, dtype)
+        load[..., 1:4] = (np.asarray(result.cable_impulse, dtype) / dt).reshape(*shape[:-1], 3)
+        return load
+    if key == ('cloth', 'cloth_applied_force'):
+        return (np.asarray(result.cloth_impulse, dtype) / dt).reshape(shape)
+    return np.concatenate((result.body_impulse, result.angular_impulse), axis=-1).astype(dtype) / dt
 
 
-def _propagated(scene, given, dt):
-    """The part of the bound of the body load beyond 16 eps (1 + |load|) (see ``compare``): the operator of
-    ``scene.against`` on the inputs the device gave its row, minus that device's own load."""
+def _propagated(scene, given, dt, key, shape):
+    """The part of the bound of a load the row writes beyond 16 eps (1 + |load|) (see ``compare``): the operator of
+    ``scene.against`` on the inputs the device gave its row, minus that device's own operator result, as the load
+    of ``key``."""
     args, kwargs, _ = given[0]
     again = ops.run(scene.use.name, *args, **kwargs, device=scene.against)
-    return np.abs(_body_load(again, dt).astype(np.float64) - _body_load(given[1][2], dt))
+    return np.abs(_load(key, again, dt, shape) - _load(key, given[1][2], dt, shape))
 
 
 def follow(name, device, steps=20):
@@ -486,9 +501,10 @@ def follow(name, device, steps=20):
     (``advance``). After each call of the row every field the row writes (the scene's fields and ``xfrc_applied``)
     is the simulator's within 16 float32 eps of 1 + |value|, and the bodies the term took are those of a forward of
     the state: the body has moved, so the poses the batch holds (those of the start of the last step) would give
-    another load. Each Sim runs on its own: no state is carried from one to the other, so the body load, and
-    ``xfrc_applied`` (the term is its only source: ``xfrc_applied - previous + load`` is the load itself on each
-    device), take the propagated bound of ``compare`` (``scene.propagated``)."""
+    another load. Each Sim runs on its own: no state is carried from one to the other, so the loads the row writes
+    (``scene.propagated``, read after the call), and ``xfrc_applied`` (the term is its only source:
+    ``xfrc_applied - previous + load`` is the body load itself on each device), take the propagated bound of
+    ``compare``."""
     from unittest import mock
 
     scene = SCENES[name]
@@ -508,7 +524,8 @@ def follow(name, device, steps=20):
                 value = value.astype(np.float64)
                 bound = 16 * np.finfo(np.float32).eps * (1 + np.abs(value))
                 if key in scene.propagated or (key == ('rigid', 'xfrc_applied') and scene.propagated):
-                    bound = bound + _propagated(scene._replace(against='sim'), given, sims[1].timestep)
+                    bound = bound + _propagated(scene._replace(against='sim'), given, sims[1].timestep, key,
+                                                value.shape)
                 error = np.abs(actual[key] - value) / bound
                 assert error.max() <= 1, (stage, key, float(error.max()))
             for sim in sims:
