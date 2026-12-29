@@ -65,6 +65,9 @@ machine without `/dev/neuron0` raises `ns.errors.DeviceError`.
   history advance is host-run) runs on all three devices: `MpmLiquid`, `MpmPlastic` and `MpmSand` through the host
   MPM advance (below), a cloth with weight through its `cloth_mass_load` term, whose force the resident cloth
   program takes on trainium. `Material.devices` lists them (see [Deformables](guide/deformables.md)).
+- **Cloth sheet size**: on `"simulator"` and `"trainium"` the cloth program runs one environment's cloth in one
+  SBUF partition and leaves the tables of a large sheet in device memory, read a block at a time. Flat sheets of
+  up to 64 x 64 vertices are checked (see [Cloth](topics/cloth.md#limits)).
 - **A model without a moving degree of freedom** (every body fixed, `nv` 0) steps on every device, also when it
   comes from `ns.usd.load`.
 - **On trainium** the state is placed in device memory when the Sim is created, and it stays there between
@@ -144,7 +147,8 @@ simulator's records bit for bit. See [Actuation](topics/actuation.md#devices), [
 ### Coupling links on trainium
 
 The links with their own coupling step that have a trainium program are the six links with rigid bodies
-(mpm, sph, pbd, fem, cloth and cable with rigid). The links fem-cloth, cloth-pbd, cable-pbd, sph-cloth,
+(mpm, sph, pbd, fem, cloth and cable with rigid). The cloth-rigid program needs a cloth with at least one seam
+and takes sheets of up to 64 x 64 vertices. The links fem-cloth, cloth-pbd, cable-pbd, sph-cloth,
 sph-fem and sph-pbd, and the seven triples, run on `"cpu"` and `"simulator"` only. See
 [Coupling](topics/coupling.md).
 

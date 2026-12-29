@@ -149,7 +149,7 @@ def test_cloth_with_weight_on_simulated_trainium():
         cloth_weight('trainium')
     # the load term's kernel launches standalone; the cloth step is the resident cloth program
     assert runtime.operators, runtime.operators
-    assert {'cloth_prepare', 'cloth_faces', 'cloth_history', 'cloth_nodes'} <= set(runtime.executed), runtime.executed
+    assert {'cloth_prepare', 'cloth_faces', 'cloth_history', 'cloth_sums', 'cloth_nodes'} <= set(runtime.executed), runtime.executed
 
 
 @pytest.mark.simulator

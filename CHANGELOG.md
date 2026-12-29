@@ -126,6 +126,15 @@ release is made.
   refused at the build. `examples/cloth/hanging_cloth.py` runs its 0.5 m (11 x 11) sheet on every device. Checked
   on the simulator and simulated trainium, bit for bit with each other and against cpu within the existing bounds;
   `tests/chip/cloth/test_cloth_sheet_sizes.py` has not run on a chip yet.
+- The cloth program of `"simulator"` and `"trainium"` now takes flat sheets of 64 x 64 vertices and more (was 18 x 18;
+  19 x 19 raised `CapacityError`). A sheet too large for one SBUF partition leaves its node, face, hinge and sum
+  tables in device memory and its leaves read them a block at a time; the weight term (`cloth_mass_load`) does the
+  same. 32 x 32 and 64 x 64 are checked against cpu within the existing bounds on the simulator, and bit for bit
+  on trainium code in the NKI simulator; 128 x 128 builds. The cloth restore kernel (`cloth_batch_state.restore`)
+  now reads slots by number too and fits sheets of up to 20 x 20 (was: refused from 5 x 5). The cloth-rigid link
+  on trainium takes sheets of 64 x 64 (was 8 x 8): its fused load leaf is now the cloth program's leaves, and its
+  exchange and commit keep the sheet's tables in device memory. `tests/chip/cloth/test_cloth_sheet_sizes.py` and
+  `tests/chip/coupling/test_cloth_rigid_sheet_sizes.py` have not run on a chip yet.
 - On `"simulator"` a cloth with a term that adds force (a load term, the weight of `add_deformable`) and no step
   variant now runs its step in the kernels of the trainium cloth program (was: the step's NumPy reference on the
   host, only the term's operator in a kernel), so the simulator and trainium give the same bits. A step variant

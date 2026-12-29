@@ -130,9 +130,9 @@ def _event(data, broken, changes, case):
 
 def _faults(program, before, expected, launch):
     def corrupt(kernel, *args):
-        inputs = dict(zip(kernel.reads, args, strict=True))
-        if kernel.segment == 'resident_cloth_loads':
-            inputs['cloth_seam_damage'] = np.zeros_like(inputs['cloth_seam_damage'])
+        inputs = dict(zip(kernel.input_names or kernel.reads, args, strict=True))
+        if kernel.segment == 'cloth_history':
+            inputs['seam_damage'] = np.zeros_like(inputs['seam_damage'])
         if kernel.segment == 'resident_cloth_commit':
             inputs['new_exchange_active_id'] = inputs['exchange_active_id']
             inputs['new_exchange_body_force'] = 2 * inputs['new_exchange_body_force']

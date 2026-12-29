@@ -124,7 +124,8 @@ The cloth topic has no queries. The full list, with the status of each operator:
   `membrane='tension_field'` runs the `cloth_orthotropic` kernel with `tension_field=True`, which relaxes the
   stress as `cloth_tension_field` does before the forces.
 - `cloth_restart` runs on every device.
-- The cloth-rigid link behind `attach=` runs on all three devices.
+- The cloth-rigid link behind `attach=` runs on all three devices; on trainium only for a cloth with a seam (see
+  Limits).
 
 ## Examples
 
@@ -138,10 +139,16 @@ The cloth topic has no queries. The full list, with the status of each operator:
 - Float32 only: a float64 scene with cloth is refused.
 - The step is explicit: a stiff or finely meshed cloth needs a small time step (about
   `edge length / sqrt(youngs_modulus / areal_density)` or less).
-- On the simulator and trainium the cloth program keeps the state of one environment in one SBUF partition: a
-  flat sheet of up to 18 x 18 vertices (324 vertices, 578 triangles) fits, a 19 x 19 one is refused with
-  `CapacityError` when the program is built (at `scene.build` or the first step; measured on the NKI simulator).
-  A cloth with a step variant runs the host step on the simulator and has no such limit there.
+- On the simulator and trainium the cloth program runs one environment's cloth in one SBUF partition. A sheet
+  of up to 20 x 20 vertices keeps every table in the partition; a larger one leaves its tables (nodes, faces,
+  hinges and their sums) in device memory and reads them a block at a time. Flat sheets of up to 64 x 64
+  vertices (4,096 vertices, 7,938 triangles) are checked, on the simulator against cpu and on trainium code in
+  the NKI simulator; 128 x 128 builds. The instructions per step grow with the sheet: about 0.65 million for
+  64 x 64. A cloth with a step variant runs the host step on the simulator and has no such limit there.
+- The cloth restore kernel fits sheets of up to 20 x 20 vertices.
+- The cloth-rigid link on trainium needs a cloth with at least one seam, so a sheet from `add_deformable` with
+  `attach=` is refused there (it runs on cpu and the simulator). With a seam it takes sheets of up to 64 x 64
+  vertices.
 - `attach=` puts every cloth body of the scene on the cloth-rigid link, which has no weight term: every cloth
   body then needs `weight=False` or zero gravity.
 - Positions of a body can be set on trainium only, for a cloth advanced alone; velocities cannot be set.

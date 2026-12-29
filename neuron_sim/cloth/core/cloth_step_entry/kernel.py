@@ -29,21 +29,25 @@ def _reference_tables(model):
                 reference_vertices=np.asarray(model.reference, np.float32).reshape(-1))
 
 
-def _faces(cx, model, nodes, chunk=None, live=None):
-    """Membrane and air forces of the faces in storage order, summed onto the node slots.
+def _face_pass(cx, model, chunk=None, live=None, store=None):
+    """Membrane and air forces of the faces in storage order, at their corners: ``({'corners', 'air'},
+    endpoints, ids)``, both (3 F, 3) with corner j of face slot s at row 3 s + j, the corner node slots as one
+    column and the stored identities.
 
     The face parameters are gathered by ``face_id``, the rest corners through the material face table and the
-    corner states by ``faces`` (``batch._gather``); the corner forces return to the nodes over the material fans
-    (``batch._fan_sums``), so the step needs a few bytes per face and node in a partition, not a face x node
-    table. ``chunk`` evaluates the faces that many at a time (``batch._chunks``); no value changes. ``live``, a
-    (F, 1) material-order mask, scales the moduli and the air density of each face."""
+    corner states by ``faces`` (``batch._gather``), so the faces need a few bytes each in a partition, not a
+    face x node table; any of these fields may be a table in HBM (``batch.Table``). ``chunk`` evaluates the faces
+    that many at a time (``batch._chunks``); no value changes. ``live``, a (F, 1) material-order mask, scales the
+    moduli and the air density of each face. ``store`` as ``batch._blocks``'s."""
     fields = cx.fields
     ids = fields['face_id']
-    endpoints = batch._flat(cx, fields['faces'])
+    references = fields['faces']
+    endpoints = batch._endpoints(cx, references)
 
     def emit(start, count):
         virtual = np.arange(3 * count).reshape(count, 3)
-        part, ends = ids.rows(start, count), endpoints.rows(3 * start, 3 * count)
+        part = batch._rows(cx, ids, start, count)
+        ends = batch._block_ends(cx, references, endpoints, start, count)
         cx.fields = {name: batch._gather(cx, fields[name], part) for name in _FACE}
         if live is not None:
             mask = batch._gather(cx, live, part)
@@ -64,9 +68,20 @@ def _faces(cx, model, nodes, chunk=None, live=None):
         cx.fields = fields
         return dict(corners=corners, air=air)
 
-    outputs = batch._blocks(cx, model.nface, chunk, emit)
+    return batch._blocks(cx, model.nface, chunk, emit, store), endpoints, ids
+
+
+def _faces(cx, model, nodes, chunk=None, live=None):
+    """``_face_pass``, its corner forces summed onto the node slots ``nodes`` (all of them) over the material
+    fans (``batch._fan_sums``): ``(corners, wind, membrane)``."""
+    outputs, endpoints, ids = _face_pass(cx, model, chunk, live)
     corners, air = outputs['corners'], outputs['air']
-    wind, membrane = batch._fan_sums(cx, model.binding, 'face', (air, corners), endpoints, ids, nodes)
+    known = cx.binary('ge', cx.fields['node_id'].cols(0), 0.)
+    vertex = cx.select(known, cx.fields['node_id'].cols(0), 0.)
+    slots = batch._inverse(cx, ids)
+    wind, membrane = batch._fan_sums(cx, model.binding, 'face', (air, corners), endpoints, slots, vertex, known,
+                                     nodes)
+    batch._release(cx, known, vertex, slots)
     return corners, wind, membrane
 
 

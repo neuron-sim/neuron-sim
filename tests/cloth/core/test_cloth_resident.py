@@ -80,7 +80,7 @@ def _run(plan, initial, launch, controls, *, swap_faces=False):
                     _Tensor, 'numpy', side_effect=AssertionError('unexpected download')):
                 launches = bound.run()
             assert [(item['path'], item['batch']) for item in launches] == [
-                (stage, index) for stage in ('faces', 'history', 'nodes') for index in range(bound.batches)]
+                (stage, index) for stage in ('faces', 'history', 'sums', 'nodes') for index in range(bound.batches)]
             for name in old:
                 assert (data.tensors[name] is not old[name]) == (name in plan.program.commits)
             fields = {key: _device.read_field(data, key) for key in state.STATE + state.SCRATCH}

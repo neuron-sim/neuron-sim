@@ -28,6 +28,7 @@ names the row on every device and ``Sim.reset`` of the environment recovers it.
 
 import dataclasses
 from collections.abc import Mapping
+from functools import partial
 from types import ModuleType
 
 import numpy as np
@@ -109,28 +110,58 @@ def _snapshot(mesh, data):
     return mesh.data_class(data.nenv, data.dtype, **fields)
 
 
+# node blocks the simulator's commit kernel tries, in order, until it fits a partition (None: every node at once)
+_COMMIT_BLOCKS = (None, 2048, 1024, 512, 256)
+
+
 def _commit_program(mesh):
+    """The simulator's commit: the cloth motion under the predicted and exchange forces, node by node
+    (``cloth_node_step``), a block of nodes at a time with its tables in HBM, so it fits a partition for any
+    sheet the cloth leaves take. Its values are those of the trainium commit (``cloth_rigid_resident._commit``)."""
     # The kernel modules need the kernel toolchain; only the simulator and trainium paths load them.
     from neuron_sim.cloth.core.cloth_batch_state import kernel as batch
     from neuron_sim.cloth.core.cloth_node_step import kernel as cloth_node_step
+    from neuron_sim.runtime import conv as _conv
 
     sizes = batch._specs(mesh.binding)
     specs = {name: sizes[name] for name in ('count', 'fixed', 'position', 'velocity', 'mass')}
     specs.update(dt=sizes['mass'], total=sizes['position'], exchange=sizes['position'])
 
-    def emit(cx):
+    def emit(cx, block):
         fields = cx.fields
-        live = batch._prefix(cx, batch._index(cx, mesh.nnode), fields['count'])
-        fields.update(external_force=cx.binary('add', fields['total'], fields['exchange']),
-                      damping=cx.binary('fill', fields['mass'], 0.), fixed=cx.select(live, fields['fixed'], 1.),
-                      target_position=fields['position'], target_velocity=cx.binary('fill', fields['velocity'], 0.))
+        count = batch._load(cx, fields['count'])
         empty = np.empty((0, 3), int)
-        motion = cloth_node_step.emit(cx, (mesh.nnode, empty, empty))
-        result = dict(zip(cloth_node_step.BINDING.writes, motion, strict=True))
-        result['velocity'] = batch._choose(cx, live, result['velocity'], fields['velocity'])
-        return result
+        outputs = {}
+        for start, rows in batch._chunks(mesh.nnode, block):
+            borrowed = set(range(len(cx.shapes))) - cx.free
+            part = {name: batch._load(cx, fields[name], start, rows)
+                    for name in ('fixed', 'position', 'velocity', 'mass', 'dt', 'total', 'exchange')}
+            nodes = batch._index(cx, rows)
+            if start:
+                cx.issue('offset', nodes, nodes, float(start))
+            live = batch._prefix(cx, nodes, count)
+            cx.fields = dict(external_force=cx.binary('add', part['total'], part['exchange']),
+                             damping=cx.binary('fill', part['mass'], 0.), fixed=cx.select(live, part['fixed'], 1.),
+                             position=part['position'], velocity=part['velocity'], mass=part['mass'],
+                             dt=part['dt'], target_position=part['position'],
+                             target_velocity=cx.binary('fill', part['velocity'], 0.))
+            motion = cloth_node_step.emit(cx, (rows, empty, empty))
+            cx.fields = fields
+            result = dict(zip(cloth_node_step.BINDING.writes, motion, strict=True))
+            result['velocity'] = batch._choose(cx, live, result['velocity'], part['velocity'])
+            for name, tile in result.items():
+                if name not in outputs:
+                    outputs[name] = batch._output(cx, mesh.nnode, tile.shape[1])
+                batch._store(cx, outputs[name], start, tile)
+            batch._release_except(cx, borrowed)
+        return outputs
 
-    return specs, batch._program('cloth_rigid_commit', 1, specs, emit, set())
+    for block in _COMMIT_BLOCKS:
+        try:
+            return specs, batch._table_program('cloth_rigid_commit', 1, specs, partial(emit, block=block), set())
+        except _conv.CapacityError as error:
+            failure = error
+    raise failure
 
 
 def _execute(program, data, launch):
@@ -326,7 +357,8 @@ def _advance(model, data, launch, held):
         specs, kernel = model.cache('cloth_commit', lambda: _commit_program(mesh))
         values = dict(vars(current), total=trial.total_force, exchange=loads.node_force,
                       dt=np.broadcast_to(dt, current.mass.shape))
-        updates = batch._run(kernel, batch._pack(specs, values, data.nenv), launch)
+        updates = {name: value.reshape(getattr(current, name).shape) for name, value in
+                   batch._run(kernel, batch._pack(specs, values, data.nenv), launch).items()}
     committed = (current if wet else trial).replace(**updates)
     outputs = {'cloth_' + name: getattr(committed, name) for name in cloth.BINDING.writes}
     outputs.update(zip(ports.WRITES, loads, strict=True))

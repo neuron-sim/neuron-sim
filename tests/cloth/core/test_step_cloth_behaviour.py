@@ -28,7 +28,7 @@ def leaves(model):
     """The kernels the simulator launches for one cloth step of ``model``, per batch of 128 environments: the
     leaves of the resident cloth program (``cloth_step_entry.build``)."""
     return [name for name, present in (('cloth_faces', model.nface), ('cloth_history', model.nhinge or model.nseam),
-                                       ('cloth_nodes', True)) if present]
+                                       ('cloth_sums', model.nface), ('cloth_nodes', True)) if present]
 
 
 def _run(model, initial, launch, steps, **parameters):
