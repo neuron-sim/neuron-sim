@@ -1,5 +1,6 @@
 """Resident Jacobi XPBD shear, one row per tetrahedron/material pair, each scaled by its nodes' row count."""
 
+from functools import lru_cache
 from types import SimpleNamespace
 from typing import NamedTuple
 
@@ -254,11 +255,28 @@ def build(m, G=1):
                        shear, shapes[:len(layouts)], (np.float32,) * 6 + (np.int32,) * 2)
 
 
+def _frozen(array):
+    return array.dtype.str, array.shape, array.tobytes()
+
+
+def _thawed(frozen):
+    dtype, shape, data = frozen
+    return np.frombuffer(data, dtype).reshape(shape)
+
+
+@lru_cache(maxsize=8)
+def _built(reference, tets, axis_pairs, iterations):
+    """The kernel of one validated model, built once: each build is a new kernel function, which the trainium
+    executor compiles anew, so a model stepped repeatedly compiled every step."""
+    return build(SimpleNamespace(reference=_thawed(reference), tets=_thawed(tets), axis_pairs=_thawed(axis_pairs),
+                                 iterations=iterations))
+
+
 def pbd_tet_shear(timestep, position, velocity, acceleration, inv_mass, reference, compliance,
                   tets, axis_pairs, valid, constraint_valid, iterations) -> TetShearStep:
     """Pack the standalone PBD arrays and run the NKI simulator."""
-    model = SimpleNamespace(reference=reference, tets=tets, axis_pairs=axis_pairs, iterations=iterations)
-    kernel = build(model)
+    _validate(SimpleNamespace(reference=reference, tets=tets, axis_pairs=axis_pairs, iterations=iterations))
+    kernel = _built(_frozen(reference), _frozen(tets), _frozen(axis_pairs), int(iterations))
     count = len(position)
     shape = (count, len(reference), 3)
     step = np.asarray(timestep, np.float32)

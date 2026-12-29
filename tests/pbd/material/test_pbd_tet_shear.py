@@ -324,6 +324,32 @@ def test_nki(case):
             np.testing.assert_array_equal(result, np.concatenate(parts)[:data.nenv].reshape(result.shape), strict=True)
 
 
+@pytest.mark.simulator
+def test_device_entry_builds_once_per_model(monkeypatch):
+    """Repeated calls of one model launch one kernel function (a new one is a new trainium compile every step);
+    a changed reference, which the kernel holds as a constant, builds another, equal to a fresh build."""
+    from neuron_sim.pbd.material.pbd_tet_shear import kernel as shear
+    from neuron_sim.runtime import conv
+    model, data = _scene('directions')
+    inputs = {name: getattr(data, name) for name in shear.BINDING.reads if name != 'timestep'}
+    launched = []
+    simulate = conv.Kernel.simulate_batch
+    monkeypatch.setattr(conv.Kernel, 'simulate_batch',
+                        lambda kernel, *args: launched.append(kernel.function) or simulate(kernel, *args))
+    first, again = (shear.pbd_tet_shear(data.timestep[0, 0], **inputs, **vars(model)) for _ in range(2))
+    for left, right in zip(first, again, strict=True):
+        np.testing.assert_array_equal(left, right, strict=True)
+    assert len(launched) == 2 and launched[0] is launched[1]
+    model.reference = model.reference * np.float32(1.5)
+    moved = shear.pbd_tet_shear(data.timestep[0, 0], **inputs, **vars(model))
+    assert len(launched) == 3 and launched[2] is not launched[0]
+    fresh = shear.build(model)
+    parts = [fresh.simulate_batch(*args) for args in fresh.batches(data)]
+    for result, part in zip(moved, zip(*parts, strict=True), strict=True):
+        np.testing.assert_array_equal(result, np.concatenate(part)[:data.nenv].reshape(result.shape), strict=True)
+    assert any((left != right).any() for left, right in zip(first, moved, strict=True))
+
+
 @pytest.mark.compiled
 @pytest.mark.parametrize('case', CASES)
 def test_trn2(case, tmp_path, monkeypatch):
