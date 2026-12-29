@@ -79,7 +79,7 @@ def close(actual, expected):
         assert value.shape == target.shape, name
         if target.dtype.kind != 'f':
             equal(value, target, err_msg=name)
-        else:
+        elif target.size:
             ratio = np.max(abs(value.astype(float) - target) / (abs(target.astype(float)) + 1))
             assert ratio <= 16 * np.finfo('f').eps, (name, ratio)
 

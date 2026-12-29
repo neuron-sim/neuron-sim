@@ -47,10 +47,13 @@ def _resolve(cx, family, corners=None):
     The ids, flags and faces are read a block of slots at a time; a slot of the moved-back last block that the
     block before covered is skipped, so each slot counts once."""
     fields = cx.fields
-    ids, enabled = fields[family + '_id'], fields[family + '_active']
     reference = fields['attachment_' + family]
     found = (_zeros(cx, reference.shape[0], 1) if corners is not None
              else cx.binary('lt', reference, 0))
+    if family + '_id' not in fields:
+        # a sheet without seams (``build`` with no seam slot): only the -1 of an unsewn link is found
+        return found
+    ids, enabled = fields[family + '_id'], fields[family + '_active']
     done = 0
     for start, count in batch._chunks(ids.shape[0], batch._block(cx)):
         loaded = [_rows(cx, ids, start, count), _rows(cx, enabled, start, count)]
@@ -177,6 +180,17 @@ def _sizes(model):
             (links, 3), (links, 3), (links, 1), (links, 1))
 
 
+# the seam ports, which a sheet without seams (seam capacity 0) does not have
+_SEAMS = ('seam_id', 'seam_active')
+
+
+def _ports(model):
+    """``(name, (rows, width))`` of each input of the kernel ``build(model)`` makes, in its order: every read of
+    ``BINDING``, without the seam ports when the seam capacity is 0."""
+    return tuple((name, size) for name, size in zip(BINDING.reads, _sizes(model), strict=True)
+                 if model[2] or name not in _SEAMS)
+
+
 def _execute(slots, ops, tensors):
     for instruction in ops:
         if instruction[0] in _COMPARE:
@@ -189,8 +203,9 @@ def _program(m, G, block):
     """The kernel's trace with blocks of ``block`` rows: ``(cx, outputs)``."""
     cx = _conv.Context(G)
     cx.block = block
-    types = tuple(np.int32 if name in _INTS + _MASKS else np.float32 for name in BINDING.reads)
-    for index, (name, (rows, width), dtype) in enumerate(zip(BINDING.reads, _sizes(m), types, strict=True)):
+    inputs = _ports(m)
+    types = tuple(np.int32 if name in _INTS + _MASKS else np.float32 for name, _ in inputs)
+    for index, ((name, (rows, width)), dtype) in enumerate(zip(inputs, types, strict=True)):
         table = batch.Table(batch._hbm(cx, ('input', index)), 0, rows, width, dtype == np.int32)
         cx.fields[name] = table if name in _TABLES else batch._load(cx, table, convert=False)
     outputs = emit(cx)
@@ -199,9 +214,10 @@ def _program(m, G, block):
 
 def build(m, G=1):
     """Specialize only on (node, face, seam, body, attachment) capacities: the first of ``_BLOCKS`` that fits
-    one partition."""
-    if min(m) < 1:
-        raise ValueError('physical capacities must be positive')
+    one partition. A seam capacity of 0 (a sheet without seams) builds a kernel without the seam ports
+    (``_ports``): every link must then be unsewn (``attachment_seam`` -1) to be found, as on cpu."""
+    if min(m[:2] + m[3:]) < 1 or m[2] < 0:
+        raise ValueError('physical capacities must be positive (the seam capacity may be 0)')
     for block in _BLOCKS:
         try:
             cx, types, outputs = _program(m, G, block)
@@ -217,15 +233,9 @@ def build(m, G=1):
                  for value in outputs)
     entries, shapes, dtypes, ops = tuple(cx.hbm), tuple(cx.shapes), tuple(cx.dtypes), tuple(cx.ops)
     cx.instructions['DMA'] += sum(kind == 'tile' for kind, _ in plan)
-    inputs = tuple((128, G, *size) for size in _sizes(m))
+    inputs = tuple((128, G, *size) for _, size in _ports(m))
 
-    @nki.jit
-    def kernel(position, velocity, count, faces, face_id, face_active, seam_id, seam_active,
-               xpos, xquat, body_velocity, omega, attachment_id, active, attachment_face,
-               attachment_seam, body, weights, local_offset, stiffness, damping):
-        args = (position, velocity, count, faces, face_id, face_active, seam_id, seam_active,
-                xpos, xquat, body_velocity, omega, attachment_id, active, attachment_face,
-                attachment_seam, body, weights, local_offset, stiffness, damping)
+    def launch(args):
         tensors = batch._hbm_tensors(entries, args, G)
         slots = [nl.ndarray(shapes[index], dtype=dtypes[index], buffer=nl.sbuf) for index in range(len(shapes))]
         _execute(slots, ops, tensors)
@@ -239,8 +249,25 @@ def build(m, G=1):
                 result.append(out)
         return tuple(result)
 
-    result = _conv.Kernel(BINDING.segment, BINDING.reads, BINDING.writes, G, cx.instructions, cx.slot_bytes,
-                          kernel, inputs, types)
+    if m[2]:
+        @nki.jit
+        def kernel(position, velocity, count, faces, face_id, face_active, seam_id, seam_active,
+                   xpos, xquat, body_velocity, omega, attachment_id, active, attachment_face,
+                   attachment_seam, body, weights, local_offset, stiffness, damping):
+            return launch((position, velocity, count, faces, face_id, face_active, seam_id, seam_active,
+                         xpos, xquat, body_velocity, omega, attachment_id, active, attachment_face,
+                         attachment_seam, body, weights, local_offset, stiffness, damping))
+    else:
+        @nki.jit
+        def kernel(position, velocity, count, faces, face_id, face_active,
+                   xpos, xquat, body_velocity, omega, attachment_id, active, attachment_face,
+                   attachment_seam, body, weights, local_offset, stiffness, damping):
+            return launch((position, velocity, count, faces, face_id, face_active,
+                         xpos, xquat, body_velocity, omega, attachment_id, active, attachment_face,
+                         attachment_seam, body, weights, local_offset, stiffness, damping))
+
+    result = _conv.Kernel(BINDING.segment, tuple(name for name, _ in _ports(m)), BINDING.writes, G,
+                          cx.instructions, cx.slot_bytes, kernel, inputs, types)
     result.cloth_block = block
     return result
 
@@ -248,12 +275,15 @@ def build(m, G=1):
 def run(position, velocity, count, faces, face_id, face_active, seam_id, seam_active,
         xpos, xquat, body_velocity, omega, attachment_id, active, attachment_face,
         attachment_seam, body, weights, local_offset, stiffness, damping, *, G=1, program=None, launch=None):
-    """Pack valid snapshots; use one disabled physical row for empty axes."""
+    """Pack valid snapshots; use one disabled physical row for empty axes. With no seam slot and no ``program``
+    (or a ``program`` built with seam capacity 0) the kernel without seam ports runs, as on trainium."""
     inputs = locals()
     batch, nodes, _ = position.shape
     bodies, links = xpos.shape[1], attachment_id.shape[1]
     model = (nodes, face_id.shape[1], seam_id.shape[1], bodies, links)
     physical = tuple(max(1, size) for size in model)
+    if not model[2] and (program is None or 'seam_id' not in program.reads):
+        physical = (*physical[:2], 0, *physical[3:])
     data = SimpleNamespace(nenv=batch)
     for name, (rows, width) in zip(BINDING.reads, _sizes(model), strict=True):
         value = np.asarray(inputs[name])
@@ -266,12 +296,14 @@ def run(position, velocity, count, faces, face_id, face_active, seam_id, seam_ac
             if value.dtype != np.float32 or value.shape != shape:
                 raise TypeError('expected matching float32 states')
         value = np.broadcast_to(value, shape)
+        if name in _SEAMS and not physical[2]:
+            continue
         if not rows:
             value = np.zeros((batch, 1, *shape[2:]), value.dtype)
         setattr(data, name, value)
     if program is None:
         program = build(physical, G)
-    if program.shapes != tuple((128, program.G, *size) for size in _sizes(physical)):
+    if program.shapes != tuple((128, program.G, *size) for _, size in _ports(physical)):
         raise ValueError('incompatible exchange capacities')
     tails = ((links,), *((links, 3),) * 5, (nodes, 3), (bodies, 3), (bodies, 3))
     result = Exchange(*(np.empty((batch, *tail), np.int64 if index == 0 else np.float32)

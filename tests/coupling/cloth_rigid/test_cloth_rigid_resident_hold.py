@@ -102,19 +102,38 @@ def test_boundary_holds_a_row_whose_body_pose_is_not_finite(leaves):
             equal(_bits(value[~held]), _bits(expected[name][~held]), err_msg=name)
 
 
-def _projection(model, values, row):
-    """Generalized load of one row: the wrench of each body on each of its degrees of freedom."""
+def _projection(model, values, row, dt):
+    """Generalized load of one row, as the host step computes it on cpu (``coupling_wrench_merge`` and
+    ``coupling_generalized_load``): each live link's reaction ``-exchange_point_force`` at
+    ``exchange_target_position`` over the step, merged per body about ``xipos`` and projected onto each body's
+    degrees of freedom about the root's ``subtree_com``."""
     nbody = model.nbody
     xipos = values['xipos'][row].reshape(nbody, 3).astype(float)
     com = values['subtree_com'][row].reshape(nbody, 3).astype(float)[model.body_rootid]
-    force = values['exchange_body_force'][row].reshape(nbody, 3).astype(float)
-    torque = values['exchange_body_torque'][row].reshape(nbody, 3).astype(float)
     cdof = values['cdof'][row].reshape(model.nv, 6).astype(float)
-    moment = np.cross(xipos - com, force) + torque
+    point = values['exchange_target_position'][row].reshape(-1, 3).astype(float)
+    reaction = -values['exchange_point_force'][row].reshape(-1, 3).astype(float)
+    live = (values['exchange_active'][row] >= 1) & (values['exchange_active_id'][row] >= 0)
+    force, moment = np.zeros((nbody, 3)), np.zeros((nbody, 3))
+    for link in np.flatnonzero(live):
+        body = values['exchange_body'][row, link]
+        force[body] += reaction[link] * dt
+        moment[body] += np.cross(point[link] - xipos[body], reaction[link] * dt)
+    moment += np.cross(xipos - com, force)
     total = np.zeros(model.nv)
     for body, dof in zip(*np.nonzero(body_dof_mask(model)), strict=True):
         total[dof] += cdof[dof, :3] @ moment[body] + cdof[dof, 3:] @ force[body]
-    return total
+    return total / dt
+
+
+def _links(values):
+    """Every link live: link 0 on body 1, link 1 on body 2 and link 2 on the world body 0, which has no degree of
+    freedom."""
+    links = values['exchange_body'].shape[1]
+    assert links == 3
+    values['exchange_active'][:] = 1
+    values['exchange_active_id'][:] = np.arange(links) + 7
+    values['exchange_body'][:] = [1, 2, 0]
 
 
 def test_project_clears_held_rows_and_non_finite_loads(leaves):
@@ -124,19 +143,19 @@ def test_project_clears_held_rows_and_non_finite_loads(leaves):
     clean = _inputs(project, 1)
     clean['cloth_enabled'][:] = 1
     clean['body_finite'][:] = 1.
-    clean['exchange_active_id'][:] = np.arange(clean['exchange_active_id'].shape[1]) + 7
+    _links(clean)
     poisoned = {name: value.copy() for name, value in clean.items()}
     # row 1 held (pose not finite): the boundary stage gives stepping 0 and body_finite 0
     poisoned['cloth_enabled'][1] = 0
     poisoned['body_finite'][1] = 0.
-    poisoned['exchange_body_force'][1, 0] = np.nan
-    # rows 2 and 3: a non-finite load (NaN, Inf) on a body with a degree of freedom (columns 3..8 are bodies 1 and
-    # 2; columns 0..2 are the world body) puts no load on the bodies; row 4 is disabled with a finite pose
-    poisoned['exchange_body_force'][2, 4] = np.nan
-    poisoned['exchange_body_torque'][3, 5] = np.inf
+    poisoned['exchange_point_force'][1, 0] = np.nan
+    # rows 2 and 3: a non-finite load (NaN, Inf) on a link to a body with a degree of freedom puts no load on the
+    # bodies; row 4 is disabled with a finite pose
+    poisoned['exchange_point_force'][2, 1] = np.nan
+    poisoned['exchange_target_position'][3, 4] = np.inf
     poisoned['cloth_enabled'][4] = 0
-    # row 5: a NaN in the world body's wrench reaches no degree of freedom and leaves the load unchanged
-    poisoned['exchange_body_force'][5, 1] = np.nan
+    # row 5: a NaN on a link to the world body reaches no degree of freedom and leaves the load unchanged
+    poisoned['exchange_point_force'][5, 7] = np.nan
     baseline = _run(project, clean)
     actual = _run(project, poisoned)
     quiet = np.zeros(ROWS, bool)
@@ -144,7 +163,7 @@ def test_project_clears_held_rows_and_non_finite_loads(leaves):
     equal(actual['qfrc_coupling'][quiet], 0.)
     equal(_bits(actual['qfrc_coupling'][~quiet]), _bits(baseline['qfrc_coupling'][~quiet]))
     assert np.abs(baseline['qfrc_coupling'][0]).max() > 0
-    assert_allclose(baseline['qfrc_coupling'][0], _projection(model, clean, 0), rtol=1e-5, atol=1e-6)
+    assert_allclose(baseline['qfrc_coupling'][0], _projection(model, clean, 0, DT), rtol=1e-5, atol=1e-6)
     for name in ports.WRITES:
         if name == 'exchange_active_id':
             equal(actual[name][1], -1)
@@ -160,8 +179,9 @@ def test_project_puts_no_load_from_every_non_finite_row(leaves):
     values = _inputs(project, 2)
     values['cloth_enabled'][:] = 1
     values['body_finite'][:] = 1.
-    # columns 3..5 are body 1 and 6..8 body 2, the bodies with a degree of freedom
-    values['exchange_body_force'][::2, 3] = np.nan
-    values['exchange_body_torque'][1::2, 6] = -np.inf
+    _links(values)
+    # links 0 and 1 tie bodies 1 and 2, the bodies with a degree of freedom
+    values['exchange_point_force'][::2, 0] = np.nan
+    values['exchange_target_position'][1::2, 4] = -np.inf
     actual = _run(project, values)
     equal(actual['qfrc_coupling'], 0.)

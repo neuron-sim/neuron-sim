@@ -314,9 +314,10 @@ def _advance(model, data, launch, held):
                                             data.moisture, dt, constants, launch)
     else:
         if launch is not None:
-            axes = mesh.nnode, mesh.nface, mesh.nseam, model.nbody, data.exchange_active.shape[1]
-            options['program'] = model.cache('cloth_exchange',
-                                             lambda: exchange.build(tuple(max(1, size) for size in axes)))
+            # a sheet without seams runs the exchange kernel without seam ports, as the trainium program does
+            axes = (max(1, mesh.nnode), max(1, mesh.nface), mesh.nseam, max(1, model.nbody),
+                    max(1, data.exchange_active.shape[1]))
+            options['program'] = model.cache('cloth_exchange', lambda: exchange.build(axes))
         loads = exchange.run(**ports.inputs(frame), **options)
     # a held row, or one whose exchange came out non-finite, puts no load on its bodies
     quiet = held | _blown(loads, data.exchange_active)
