@@ -527,7 +527,7 @@ def _build(model, group, pack, segment, *, buckets_only=False):
             if idx < 5:
                 nisa.dma_copy(dst=slots[front_ids[idx]], src=arg.reshape((pack, group, *arg.shape[2:])))
         if normal_constant is not None:
-            nisa.dma_copy(dst=slots[lookup_ids[0]], src=nl.shared_constant(normal_constant))
+            nisa.dma_copy(dst=slots[lookup_ids[0]], src=_conv.shared_constant(normal_constant))
         if images is None:
             images = [nl.ndarray((128, frames, count, channels), dtype, buffer=nl.shared_hbm)
                       for channels, dtype in ((1, nl.float32), (1, nl.int32), (3, nl.float32), (3, nl.float32))]
@@ -573,7 +573,7 @@ def _build(model, group, pack, segment, *, buckets_only=False):
                 state['pixel_mode'] = False
             elif op == 'vertex_table' and not pixel_mode:
                 target = _conv._view(narrow, dst)
-                packet = nl.shared_constant(right.reshape((1, target.shape[2], 9)))
+                packet = _conv.shared_constant(right.reshape((1, target.shape[2], 9)))
                 for grp in range(group):
                     nisa.dma_copy(dst=target[:, grp], src=packet.broadcast(0, pack))
             elif op == 'outer':

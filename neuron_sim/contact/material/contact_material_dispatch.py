@@ -73,7 +73,7 @@ def _build(model, group):
         for index in range(inputs):
             nisa.dma_copy(dst=slots[index], src=args[index])
         for index in range(len(values)):
-            nisa.dma_copy(dst=slots[inputs + index], src=nl.shared_constant(values[index]))
+            nisa.dma_copy(dst=slots[inputs + index], src=_conv.shared_constant(values[index]))
         _contact_sensor_gather.execute_ops(slots, ops, contact_material_step._lower)
         results = tuple(nl.ndarray(shapes[slot], types[slot], buffer=nl.shared_hbm) for slot in targets)
         for index, slot in enumerate(targets):

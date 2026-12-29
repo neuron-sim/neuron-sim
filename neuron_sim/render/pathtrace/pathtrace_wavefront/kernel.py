@@ -324,7 +324,7 @@ def execute_ops(slots, ops):
     for operation in ops:
         name, dst, left, right = operation
         if name == _CONSTANT:
-            source = nl.shared_constant(np.ascontiguousarray(np.broadcast_to(right, (LANES, *right.shape))))
+            source = conv.shared_constant(np.ascontiguousarray(np.broadcast_to(right, (LANES, *right.shape))))
             for group in range(slots[dst].shape[1]):
                 nisa.dma_copy(dst=slots[dst][:, group, :, :], src=source)
         elif name == _FACE:

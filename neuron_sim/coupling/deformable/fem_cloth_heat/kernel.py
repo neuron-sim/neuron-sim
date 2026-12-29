@@ -8,6 +8,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.runtime import conv as _conv
 from neuron_sim.runtime.conv import Context, Kernel, execute_ops, gather_static
 from neuron_sim.primitives.vector_math.kernel import _products, _release, _scale, emit_cross, emit_dot3
 from neuron_sim.primitives.prim_recip import emit_recip
@@ -333,7 +334,7 @@ def build(m=None, G=1, *, fem_nodes, cloth_nodes, fem_size, cloth_size, fem_embe
         for idx in range(ports):
             nisa.dma_copy(dst=slots[idx], src=inputs[idx])
         if constants is not None:
-            nisa.dma_copy(dst=slots[ports], src=nl.shared_constant(constants))
+            nisa.dma_copy(dst=slots[ports], src=_conv.shared_constant(constants))
         execute_ops(slots, ops)
         results = []
         for idx in outputs:

@@ -73,7 +73,7 @@ def _build(model, group):
         for index in range(len(inputs)):
             nisa.dma_copy(dst=slots[index], src=fields[index])
         if active:
-            nisa.dma_copy(dst=slots[out_index + 1], src=nl.shared_constant(values))
+            nisa.dma_copy(dst=slots[out_index + 1], src=conv.shared_constant(values))
         conv.execute_ops(slots, ops)
         result = nl.ndarray(out_shape, dtype=nl.float32, buffer=nl.shared_hbm)
         nisa.dma_copy(dst=result, src=slots[out_index].reshape(out_shape))

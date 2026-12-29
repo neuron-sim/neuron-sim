@@ -321,3 +321,79 @@ def test_exact_sequence_carries(kernel):
         clocks.sensor_clock_randomization(1, 1, 1, GROUPS, state=states[0], kernel=kernel)
     with pytest.raises(OverflowError):
         clocks.sensor_clock_randomization(1, 1, 2.**63, GROUPS, samples=_zeros(1), kernel=kernel)
+
+
+# Quotients of the tick-time divisions (age = phase / frequency, age / rate) that float32 division rounds apart from
+# the product with a correctly rounded reciprocal, as (numerator, denominator) bit patterns: quotients a few 2**-24
+# ulp from a rounding midpoint, where one residual correction is not enough (the first) or the product rounds the
+# wrong way.
+HARD = ((0x38fd0929, 0x4370753b), (0x3f641076, 0x3ffe21b5), (0x3f25dc0c, 0x40613783), (0x3ef631a3, 0x40e3a245),
+        (0x3f325d6f, 0x4163b665), (0x3ee1082d, 0x41d90923), (0x3f132bb8, 0x424a2e19), (0x3f27520e, 0x42bec1b1),
+        (0x3f3a1153, 0x43463899), (0x3ee22226, 0x43a7a3f3), (0x3f18ed69, 0x3fae2a0b), (0x3ed8bd81, 0x401df405),
+        (0x3ec2d4cf, 0x409b8c9d))
+
+
+def _division_inputs():
+    """Phases over frequencies and ages over rates (128 x 8 pairs), led by the chip-day r2 clock (phase 0.47611427
+    at 350 Hz, then its age over rate 0.9057378), zeros, exact quotients and :data:`HARD`."""
+    rng = np.random.default_rng(350)
+    pairs = np.empty((128, 1, 8, 2), np.float32)
+    pairs[..., :4, 0] = rng.random((128, 1, 4), dtype=np.float32)
+    pairs[..., :4, 1] = rng.uniform(1, 1000, (128, 1, 4)).astype(np.float32)
+    pairs[..., 4:, 0] = rng.uniform(0, .01, (128, 1, 4)).astype(np.float32)
+    pairs[..., 4:, 1] = rng.uniform(.5, 2, (128, 1, 4)).astype(np.float32)
+    flat = pairs.reshape(-1, 2)
+    phase = np.float32(.47611427)
+    special = [(phase, 350), (phase / np.float32(350), .9057378), (0, 350), (0, 1), (.25, 1), (.5, 2), (.75, 3),
+               (1, 1), (np.nextafter(np.float32(1), np.float32(0)), 1), (.125, .5)]
+    flat[:len(special)] = special
+    flat[len(special):len(special) + len(HARD)] = np.array(HARD, np.uint32).view(np.float32)
+    return pairs, len(special)
+
+
+@pytest.mark.simulator
+def test_tick_time_division_is_float32_division():
+    """The clock kernel's division gives float32 division's quotient bit for bit, where the reciprocal product does
+    not: on Trainium2 the table reciprocal put the chip-day r2 tick time two ulp from the simulator's."""
+    import nki
+
+    from neuron_sim.sensors.models.sensor_clock_randomization import kernel as clocks
+    from tests.primitives.test_prim_recip import program
+
+    data, first = _division_inputs()
+    function, _ = program(lambda cx, source: clocks._divide(cx, source.cols(0), source.cols(1)), data.shape)
+    got, = nki.simulate(function)(data)
+    numerator, denominator = data[..., :1], data[..., 1:]
+    expected = numerator / denominator
+    assert np.asarray(got).dtype == expected.dtype == np.float32
+    np.testing.assert_array_equal(np.asarray(got).view(np.uint32), expected.view(np.uint32))
+    apart = (numerator * (np.float32(1) / denominator) != expected).reshape(-1)
+    assert apart[0] and apart[first:first + len(HARD)].sum() >= len(HARD) // 3    # the check tells the two apart
+
+
+@pytest.mark.simulator
+def test_tick_times_equal_the_reference_bit_for_bit(kernel):
+    """Float32 clocks on the device and in the reference agree exactly over a random trajectory: local time, rate,
+    phase and sequence by exact arithmetic, the tick times through correctly rounded divisions."""
+    from neuron_sim.sensors.models.sensor_clock_randomization import kernel as clocks
+
+    rng = np.random.default_rng(805)
+    shape = (129, 3)
+    start = np.arange(129, dtype=np.float32) / 64
+    actual = expected = None
+    ticked = 0
+    for _ in range(6):
+        dt = (rng.integers(0, 32, 129) / 64 * rng.uniform(.9, 1.1, 129)).astype(np.float32)
+        options = dict(samples=rng.random((*shape, 2), dtype=np.float32), selected=rng.random(shape) > .3,
+                       reset=rng.random(shape) < .25, bounds=[[-.25, .25], [-.5, 1]])
+        hz = rng.uniform(1, 400, shape).astype(np.float32)
+        result = clocks.sensor_clock_randomization(start, dt, hz, GROUPS, state=actual, kernel=kernel, **options)
+        target = reference(start, dt, hz, GROUPS, state=expected, **options)
+        for name, value, want in zip(target.state._fields, result.state, target.state, strict=True):
+            bits = np.uint64 if name == 'sequence' else np.uint32
+            assert value.dtype == want.dtype, name
+            np.testing.assert_array_equal(value.view(bits), want.view(bits), err_msg=name)
+        ticked += int(np.isfinite(target.state.last_sim).sum())
+        actual, expected = result.state, target.state
+        start = start + dt
+    assert ticked > 500, ticked

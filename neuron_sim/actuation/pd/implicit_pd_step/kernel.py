@@ -217,7 +217,7 @@ def _build(model, group):
         for index in range(len(inputs)):
             nisa.dma_copy(dst=slots[index], src=args[index].reshape(shapes[index]))
         for slot, values in loads:
-            nisa.dma_copy(dst=slots[slot], src=nl.shared_constant(values))
+            nisa.dma_copy(dst=slots[slot], src=_conv.shared_constant(values))
         execute_ops(slots, ops)
         results = []
         for slot, shape in destinations:

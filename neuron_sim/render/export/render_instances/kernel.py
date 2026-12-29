@@ -144,7 +144,7 @@ def _build(nbody, group, bodyid, local_pos, local_mat, scale, instance_id):
         for index, array in enumerate((xpos, xmat, visible)):
             nisa.dma_copy(dst=slots[index], src=array)
         for slot, array in constants:
-            nisa.dma_copy(dst=slots[slot], src=nl.shared_constant(array))
+            nisa.dma_copy(dst=slots[slot], src=_conv.shared_constant(array))
         _conv.execute_ops(slots, ops)
         results = tuple(nl.ndarray(shapes[slot], dtypes[slot], buffer=nl.shared_hbm) for slot in targets)
         for index, slot in enumerate(targets):

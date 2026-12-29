@@ -2,6 +2,7 @@
 
 from contextlib import nullcontext
 from dataclasses import replace
+from inspect import signature
 from unittest.mock import patch
 
 import numpy as np
@@ -23,8 +24,10 @@ XML = f'''<mujoco><option timestep="{DT}" gravity="0 0 0"><flag contact="disable
 <body pos=".625 .25 -.375"><joint type="hinge" axis="0 0 1"/>
 <inertial pos="0 0 0" mass="1" diaginertia="1 1 1"/></body></worldbody>
 <actuator><motor joint="slide"/></actuator></mujoco>'''
-LEAVES = {'cloth_step_entry', 'coupling_point_motion', 'cloth_rigid_exchange', 'coupling_wrench_merge',
-          'coupling_generalized_load', 'cloth_rigid_commit'}
+# the kernels one link step launches: the cloth trial step is the resident cloth program's leaves
+# (cloth_step_entry.build runs cloth_resident.build), then the exchange
+LEAVES = {'cloth_faces', 'cloth_history', 'cloth_sums', 'cloth_nodes', 'coupling_point_motion',
+          'cloth_rigid_exchange', 'coupling_wrench_merge', 'coupling_generalized_load', 'cloth_rigid_commit'}
 
 
 @pytest.fixture(scope='module', params=['reference', 'nki', 'trn2'])
@@ -44,7 +47,9 @@ def backend(request, tmp_path_factory):
             return original(program, *args)
         key = program.segment, program.shapes
         folder = builds.get(key) or tmp_path_factory.mktemp(program.segment)
-        physical = replace(program, reads=program.input_names or program.reads)
+        # the compiled program names its input files after the kernel function's parameters (the cloth leaves
+        # take arg0, arg1, ...; their input_names are the ports), and _launch writes a repeat launch's inputs there
+        physical = replace(program, reads=tuple(signature(program.function).parameters)[:len(args)])
         return _launch(builds, key, physical, args, folder)
 
     if request.param == 'reference':

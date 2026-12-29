@@ -257,7 +257,7 @@ def _build(model, group):
         nisa.dma_copy(dst=tiles[1], src=importance)
         nisa.dma_copy(dst=tiles[2], src=visible)
         nisa.dma_copy(dst=tiles[3], src=resident)
-        nisa.dma_copy(dst=tiles[constant], src=nl.shared_constant(table))
+        nisa.dma_copy(dst=tiles[constant], src=_conv.shared_constant(table))
         _execute(tiles, ops)
         results = tuple(nl.ndarray(shapes[num], dtypes[num], buffer=nl.shared_hbm) for num in targets)
         for index, num in enumerate(targets):

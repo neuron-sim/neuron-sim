@@ -66,7 +66,7 @@ def _build(model, group):
         nisa.dma_copy(dst=slots[0], src=qvel)
         nisa.dma_copy(dst=slots[1], src=ten_J)
         for slot, values in loads:
-            nisa.dma_copy(dst=slots[slot], src=nl.shared_constant(values))
+            nisa.dma_copy(dst=slots[slot], src=_conv.shared_constant(values))
         _constraint_finish.execute_ops(slots, ops)
         outputs = []
         for slot in destinations:

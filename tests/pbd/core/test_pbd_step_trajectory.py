@@ -22,7 +22,8 @@ import pytest
 
 import neuron_sim as ns
 from neuron_sim import deformables as nd
-from neuron_sim.runtime import launcher
+from neuron_sim.pbd.core import step_pbd
+from neuron_sim.runtime import launcher, step_extension
 
 STEPS = 50
 EPS = 16 * float(np.finfo(np.float32).eps)
@@ -51,12 +52,27 @@ def _nudge(body, rng):
     body.set_positions(position)
 
 
+def _pbd_segments(model):
+    """The segments that carry the PBD advance of ``model``, in step order.
+
+    A simulator Sim declares the advance itself as segment ``step_pbd``; a Trainium Sim declares the leaves of the
+    resident PBD program instead (``step_pbd._Resident``, segments ``step_<leaf>_<signature>``), each one launch.
+    """
+    segments = [item.binding.segment for item in step_extension.declarations(model)
+                if isinstance(item, step_pbd._Resident) or item.binding.segment == step_pbd.BINDING.segment]
+    assert segments
+    return segments
+
+
 def device_step(execution):
-    """One step of a device scene whose PBD segment must have run as ``execution`` (``'simulator'``, ``'chip'``)."""
+    """One step of a device scene whose PBD segments must each have run once as ``execution`` (``'simulator'``,
+    ``'chip'``)."""
     def step(scene):
         scene.step(1)
-        records = [record for record in launcher.last_run()['steps'] if record['segment'] == 'step_pbd']
-        assert [record['execution'] for record in records] == [execution]
+        segments = _pbd_segments(scene.sim._model)
+        records = [record for record in launcher.last_run()['steps'] if record['segment'] in segments]
+        assert [record['segment'] for record in records] == segments
+        assert [record['execution'] for record in records] == [execution] * len(segments)
 
     return step
 

@@ -9,6 +9,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.runtime import conv as _conv
 from neuron_sim.runtime.conv import (
     CAPACITY,
     CapacityError,
@@ -150,7 +151,7 @@ def build(reference, tets, G=1):
         slots = [nl.ndarray(shape, dtype=dtypes[index], buffer=nl.sbuf) for index, shape in enumerate(shapes)]
         for index, field in enumerate((density, velocity, acceleration, valid, fixed)):
             nisa.dma_copy(dst=slots[index], src=field)
-        nisa.dma_copy(dst=slots[5], src=nl.shared_constant(constants))
+        nisa.dma_copy(dst=slots[5], src=_conv.shared_constant(constants))
         execute_ops(slots, ops)
         results = []
         for index in outputs:

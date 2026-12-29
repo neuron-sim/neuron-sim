@@ -328,7 +328,7 @@ def _build(spec, group):
         slots = [nl.ndarray(shapes[num], dtypes[num], buffer=nl.sbuf) for num in range(len(shapes))]
         nisa.dma_copy(dst=slots[0], src=visible)
         nisa.dma_copy(dst=slots[1], src=instance_id)
-        nisa.dma_copy(dst=slots[constant_slot], src=nl.shared_constant(table))
+        nisa.dma_copy(dst=slots[constant_slot], src=_conv.shared_constant(table))
         _execute(slots, ops)
         results = tuple(nl.ndarray(shapes[num], nl.int32, buffer=nl.shared_hbm) for num in targets)
         for index, num in enumerate(targets):

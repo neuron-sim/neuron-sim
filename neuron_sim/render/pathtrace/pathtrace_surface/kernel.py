@@ -478,7 +478,7 @@ def execute_ops(slots, ops):
     for instruction in ops:
         op, dst, left, right = instruction
         if op == 'surface_const':
-            source = nl.shared_constant(np.ascontiguousarray(np.broadcast_to(right, (_LANES, *right.shape))))
+            source = conv.shared_constant(np.ascontiguousarray(np.broadcast_to(right, (_LANES, *right.shape))))
             for group in range(slots[dst].shape[1]):
                 nisa.dma_copy(dst=slots[dst][:, group, :, :], src=source)
         elif op == 'surface_lookup':

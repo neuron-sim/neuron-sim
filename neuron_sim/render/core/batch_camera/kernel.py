@@ -33,7 +33,7 @@ def _kernel(model, leaf, groups):
         dense = [nl.ndarray((padded, cameras, pixels, channels), dtype, buffer=nl.shared_hbm)
                  for channels, dtype in ((1, nl.float32), (1, nl.int32), (3, nl.float32), (3, nl.float32))]
         diagnostics = [nl.ndarray((padded, 1), nl.int32, buffer=nl.shared_hbm) for _ in range(2)]
-        constants = [[nl.shared_constant(table) for table in row] for row in tables]
+        constants = [[_conv.shared_constant(table) for table in row] for row in tables]
 
         def render(group):
             start = group * frames

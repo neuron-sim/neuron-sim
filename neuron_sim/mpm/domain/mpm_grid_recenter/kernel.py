@@ -256,7 +256,7 @@ def build(m, G=1):
         for index, source in enumerate((position, mass, velocity, affine, valid, previous)):
             nisa.dma_copy(dst=slots[index], src=source)
         for index, values in loads:
-            nisa.dma_copy(dst=slots[index], src=nl.shared_constant(values))
+            nisa.dma_copy(dst=slots[index], src=_conv.shared_constant(values))
         _execute(slots, ops)
         outputs = []
         for index in results:

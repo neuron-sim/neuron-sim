@@ -343,7 +343,7 @@ def _load_base(slots, shift):
     """DMA the environment base column of ``shift`` into its scratch tile (group 0); return the ``(128, 1)`` view."""
     slot, partitions = shift
     base = slots[slot][:, 0, 0, :]
-    nisa.dma_copy(dst=base, src=nl.shared_constant(static.env_base(partitions).reshape(_BLOCK, 1)))
+    nisa.dma_copy(dst=base, src=_conv.shared_constant(static.env_base(partitions).reshape(_BLOCK, 1)))
     return base
 
 
@@ -442,7 +442,7 @@ def _lower_clean(slots, dest, left, bad_ref):
 
 def _lower_or(slots, dest, left, partitions):
     flag_ref, rows_any, mask = left
-    nisa.dma_copy(dst=slots[mask][:, 0, 0, :], src=nl.shared_constant(block_mask(partitions)))
+    nisa.dma_copy(dst=slots[mask][:, 0, 0, :], src=_conv.shared_constant(block_mask(partitions)))
     nisa.tensor_reduce(dst=slots[rows_any], data=_conv._view(slots, flag_ref), op=nl.max, axis=(2, 3),
                        engine=nisa.vector_engine)
     for group in range(slots[dest[0]].shape[1]):

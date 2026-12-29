@@ -187,7 +187,7 @@ def _build(model, group_size):
                      ref=None, impedance=None):
         buffers = [nl.ndarray(shape, nl.float32, buffer=nl.sbuf) for shape in shapes]
         nisa.dma_copy(dst=buffers[0], src=qpos)
-        nisa.dma_copy(dst=buffers[constant_slot], src=nl.shared_constant(values))
+        nisa.dma_copy(dst=buffers[constant_slot], src=_conv.shared_constant(values))
         execute_ops(buffers, ops)
         if jac is not None:
             fields = (jac, pos, margin, loss, active, imp, weight, ref, impedance)

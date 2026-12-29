@@ -190,7 +190,7 @@ def emit(cx, model, constants=None, *, finish_parameters=None):
 def execute_ops(slots, ops):
     for op, dest, left, right in ops:
         if op == 'metadata':
-            nisa.dma_copy(dst=slots[dest], src=nl.shared_constant(left))
+            nisa.dma_copy(dst=slots[dest], src=_conv.shared_constant(left))
         elif op == 'equal':
             nisa.tensor_tensor(dst=_conv._view(slots, dest), data1=_conv._view(slots, left),
                                data2=_conv._view(slots, right), op=nl.equal, engine=nisa.vector_engine)

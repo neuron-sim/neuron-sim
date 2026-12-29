@@ -272,7 +272,7 @@ def build(model, G=1):
         slots = [nl.ndarray(shape, types[index], buffer=nl.sbuf) for index, shape in enumerate(shapes)]
         nisa.dma_copy(dst=slots[0], src=nodes)
         for index in range(3):
-            nisa.dma_copy(dst=slots[indices[index]], src=nl.shared_constant(values[index]))
+            nisa.dma_copy(dst=slots[indices[index]], src=_conv.shared_constant(values[index]))
         _conv.execute_ops(slots, ops)
         outputs = []
         for index in range(1, 10):

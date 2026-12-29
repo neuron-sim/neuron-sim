@@ -213,7 +213,7 @@ def execute_ops(slots, ops):
     for operation in ops:
         name, dest, left, right = operation
         if name == 'tile_table':
-            constant = nl.shared_constant(np.array(right, dtype=np.float32))
+            constant = conv.shared_constant(np.array(right, dtype=np.float32))
             for group in range(slots[dest].shape[1]):
                 nisa.dma_copy(dst=slots[dest][:10, group, 0, :], src=constant)
         elif name == 'tile_intersect':

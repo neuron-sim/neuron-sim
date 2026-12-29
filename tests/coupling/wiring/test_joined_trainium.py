@@ -142,7 +142,10 @@ assert STEADY_XML != CABLE_XML
 # effective mass over dt = 1/32 (``propagated``): 2.06 single-value bounds at step 16 on the chip, 0.68 of the
 # propagated bound, the kernel on the same inputs within 0.18 at every step. In ``follow`` the cable's bound frame
 # holds the row's cable load after the call (controls column 3, the z load; not the payout column 10 ``read``
-# leaves out): 9.26 single-value bounds at step 4 on the chip, 0.90 of the propagated bound.
+# leaves out): 9.26 single-value bounds at step 4 on the chip, 0.90 of the propagated bound. For
+# rigid_cloth_cable_joint the same frame (column 2, the y load of about 20) was up to 2.12 single-value bounds
+# apart over the fifteen steps of ``follow``, 0.69 of the propagated bound, the kernel on the same inputs within
+# 0.21.
 # sph_cloth_cable_step at dt 0.75 blew up (see its scene); there the cloth positions grew 3 times further apart a
 # step on the chip (0.21, 0.69, 1.98 bounds), as the SVK membrane force, cubic in the stretch, carries them, with
 # the row on the same inputs within 0.12.

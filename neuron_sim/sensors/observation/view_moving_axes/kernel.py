@@ -159,7 +159,7 @@ def _build(model, group, tasks):
         inputs = (xpos, xquat, subtree_com, cvel, ref_body, obs_body, local_axis)
         for idx in range(len(inputs)):
             nisa.dma_copy(dst=slots[idx], src=inputs[idx])
-        nisa.dma_copy(dst=slots[table_slot], src=nl.shared_constant(constants))
+        nisa.dma_copy(dst=slots[table_slot], src=_conv.shared_constant(constants))
         gather.execute_ops(slots, ops)
         outputs = []
         for idx in range(len(inputs), table_slot):

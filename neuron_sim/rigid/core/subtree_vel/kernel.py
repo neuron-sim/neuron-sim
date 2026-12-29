@@ -170,7 +170,7 @@ def _build(model, G):
         for index, field in enumerate((cvel, position, matrix, com)):
             nisa.dma_copy(dst=slots[index], src=field.reshape(shapes[index]))
         for index in range(4):
-            nisa.dma_copy(dst=slots[6 + index], src=nl.shared_constant(values[index]))
+            nisa.dma_copy(dst=slots[6 + index], src=conv.shared_constant(values[index]))
         conv.execute_ops(slots, ops)
         linvel = nl.ndarray(shapes[4], dtype=nl.float32, buffer=nl.shared_hbm)
         angmom = nl.ndarray(shapes[5], dtype=nl.float32, buffer=nl.shared_hbm)

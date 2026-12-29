@@ -69,7 +69,7 @@ def _build(model, group):
         nisa.dma_copy(dst=slots[0], src=position)
         nisa.dma_copy(dst=slots[1], src=matrix)
         for index in range(2):
-            nisa.dma_copy(dst=slots[3 + index], src=nl.shared_constant(values[index]))
+            nisa.dma_copy(dst=slots[3 + index], src=_conv.shared_constant(values[index]))
         execute_ops(slots, ops)
         hit = nl.ndarray(shapes[2], nl.int32, buffer=nl.shared_hbm)
         nisa.dma_copy(dst=hit, src=slots[2])

@@ -13,4 +13,7 @@ from tests.support.chip_rerun import rerun
 
 pytestmark = pytest.mark.chip
 
-globals().update(rerun('tests.render.wiring.test_host_passes_on_device'))
+globals().update(rerun('tests.render.wiring.test_host_passes_on_device', exclude={
+    'test_host_pass_operator_on_simulator_inside_a_trainium_block':
+        "the simulator cases inside using('trn') on the simulated trainium: this module runs them so on the core",
+}))

@@ -221,7 +221,7 @@ def _kernel(name, tets, specs, reads, writes, emit, constants, early, partitions
         for index, source in enumerate(args):
             nisa.dma_copy(dst=slots[index], src=source)
         for index in range(len(arrays)):
-            nisa.dma_copy(dst=slots[len(args) + index], src=nl.shared_constant(arrays[index]))
+            nisa.dma_copy(dst=slots[len(args) + index], src=_conv.shared_constant(arrays[index]))
         return fem_step_entry._execute(slots, ops, shapes, dtypes, order, writes, **lowering)
 
     @nki.jit
@@ -733,11 +733,11 @@ def _stream_kernel(name, xs, stream, specs, reads, roles, writes, emit, constant
     above one partition. Instruction counts are per launch: one group's times the groups, plus the counter starts
     and steps the launch runs.
 
-    Not yet run anywhere: the mesh tables are embedded as ``nl.shared_constant`` (about 200 bytes per tetrahedron
-    over the three gathering stages and the two others) and sliced per group with ``nl.ds`` inside the loop, which
-    no other kernel of the repo does; ``test_compiled_streamed_stages_match_the_simulator`` checks it on the trn2
-    compiler. If the compiler refuses it or the NEFF grows too large, the tables become HBM inputs, which needs
-    constant inputs of a resident program (``runtime.resident_plan``).
+    Not yet run anywhere: the mesh tables are embedded as kernel constants (``conv.shared_constant``, about 200
+    bytes per tetrahedron over the three gathering stages and the two others) and sliced per group with ``nl.ds``
+    inside the loop, which no other kernel of the repo does; ``test_compiled_streamed_stages_match_the_simulator``
+    checks it on the trn2 compiler. If the compiler refuses it or the NEFF grows too large, the tables become HBM
+    inputs, which needs constant inputs of a resident program (``runtime.resident_plan``).
     """
     if stream.kind != 'rows' and stream.window < 1:
         raise ValueError(f'{name}: an exchange pass needs a window')
@@ -774,7 +774,7 @@ def _stream_kernel(name, xs, stream, specs, reads, roles, writes, emit, constant
 
     def launch(args):
         results = {port: nl.ndarray(stored[port], dtype=nl.float32, buffer=nl.shared_hbm) for port in writes}
-        sources = (*args, *(nl.shared_constant(array) for array in arrays))
+        sources = (*args, *(_conv.shared_constant(array) for array in arrays))
         sets = [[nl.ndarray(shape, dtype=dtypes[index], buffer=nl.sbuf) for index, shape in enumerate(shapes)]
                 for _ in range(buffers)]
 

@@ -251,7 +251,7 @@ def _build(model, group):
         for index in range(len(args)):
             nisa.dma_copy(dst=slots[index], src=args[index])
         for index in range(len(values)):
-            nisa.dma_copy(dst=slots[len(args) + index], src=nl.shared_constant(values[index]))
+            nisa.dma_copy(dst=slots[len(args) + index], src=conv.shared_constant(values[index]))
         conv.execute_ops(slots, ops)
         results = []
         for index in outputs:

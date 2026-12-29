@@ -107,7 +107,7 @@ def _build(model, group):
         for offset, tendon in enumerate(tendon_ids):
             nisa.dma_copy(dst=slots[0][:, :, offset:offset+1, :], src=args[len(names)][:, :, tendon:tendon+1, :])
         for slot, values in loads:
-            nisa.dma_copy(dst=slots[slot], src=nl.shared_constant(values))
+            nisa.dma_copy(dst=slots[slot], src=conv.shared_constant(values))
         conv.execute_ops(slots, ops)
         if scratch_width:
             scratch = nl.ndarray((*prefix, scratch_width), nl.float32, buffer=nl.sbuf)
