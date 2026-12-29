@@ -7,11 +7,11 @@ that is why every link's sag changed when the attach check was patched out
 (``docs/design/wiring-audit-actuation.md``), not a reduction across environments.
 
 The NumPy reference refuses a non-finite or negative current on a connected channel and a link voltage outside
-``[0, voltage_limit]``; the kernel took them, and gave a link with a NaN current a full charge (sag 0). The member
-now makes the reference's refusal on the simulator and on trainium too (``drive_dc_link._refuse``), so the chain
-does there what it does on cpu: an environment whose state is not finite gets the standard actuation and keeps its
-state, the others step as without it (``docs/topics/actuation.md``); a bad value with no non-finite state behind it
-(a sag out of range) refuses the step on every device.
+``[0, voltage_limit]``; the kernel took them, and gave a link with a NaN current a full charge (sag 0). Now the
+chain's rule for a diverged environment (``chain.per_environment``) refuses an environment whose state is not finite
+before the member runs, on every device: it gets the standard actuation and keeps its state, the others step as
+without it (``docs/topics/actuation.md``); the member refuses on the simulator and on trainium what the reference
+refuses of a finite batch (``drive_dc_link._refuse``), so a sag out of range refuses the step on every device.
 """
 
 import numpy as np
@@ -108,8 +108,8 @@ def test_kernel_keeps_each_environment_to_itself():
 
 @pytest.mark.parametrize('kind', ['sag', 'supply'])
 def test_cpu_keeps_a_diverged_environment_to_itself(kind):
-    """On cpu the reference refuses the batch and the chain isolates the environment: it keeps its state and the
-    other environments step bit for bit as without it."""
+    """On cpu the chain refuses the environment: it keeps its state and the other environments step bit for bit as
+    without it."""
     bad, clean = stepped('reference', kind), stepped('reference')
     assert_rows(bad, clean, GOOD)
     kept = SAG[BAD] if kind == 'supply' else np.nan

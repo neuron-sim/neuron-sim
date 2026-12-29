@@ -206,16 +206,21 @@ runs the NKI kernels in the NKI simulator and `"trainium"` on a NeuronCore. See 
   lists both.
 - The drive chain guards its control as ordinary actuation does: a row with a non-finite control, or a value
   above 1e10, gets zero control in every channel; the other rows run as given.
-- The drive chain and the host PD laws also keep a diverged environment to itself. When a member refuses
-  the batch because some rows hold a non-finite state, those rows get the standard actuation outputs (under
-  a PD law: the forces ordinary actuation gave them) and keep their operator state. The other rows run as
-  without them. The non-finite value stays in its own row, so a batch can reset that environment. On
-  `"simulator"` and `"trainium"` a member whose kernel does not refuse the batch gives the diverged row the
-  kernel's output; the other rows are those of a run without it, bit for bit (checked on cpu and the simulator
-  for every member, with a NaN in each state field, the joint velocity, the control and the force:
-  `tests/actuation/wiring/test_env_isolation.py`). `drive_dc_link` refuses there what its reference refuses on
-  cpu (a non-finite or negative current on a connected channel, a link voltage outside `[0, voltage_limit]`), so
-  its diverged row gets cpu's result on every device.
+- The drive chain and the PD laws keep a diverged environment to itself, with one rule on every device. An
+  environment is refused when a field the chain or law reads holds a NaN or an infinity there (the control aside,
+  which the guard above handles), or when a member's outputs or updated state come out non-finite there. A refused
+  environment keeps its operator state and gets the standard actuation outputs (under a PD law: the forces
+  ordinary actuation gave it); the members run on the other environments only, so no member's reference or kernel
+  ever sees a non-finite value. The non-finite value stays in its own row, so a batch can reset that environment.
+  The check runs on the host with the chain and the host PD laws, on cpu, `"simulator"` and `"trainium"` alike
+  (no extra launch on trainium); `implicit_pd_ball`, whose kernel runs inside the resident trainium step, makes
+  the same check in its kernel. A member state that may hold an infinity on purpose (`pd_async_measurement`'s held
+  packet times, -inf for "no packet yet") is declared by the member (`INFINITE`); there only a NaN refuses. The
+  diverged environment gets cpu's result on the simulator and on trainium, the others the result of a run without
+  it, bit for bit (every member, with a NaN in every state field, in the joint velocity and in the member's own
+  outputs: `tests/actuation/wiring/test_env_isolation.py`, `test_implicit_pd_ball_environments.py`). A member that
+  refuses a batch whose values are all finite (a value out of its range, as a `drive_dc_link` voltage outside
+  `[0, voltage_limit]`) refuses the step, on every device.
 - `general_actuator_restart` and `implicit_pd_restart` work on a host batch only; `"trainium"` raises.
 - `drive_wakeup` is accepted on every device.
 

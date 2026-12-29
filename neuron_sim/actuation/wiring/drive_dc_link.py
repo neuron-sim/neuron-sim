@@ -55,23 +55,21 @@ def check(model, constants, nenv=None):
 
 
 def _refuse(voltage, limit, group_id, connected, currents):
-    """Refuse on every device the batch the operator's NumPy reference refuses for its values
-    (``drives/drive_dc_link/reference.py``: a NaN, an Inf or a negative current on a connected channel with a link,
-    a link voltage outside ``[0, voltage_limit]``), with the reference's ValueError.
+    """Refuse on every device the finite batch the operator's NumPy reference refuses
+    (``drives/drive_dc_link/reference.py``: a negative current on a connected channel with a link, a link voltage
+    outside ``[0, voltage_limit]``), with the reference's ValueError; the chain then refuses the step on every device.
 
-    The kernel does not check its inputs: it gave a link whose current is NaN a full charge (sag 0) and the drive a
-    NaN force, where the reference refuses the batch and the chain keeps the diverged environment to itself (its
-    standard actuation, its state as it was). With the same refusal on the simulator and on trainium the chain does
-    the same there, so each environment gets the same result on every device; the kernel computes each environment
-    on its own, so the other environments are those of a run without the bad one on every device.
+    A non-finite value never gets here: the chain refuses that environment before the member runs, or right after the
+    law that gave it (``chain.per_environment``), on every device. The kernel does not check its inputs (it gave a
+    link whose current was NaN a full charge and stepped a sag out of range), so the reference's range refusals are
+    made here for the simulator and trainium.
     """
     group_id = np.asarray(group_id)
     active = np.broadcast_to(np.asarray(connected, dtype=bool), currents[0].shape) & (group_id >= 0)
     for current in currents:
-        current = np.where(active, current, 0)
-        if not np.all(np.isfinite(current) & (current >= 0)):
+        if np.any(np.where(active, current, 0) < 0):
             raise ValueError('expected finite nonnegative active currents')
-    if not np.all(np.isfinite(limit) & (voltage >= 0) & (voltage <= limit)):
+    if not np.all((voltage >= 0) & (voltage <= limit)):
         raise ValueError('voltage outside finite link limits')
 
 

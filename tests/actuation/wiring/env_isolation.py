@@ -13,14 +13,20 @@ Two ways to poison (``kind``):
   every float state field of the chain or law at once, or the joint velocity, as a diverged environment carries it)
   holds NaN in environment ``BAD`` before the first step of every Sim that steps a chain or a PD law. This reaches a
   member however it runs: on the host, or as a device kernel.
+- ``'output'``: the member's ``apply`` returns NaN in environment ``BAD`` of every float output (its ``ctrl``, its
+  force or the fields its law writes), every time it is called: a member that diverged from finite inputs.
 - ``'ctrl'`` and ``'force'``: the member's ``apply`` receives NaN in environment ``BAD`` of its ``ctrl`` or its
   candidate ``force['actuator_force']`` (a value an upstream member or law produced), every time it is called. Only
   members whose ``apply`` takes that argument and runs in the step (not a PD law with a device build on the
   simulator).
 
-A member may refuse the batch instead (its NumPy reference raises a ``ValueError`` or an ``ArithmeticError``, which
-the chain turns into its row isolation when the non-finite value is in a batch field, ``chain.bad_rows``, and raises
-otherwise): :func:`check` then reports ``'raises'`` and the records before the raise are compared.
+Since the drive chain's rule for a diverged environment (``chain.per_environment``) a non-finite batch field or
+member output refuses that environment on every device (its member state kept, the standard actuation), so
+:func:`bad_environment` can ask for cpu's result in environment ``BAD`` on the simulator and on trainium too
+(``'trn'``: ``tests.support.simulated_trainium``). The ``'ctrl'`` and ``'force'`` kinds hand a member a value the
+chain itself never passes on (the guard and the output check stop it): a member whose reference refuses it raises
+on cpu (:func:`check` reports ``'raises'`` and compares the records before the raise), where its kernel gives a
+non-finite output that the chain refuses.
 """
 
 import contextlib
@@ -82,6 +88,19 @@ def _poisoned(name, kind, fill):
     from neuron_sim.sim import Sim
 
     done = []
+    if kind == 'output':
+        module = _module(name)
+        apply = module.apply
+
+        @functools.wraps(apply)
+        def poisoned(*args, **kwargs):
+            outputs, state = apply(*args, **kwargs)
+            done.append(kind)
+            return {key: _poison(value, fill) for key, value in outputs.items()}, state
+
+        with mock.patch.object(module, 'apply', poisoned):
+            yield done
+        return
     if kind in ('ctrl', 'force'):
         module = _module(name)
         apply = module.apply
@@ -112,11 +131,14 @@ def _poisoned(name, kind, fill):
             self._isolation_poisoned = True
             names = [field]
             if field == '*':
-                names = [spec.name for spec in declared.state
-                         if np.asarray(getattr(self._data, spec.name)).dtype.kind == 'f']
+                names = [spec.name for spec in declared.state if spec.kind == 'real']
             if self._adapter is not None:
+                # on trainium the resident batch holds the fields; a member's state is not a writable field there
+                # (only its INPUTS are), so the poison goes through the adapter's store as a diverged step leaves it
                 values = self.read(*names)
-                self.write(**{name: _poison(values[name], fill) for name in names})
+                ids = np.arange(self.nenv)
+                for name in names:
+                    self._store(name, ids, _poison(values[name], fill))
             else:
                 self._data = self._data.replace(**{name: _poison(getattr(self._data, name), fill) for name in names})
             done.append(kind)
@@ -126,14 +148,27 @@ def _poisoned(name, kind, fill):
         yield done
 
 
+@contextlib.contextmanager
+def _device(device):
+    """On ``"trn"`` a trainium Sim whose launches run in the NKI simulator (``tests.support.simulated_trainium``);
+    ``"chip"`` is trainium on a NeuronCore."""
+    if device != 'trn':
+        yield
+        return
+    from tests.support.simulated_trainium import trainium
+
+    with trainium():
+        yield
+
+
 def replay(name, test, device, kind=None, fill=np.nan, **arguments):
-    """The records of ``test`` on ``device``, with ``kind`` poisoned (None: as written); and the outcome:
+    """The records of ``test`` on ``device`` (``'trn'``: simulated trainium, ``'chip'``: a NeuronCore), with ``kind`` poisoned (None: as written); and the outcome:
     ``'ran'``, ``'raises'`` (the member refused, ``chain.REFUSED``) or ``'not reached'`` (nothing was poisoned)."""
     from neuron_sim.actuation.wiring import chain
 
     recorder = device_routing._Recorder(name)
     outcome = 'ran'
-    with device_routing._patched(recorder, device), (
+    with _device(device), device_routing._patched(recorder, 'trn' if device == 'chip' else device), (
             _poisoned(name, kind, fill) if kind else contextlib.nullcontext([None])) as done:
         try:
             device_routing._function(test)(**arguments)
@@ -173,28 +208,50 @@ def check(name, test, device, kind, fill=np.nan, **arguments):
     return outcome
 
 
-def bad_row(name, test, kind, fill=np.nan, **arguments):
-    """Environment ``BAD``'s last record on cpu and on the simulator with ``kind`` poisoned: ``(outcomes, fields
-    that differ)``; the real fields compared within the bound of ``device_routing``, NaN where the other has NaN."""
-    results = {device: replay(name, test, device, kind, fill, **arguments) for device in ('reference', 'sim')}
-    (cpu, cpu_outcome), (sim, sim_outcome) = results['reference'], results['sim']
-    differ = []
-    if cpu and sim and len(cpu) == len(sim):
-        for key, full in cpu[-1].items():
+def differences(expected, actual):
+    """``[(record, field)]`` where environment ``BAD`` of ``actual`` differs from ``expected``: integer and boolean
+    fields not equal, real fields beyond the bound of ``device_routing`` (of the field's row in ``expected``), NaN only
+    where the other has NaN; ``[('records', (n, m))]`` when the record counts differ."""
+    if len(actual) != len(expected):
+        return [('records', (len(expected), len(actual)))]
+    found = []
+    for index, (want, got) in enumerate(zip(expected, actual, strict=True)):
+        for key, full in want.items():
             full = np.asarray(full)
             if not full.ndim or len(full) <= BAD:
                 continue
-            value, got = full[BAD], np.asarray(sim[-1].get(key))[BAD]
+            value, other = full[BAD], np.asarray(got.get(key))
+            if other.shape != full.shape:
+                found.append((index, key))
+                continue
+            other = other[BAD]
             if value.dtype.kind in 'biu':
-                same = np.array_equal(got, value)
+                same = np.array_equal(other, value)
             else:
                 with np.errstate(invalid='ignore'):
-                    error = np.abs(got.astype(np.float64) - value)
+                    error = np.abs(other.astype(np.float64) - value)
                 limit = np.broadcast_to(device_routing.bound(full), full.shape)[BAD]
-                same = bool(np.all((got == value) | (np.isnan(got) & np.isnan(value)) | (error <= limit)))
+                same = bool(np.all((other == value) | (np.isnan(other) & np.isnan(value)) | (error <= limit)))
             if not same:
-                differ.append(key)
-    return (cpu_outcome, sim_outcome), differ
+                found.append((index, key))
+    return found
+
+
+def bad_environment(name, test, device, kind, fill=np.nan, **arguments):
+    """Environment ``BAD`` with ``kind`` poisoned on ``device`` against cpu: ``((cpu outcome, device outcome),
+    [(record, field) that differ])`` over every record (:func:`differences`)."""
+    cpu, cpu_outcome = replay(name, test, 'reference', kind, fill, **arguments)
+    other, outcome = replay(name, test, device, kind, fill, **arguments)
+    return (cpu_outcome, outcome), differences(cpu, other)
+
+
+def is_member(name):
+    """True when ``name`` is a member module (every case but the chain's standard ``actuation``)."""
+    try:
+        _module(name)
+    except ModuleNotFoundError:
+        return False
+    return True
 
 
 def cases():

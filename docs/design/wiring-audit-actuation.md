@@ -40,7 +40,7 @@ The drive chain (`Options(drive=...)`, `Options(inserts=...)`) and the PD laws (
 ## Still open
 
 - Closed, follow-up of the same day: `transmit` of `actuation` (chain.py:363, pd_law.py:211) now has a kernel entry (`actuation_transmit`, `ops.entry('actuation', 'transmit', 'transmit')`), so force-stage inserts and allocating PD laws run it on the device (`tests/actuation/core/test_actuation_transmit.py`).
-- A diverged environment: on cpu a member whose reference refuses a non-finite batch hands those rows to standard actuation. Most kernels do not refuse, so on the simulator that row gets the kernel's output instead; the other rows are unchanged (tested). The 11 port-only members of `test_on_simulator_ports_a.py` check on the device branch the inputs their reference refuses, so they match cpu there.
+- Closed, 2026-12-29: a diverged environment. Before, on cpu a member whose reference refused a non-finite batch handed those rows to standard actuation, and most kernels did not refuse, so on the simulator that row got the kernel's output instead. Now one rule in the chain decides on every device (`chain.per_environment`, below in "One environment with a NaN").
 - Closed, follow-up of the same day: the range checks the references made at step time on constants that the kernels do not repeat are now in the member's `check` at attach, for 16 members (`tests/actuation/wiring/test_attach_range_checks.py`).
 - Closed, 2026-12-29: the constant checks that the reference and the kernel's bind both made at the first step (each device refusing with its own message), and those the reference alone made that the 16 above left out, are in the members' `check` at attach too: 80 members (chain inserts and laws, PD laws), one `OptionsError` naming the member and the constant on every device. Tests: `tests/actuation/wiring/test_attach_range_checks_a.py`, `_b.py`, `_c.py` (no refused case is refused by the `check` of c9073995; most of the a and b cases were also stepped on cpu, where the reference refused them at the first step, and the others were checked against the references by reading; the cases the references accept, such as a NaN on an inactive branch, still attach).
 - Still at the step, on purpose (a rule only one side makes; moving it would change what the other side accepts): the kernels' int32 caps on tick and count constants (`actuator_multirate_activation` period and phase, `pd_observation_gap`, `pd_task_priority` priorities, `drive_power_priority` priority, `implicit_pd_sample_hold` ticks; the references take int64); the kernels' refusal of NaN force limits in `pd_motion_envelope` and `pd_stopping_envelope` (the references take NaN); an empty `group_slots` in the `pd_energy_tank` and `regen_diversion` kernels; force bounds with an environment axis in the `implicit_pd_ball` device build.
@@ -63,7 +63,7 @@ Measured 2026-12-29 on 9abde988 plus this branch: each member's `check` patched 
 | `current_feedback_range` | a non-finite or float32-overflowing `torque_constant`: the operator reference never takes it; the wiring uses it for the target current, the back EMF and the force | `torque_constant` not finite in float32 (`chain.constant`) | the devices agree: a non-finite back EMF marks every environment's row invalid (code -1, voltage 0, current held), and `actuator_force` and `qfrc_actuator` are ±inf or NaN | **Keep.** One bad value invalidates every environment and puts non-finite forces into the step on every device. |
 | `control_packet_state` | a non-finite `safe_ctrl` (the reference checks its shape and dtype only, `core/control_packet_state/reference.py:36-38`, and selects it on a timeout, `:74`) | `safe_ctrl` not finite (`chain.constant`) | the devices agree: on a timeout, ±inf on a control-limited channel is the ctrlrange bound (the chain's bad-control guard clamps it); NaN, or inf on a channel without a ctrlrange, gives the whole environment zero control (the guard) | **Keep**, though relaxing would not part the devices: the behaviour comes from the bad-control guard, not from the member (NaN on one channel zeroes every channel of the environment), and the bound itself is the explicit way to saturate. Relax only if a "saturate on timeout" spelling with inf is wanted; then document the guard's effect. |
 | `drive_flux_curve` | non-finite `emf_constant` and `torque_constant` (used raw, `drives/drive_flux_curve/reference.py:89`, `:93`); tables that are not finite or not increasing (that environment is marked `bad` and its outputs zeroed, `:77-82`, `:100`) | both (`chain.constant`, `chain.increasing`) | constants: the devices agree; force on that actuator ±inf or NaN, so `qfrc_actuator` non-finite. Tables: the devices agree; only the affected environment(s) get zero force, flux, current and energy and `bad=True` | **Keep** for the constants (non-finite forces). Tables: **keep** too; relaxing would not part the devices (both zero the environment), but a constant table is wrong for the Sim's whole life, so the reference's per-environment fallback only hides a user error behind zero force. Relax only to support per-environment tables of which some are deliberately invalid. |
-| `drive_dc_link` | a NaN `torque_constant` (±inf is already allowed): the operator reference never reads it; the wiring divides by it, and the reference checks currents only on connected channels with `group_id >= 0` (`drives/drive_dc_link/reference.py:54-60`) | NaN `torque_constant` (`chain.constant`, infinities allowed) | unconnected or `group_id = -1`: both identical to valid values. Connected: cpu raises "expected finite nonnegative active currents"; the simulator (measured on 38a0cec9) did not, the forces and currents were NaN and the link sag of every environment became 0 (valid: 41.27, 5.71, 0). The constant is one per actuator, shared by every environment, so every environment had a NaN current; the kernel does not mix environments (2026-12-29, `tests/actuation/wiring/test_drive_dc_link_environments.py`). Since then the simulator and trainium refuse as cpu does (`drive_dc_link._refuse`) | **Keep.** Relaxing gives a refusal of the step on every device for a value that is wrong in every environment. Closed, 2026-12-29: the "NaN crosses environments" finding was the shared constant; a NaN current in one environment changes no other one, and a bad environment now gets cpu's result on every device. |
+| `drive_dc_link` | a NaN `torque_constant` (±inf is already allowed): the operator reference never reads it; the wiring divides by it, and the reference checks currents only on connected channels with `group_id >= 0` (`drives/drive_dc_link/reference.py:54-60`) | NaN `torque_constant` (`chain.constant`, infinities allowed) | unconnected or `group_id = -1`: both identical to valid values. Connected: cpu raises "expected finite nonnegative active currents"; the simulator (measured on 38a0cec9) did not, the forces and currents were NaN and the link sag of every environment became 0 (valid: 41.27, 5.71, 0). The constant is one per actuator, shared by every environment, so every environment had a NaN current; the kernel does not mix environments (2026-12-29, `tests/actuation/wiring/test_drive_dc_link_environments.py`). Since then the simulator and trainium refuse as cpu does (first `drive_dc_link._refuse`, now the chain's rule for a diverged environment, `chain.per_environment`) | **Keep.** Relaxing gives a refusal of the step on every device for a value that is wrong in every environment. Closed, 2026-12-29: the "NaN crosses environments" finding was the shared constant; a NaN current in one environment changes no other one, and a bad environment now gets cpu's result on every device. |
 
 The scratch scripts of this measurement are not part of the repo; each case is the member's wiring test with one constant changed and the check patched out.
 
@@ -78,10 +78,11 @@ input, the records of every step are compared with the run without it.
   `apply` receives). `tests/actuation/wiring/test_env_isolation.py` keeps this (on the simulator with the state
   fields poisoned together). The `drive_dc_link` finding of the table above was a constant shared by every
   environment, not a leak.
-- The NaN environment itself: with every state field NaN, or the joint velocity NaN, 35 members give it another
-  result on the simulator than on cpu (beyond the bound of `device_routing`; the other 81 cases agree): on cpu the reference refuses
-  (the chain then keeps the row's state and gives it the standard actuation) or treats the NaN otherwise than the
-  kernel (a clip or a comparison with NaN), on the simulator the kernel takes the value.
+- The NaN environment itself, before 2026-12-29: with every state field NaN, or the joint velocity NaN, 35 members
+  gave it another result on the simulator (and on simulated trainium) than on cpu (beyond the bound of
+  `device_routing`, over every record; 36 cases with the chain's `actuation` case): on cpu the reference refused (the
+  chain then kept the row's state and gave it the standard actuation) or treated the NaN otherwise than the kernel
+  (a clip or a comparison with NaN), on the simulator the kernel took the value.
   Drive chain: `actuator_second_order`, `drive_backlash`, `drive_brake_blend`, `drive_dc_bus`, `drive_energy_store`,
   `drive_fractional_delay`, `drive_inverse_map`, `drive_irregular_clock`, `drive_joint_limits`,
   `drive_notch_response`, `drive_overload_budget`, `drive_power`, `drive_power_efficiency`, `drive_power_window`,
@@ -89,9 +90,45 @@ input, the records of every step are compared with the run without it.
   `drive_thermal_cycles`, `dual_encoder_elastic`. PD laws: `implicit_pd_antiwindup`, `implicit_pd_energy_budget`,
   `implicit_pd_transfer`, `pd_bimanual`, `pd_constraint_projection`, `pd_coupled_antiwindup`, `pd_elastic_force`,
   `pd_energy_tank`, `pd_measurement_delay`, `pd_nullspace`, `pd_rank_adaptation`, `pd_replan`, `pd_rotation_slew`,
-  `pd_target_region`, `pd_voltage_envelope`. `drive_dc_link` was one of them; it now refuses on every device
-  (`drive_dc_link._refuse`). Open, for decision: the same for the others (each member's refusals mirrored on the
-  device path), or one rule in the chain for every device.
+  `pd_target_region`, `pd_voltage_envelope`. `drive_dc_link` had been one of them (its own `_refuse`, 95ae8767).
+- Closed, 2026-12-29: one rule in the chain for every device, not one per member (`chain.per_environment`, used by
+  the drive chain and by `pd_law`). Per environment, the same way on cpu, simulator and trainium: an environment
+  is refused when a float field the chain or law reads holds a NaN or an infinity (`ctrl` aside: its guard), or
+  when a member's outputs or updated state come out non-finite there (checked after every member, before every
+  force-stage member and after the last transmission). A refused environment keeps its member state and gets the
+  standard `actuation` outputs on its guarded control (a PD law: the loads ordinary actuation left); the members run
+  on the others, the refused rows replaced by a finite environment's (`copy_rows`), until no new environment is
+  refused (each pass refuses at least one more). No member's reference or kernel ever receives a non-finite batch
+  value, so what each does with one no longer matters. A member that refuses an all-finite batch (a value out of
+  range) still refuses the step on every device. Fields that hold an infinity on purpose are declared by the member
+  (`INFINITE`): only `pd_async_measurement`'s held packet times (-inf before a packet); a scan of every cpu
+  actuation test with the check reporting instead of refusing found no other non-finite value outside the tests
+  that poison on purpose. `drive_dc_link._refuse` keeps only the range refusals (negative current, voltage outside
+  `[0, voltage_limit]`); its non-finite part is the chain's now.
+  - Where it runs: the chain and the host PD laws run on the host on every device (on trainium a host stage of the
+    resident step), so the rule is a host check there: no kernel instruction and no extra launch (a clean step
+    launches what it launched before; a refused environment adds the standard `actuation` launch that cpu's
+    refusal path already made). Host cost on cpu, one insert (`drive_slew`), measured with the machine loaded:
+    68 us of a 10.5 ms step at 3 environments, 0.55 ms of 22 ms at 1,024, 1.5 ms of 84 ms at 8,192 (0.6-2.5 %).
+    `implicit_pd_ball` (the one law with a device build, inside the resident trainium step) makes the same check in
+    its kernel (`implicit_pd_ball._refusal`: `x - x` summed per field, 0 when finite, NaN otherwise; the outputs put
+    back with a predicated copy): on the one-ball test model 453 -> 513 vector instructions and 16 -> 19 DMAs (the
+    law state it keeps is now read), 31 scalar and 7 GpSimd unchanged; on cpu it checks the same fields (`qvel`,
+    `qfrc_actuator`, its `READS`, its state).
+  - After: `tests/actuation/wiring/test_env_isolation.py` replays every one of the 117 cases with every float state
+    field NaN, the joint velocity NaN and every output of the member NaN (`'output'`, a member that diverged from
+    finite inputs): environment 1 equals cpu's within the bound over every record, and the other environments equal
+    the same device's run without it bit for bit, on the simulator and on simulated trainium. 0 of 117 differ (36
+    before). `tests/actuation/wiring/test_implicit_pd_ball_environments.py`: 9 kinds (NaN and +inf in the state, the
+    law inputs and the law state), cpu, simulator and simulated trainium, the law staying a device launch (12 of 27
+    failed before). Chip file `tests/chip/actuation/test_bad_environment.py`, not run.
+  - Left as it is: a member handed a non-finite `ctrl` or candidate force directly (the sweep's `'ctrl'` and
+    `'force'` kinds patch the member's `apply`, past the chain) still raises on cpu for 12 members whose reference
+    refuses it (`drive_brake_blend`, `drive_dc_bus`, `drive_dc_link`, `drive_inverse_map`, `drive_joint_limits`,
+    `drive_overload_budget`, `drive_power_efficiency`, `drive_relay`, `drive_shared_cooling`, `drive_slew`,
+    `drive_source_polarization`, `dual_encoder_elastic`; 16 before), where the kernel's non-finite output is
+    refused by the chain. The chain never hands a member such a value now: the control is guarded and every
+    member's output and every transmitted force is checked before the next member gets it.
 
 ## Call sites
 

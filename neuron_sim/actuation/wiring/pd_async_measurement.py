@@ -34,6 +34,8 @@ OPTIONAL = ('velocity_sources', 'velocity_packets', 'position_max_age', 'velocit
 INPUTS = tuple(f'{stream}_{field}' for stream in ('position', 'velocity')
                for field in ('value', 'time', 'confidence', 'valid')) + (
     'target_qpos', 'target_qvel', 'kp', 'kd', 'enabled')
+# a source without a held packet holds the time -inf (the operator's "never"), so only a NaN there is a diverged state
+INFINITE = ('position_held_time', 'velocity_held_time')
 STREAMS = ('position', 'velocity')
 
 

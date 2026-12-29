@@ -187,6 +187,20 @@ release is made.
   now runs a sheet without seams through the same seamless exchange kernel. A 5 x 5 sheet over six steps and a
   21 x 21 sheet: simulator and trainium code (launches in the NKI simulator) bit for bit, both within the bounds
   of cpu; `tests/chip/coupling/test_cloth_rigid_seamless.py` has not run on a chip yet.
+- A diverged environment under the actuation drive chain or a PD law now gets the same result on every device. One
+  rule in the chain (`chain.per_environment`), on cpu, `"simulator"` and `"trainium"` alike: an environment with a
+  NaN or an infinity in a field the chain or law reads, or whose member outputs or state come out non-finite, keeps
+  its member state and gets the standard actuation (under a PD law: the forces of ordinary actuation), and no
+  member's reference or kernel sees the value. Before, cpu did that only when a member's NumPy reference refused
+  the batch, and on the simulator and trainium 35 members (`drive_slew`, `pd_rotation_slew`, ...; listed in
+  `docs/design/wiring-audit-actuation.md`) gave that environment their kernel's output; `implicit_pd_ball`'s
+  resident kernel makes the same check in each row (60 vector instructions and 3 DMAs more per launch on a one-ball
+  model). This changes cpu too: a member whose reference took the NaN (a clip, a comparison) no longer computes that
+  environment, and an infinity written into a member input refuses its environment unless the member declares that
+  field (`INFINITE`). The other environments are unchanged, bit for bit. `pd_async_measurement` declares its held packet times,
+  -inf before the first packet, as allowed infinities. `drive_dc_link`'s own refusal of non-finite currents is now
+  the chain's. Checked on the simulator and on trainium code whose launches run in the NKI simulator;
+  `tests/chip/actuation/test_bad_environment.py` has not run on a chip yet.
 - Without the NKI toolchain, attaching render Options with a table (`light_profiles`, `decals`, `texture_tables`)
   to a `"simulator"` Sim raised a bare `ModuleNotFoundError` from the attach-time capacity check. The options now
   attach, as every other selection does without the toolchain, and the first step raises `ns.ops.ToolchainMissing`
