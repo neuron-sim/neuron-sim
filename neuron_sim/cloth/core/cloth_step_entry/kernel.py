@@ -45,26 +45,31 @@ def _face_pass(cx, model, chunk=None, live=None, store=None):
     endpoints = batch._endpoints(cx, references)
 
     def emit(start, count):
-        virtual = np.arange(3 * count).reshape(count, 3)
+        # the corners as private nodes in corner-major order (``batch._corner_ends``): corner j of face s at row
+        # j count + s, so the emitters read and sum each corner as one run of rows
+        virtual = np.arange(3 * count).reshape(3, count).T
         part = batch._rows(cx, ids, start, count)
-        ends = batch._block_ends(cx, references, endpoints, start, count)
-        cx.fields = {name: batch._gather(cx, fields[name], part) for name in _FACE}
+        ends = batch._corner_ends(cx, references, start, count)
+        # the gathers by one row tile from tables of one row count share their block masks (batch._gather_many)
+        gathered = batch._gather_many(cx, [fields[name] for name in _FACE] + ([] if live is None else [live]), part)
+        cx.fields = dict(zip(_FACE, gathered, strict=False))
         if live is not None:
-            mask = batch._gather(cx, live, part)
+            mask = gathered[-1]
             for name in ('lame_lambda', 'lame_mu', 'density'):
                 cx.issue('mul', cx.fields[name], cx.fields[name], mask)
             cx.release(mask)
-        corners = batch._flat(cx, batch._gather(cx, fields['reference_faces'], part, 3))
+        corners = batch._corner_major(cx, batch._gather(cx, fields['reference_faces'], part, 3))
         cx.fields['reference'] = batch._gather(cx, fields['reference_vertices'], corners, 3)
-        for name in ('position', 'velocity'):
-            cx.fields[name] = batch._gather(cx, fields[name], ends)
-        corners = cloth_full_step._membrane(cx, virtual)
+        cx.fields.update(zip(('position', 'velocity'),
+                             batch._gather_many(cx, [fields['position'], fields['velocity']], ends), strict=True))
+        # the (F, 9) corner forces of each face are the (3 F, 3) rows in storage order: one reshape
+        corners = batch._flat(cx, cloth_full_step._membrane_forces(cx, virtual), 3)
         cx.fields['active'] = cx.binary('fill', cx.fields['density'], 1.)
         for name in cloth_aero_load.BINDING.writes:
             cx.fields[name] = cx.temp(3 * count if name == 'node_force' else count,
                                       1 if name in ('area', 'valid') else 3)
         cloth_aero_load.emit(cx, virtual.tolist())
-        air = cx.fields['node_force']
+        air = batch._interleave(cx, cx.fields['node_force'], 3)
         cx.fields = fields
         return dict(corners=corners, air=air)
 

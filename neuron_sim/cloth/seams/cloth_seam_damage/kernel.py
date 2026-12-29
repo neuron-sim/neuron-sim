@@ -8,7 +8,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
-from neuron_sim.runtime.conv import Context, Kernel, execute_ops, gather_static
+from neuron_sim.runtime.conv import Context, Kernel, execute_ops, gather_static, scatter_add_static
 from neuron_sim.primitives.vector_math.kernel import _scale, emit_dot3
 from neuron_sim.primitives.prim_recip import emit_recip
 from neuron_sim.primitives.prim_rsqrt import emit_rsqrt
@@ -112,10 +112,16 @@ def emit(cx, edges):
     cx.issue('fill', nodes, nodes, 0.)
     loads = [_scale(cx, weight, pair.cols(3 * side, 3)) for side in range(2) for weight in weights[side]]
     cx.release(complement)
-    for seam, indices in enumerate(edges.reshape(rows, 4)):
-        for index, load in zip(indices, loads, strict=True):
-            target = nodes.rows(int(index), 1)
-            cx.issue('add', target, target, load.rows(seam, 1))
+    ends = np.asarray(edges).reshape(rows, 4)
+    if len(np.unique(ends)) == ends.size:
+        # each node is the end of one seam: its one load is added whatever the order, a run of rows at a time
+        for column, load in enumerate(loads):
+            scatter_add_static(cx, nodes, ends[:, column], load)
+    else:
+        for seam, indices in enumerate(ends):
+            for index, load in zip(indices, loads, strict=True):
+                target = nodes.rows(int(index), 1)
+                cx.issue('add', target, target, load.rows(seam, 1))
     for load in loads:
         cx.release(load)
     return trial, updated, failed, pair, nodes

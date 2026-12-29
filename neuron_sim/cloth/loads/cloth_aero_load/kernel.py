@@ -16,6 +16,12 @@ BINDING = Binding('cloth_aero_load',
                   ('area', 'normal', 'relative_wind', 'face_force', 'node_force', 'valid'))
 
 
+def _distinct(elements):
+    """True when no node is named twice in ``elements`` (rows of node numbers)."""
+    nodes = [int(node) for element in elements for node in element]
+    return len(set(nodes)) == len(nodes)
+
+
 def _masked(cx, mask, vector, result=None):
     if result is None:
         result = cx.temp(*vector.shape)
@@ -101,10 +107,15 @@ def emit(cx, faces):
     share = cx.binary('scale', force, 1 / 3)
     nodes = fields['node_force']
     cx.issue('fill', nodes, nodes, 0.)
-    for index, face in enumerate(faces):
-        for vertex in face:
-            target = nodes.rows(int(vertex), 1)
-            cx.issue('add', target, target, share.rows(index, 1))
+    if _distinct(faces):
+        # each node is the corner of one face: its one share is added whatever the order, a run of rows at a time
+        for indices in corners:
+            conv.scatter_add_static(cx, nodes, indices, share)
+    else:
+        for index, face in enumerate(faces):
+            for vertex in face:
+                target = nodes.rows(int(vertex), 1)
+                cx.issue('add', target, target, share.rows(index, 1))
     cx.release(share)
 
 

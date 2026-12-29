@@ -243,7 +243,7 @@ is a way. The topic and guide pages give more detail.
 - On the simulator and trainium the cloth program runs one environment's cloth in one SBUF partition and keeps
   the tables of a large sheet in device memory, read a block at a time. Flat sheets of up to 64 x 64 vertices
   (4,096 vertices, 7,938 triangles) are checked, with and without weight; 128 x 128 builds. A larger sheet costs
-  more instructions per step: about 0.65 million per launch batch for 64 x 64, 3.1 million for 128 x 128. A
+  more instructions per step: about 0.13 million per launch batch for 64 x 64, 1.6 million for 128 x 128. A
   cloth with a step variant runs the host step on the simulator and has no such limit there. Cloth on trainium
   is checked on the NKI simulator only; the chip tests have not run yet.
 - The cloth restore kernel (`cloth_batch_state.restore` on the simulator and trainium) is one kernel for sheets

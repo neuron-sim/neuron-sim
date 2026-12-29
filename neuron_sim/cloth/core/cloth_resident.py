@@ -110,15 +110,18 @@ def _history(cx, model, chunk=None):
         tables = [batch._constant(cx, sides[:, side]) for side in range(2)]
 
         def enable(part):
-            # a hinge bends only while both of its material faces are live
-            lives = []
-            for table in tables:
-                face = batch._gather(cx, table, part)
-                lives.append(batch._gather(cx, fields['face_live'], face))
+            # a hinge bends only while both of its material faces are live; the two sides' faces are gathered
+            # together (batch._gather_many) and their liveness in one gather of both columns
+            count = part.shape[0]
+            faces = cx.temp(2 * count, 1)
+            for side, face in enumerate(batch._gather_many(cx, tables, part)):
+                cx.issue('copy', faces.rows(side * count, count), face)
                 cx.release(face)
-            cx.issue('mul', lives[0], lives[0], lives[1])
-            cx.release(lives[1])
-            return lives[0]
+            lives = batch._gather(cx, fields['face_live'], faces)
+            cx.release(faces)
+            live = cx.binary('mul', lives.rows(0, count), lives.rows(count, count))
+            cx.release(lives)
+            return live
 
     stores = {group: _store(cx, ('active',) if group == 'seam' else ()) for group in ('hinge', 'seam')}
     store = None if stores['hinge'] is None else (lambda group, name, rows, width: stores[group](name, rows, width))

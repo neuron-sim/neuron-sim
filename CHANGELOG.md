@@ -11,6 +11,13 @@ release is made.
 
 ### Changed
 
+- The cloth program of `"simulator"` and `"trainium"` runs fewer instructions per step for a large sheet, with the
+  same bits: 0.13 million for 64 x 64 (was 0.65 million) and 1.6 million for 128 x 128 (was 3.1 million). The
+  faces and history leaves read and sum the corners and hinge ends of a block as runs of rows (corner-major
+  private nodes, one reshape back to storage order) instead of one copy or add a row; the gathers from tables in
+  device memory share each block's row masks and element numbers across the tables they read with the same rows;
+  and the layouts try larger element blocks first. Per leaf at 64 x 64: faces 193,667 to 34,053, history 187,627
+  to 54,053, sums 265,327 to 38,907, nodes 1,201 to 601.
 - The cloth restore kernel (`cloth_batch_state.restore`, simulator and trainium) now takes sheets of 64 x 64
   vertices and more (was: refused from 21 x 21, "bytes per partition"). A sheet whose restore does not fit one
   kernel runs as a sequence of leaf kernels (`cloth_batch_state._leaves`: identities, fan labels, ranks, keys, the

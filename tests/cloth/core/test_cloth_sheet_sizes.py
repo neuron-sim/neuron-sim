@@ -1,5 +1,6 @@
 """The size of sheet the cloth program fits in one SBUF partition, its blocks, and the simulator's cloth step.
 
+- Instructions: one step of the 64 x 64 sheet emits at most 130,000 instructions (647,822 before 2026-12-29).
 - Capacity: the resident cloth leaves read faces, hinges and seams by slot number (``cloth_batch_state._gather``)
   and sum their endpoint forces over the material fans (``_fan_sums``), a few hundred bytes per element in a
   partition; a sheet too large for that leaves its tables in HBM and reads them a block at a time
@@ -75,6 +76,10 @@ def test_sheet_fits(vertices, applied):
     assert [leaf.kernel.segment for leaf in plan.program.steps] == list(LEAVES)
     for leaf in plan.program.steps:
         assert leaf.kernel.sbuf_estimate <= conv.CAPACITY, (leaf.kernel.segment, leaf.kernel.sbuf_estimate)
+    # the instructions of one step (127,614 for 64 x 64 on 2026-12-29; 647,822 before the corners were read as
+    # runs of rows and the blocked gathers shared their masks)
+    total = sum(sum(leaf.kernel.instructions.values()) for leaf in plan.program.steps)
+    assert total <= {11: 2_000, LARGEST: 130_000}[vertices], total
 
 
 @pytest.mark.simulator

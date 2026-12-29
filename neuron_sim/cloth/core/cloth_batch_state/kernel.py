@@ -239,67 +239,120 @@ def _gather(cx, data, rows, width=None):
     if width is not None and data.shape[1] != 1:
         raise ValueError('a grouped cloth gather reads a column')
     data, copied = _whole(cx, data)
-    count, width = rows.shape[0], width or data.shape[1]
-    base = data.first * data.shape[1]
-    words = cx.temp(count, width, nl.uint32)
-    if width == 1 and not base:
-        # row numbers are the element numbers
-        cx.issue('copy', words, rows)
-    else:
-        index = cx.temp(count, width)
-        for column in range(width):
-            target = index.cols(column)
-            cx.issue('scale', target, rows, float(width))
-            if base + column:
-                cx.issue('offset', target, target, float(base + column))
-        cx.issue('copy', words, index)
-        cx.release(index)
-    result = cx.temp(count, width)
-    cx.ops.append(('gather', result.ref(), data.ref(), words.ref()))
-    cx.instructions['GpSimd'] += cx.G
+    width = width or data.shape[1]
+    words = _words(cx, rows, width, data.first * data.shape[1])
+    result = _gather_words(cx, data, words)
     cx.release(words)
     if copied:
         cx.release(data)
     return result
 
 
-def _inside(cx, rows, start, count):
-    """``(local, inside)``: ``rows - start``, and 1.0 where it is in 0 .. count - 1, else 0.0."""
-    local = cx.binary('offset', rows, float(-start)) if start else cx.binary('copy', rows)
-    inside = cx.binary('ge', local, 0.)
-    below = cx.binary('lt', local, float(count))
-    cx.issue('mul', inside, inside, below)
-    cx.release(below)
-    return local, inside
+def _words(cx, rows, width, base=0):
+    """The element numbers ``_gather`` reads (uint32, rows x width): element ``base + row * width + column``."""
+    count = rows.shape[0]
+    words = cx.temp(count, width, nl.uint32)
+    if width == 1 and not base:
+        # row numbers are the element numbers
+        cx.issue('copy', words, rows)
+    else:
+        # column c is rows x width + base + c: the scaled rows once, then one offset a column (the same two
+        # roundings as scaling each column)
+        index = cx.temp(count, width)
+        first = index.cols(0)
+        cx.issue('scale', first, rows, float(width))
+        for column in range(width - 1, -1, -1):
+            if base + column:
+                cx.issue('offset', index.cols(column), first, float(base + column))
+        cx.issue('copy', words, index)
+        cx.release(index)
+    return words
+
+
+def _gather_words(cx, data, words):
+    """One gather of the elements ``words`` (``_words``) of the whole tile ``data``."""
+    result = cx.temp(*words.shape)
+    cx.ops.append(('gather', result.ref(), data.ref(), words.ref()))
+    cx.instructions['GpSimd'] += cx.G
+    return result
+
+
+def _block_rows(cx, rows, blocks):
+    """For each block ``(start, length)`` of ``blocks`` (``_chunks``, more than one) yield ``(safe, inside)``:
+    ``inside`` 1.0 for the rows of ``rows`` from ``start`` up to the next block's start (to the end for the last),
+    else 0.0, so every row lies in exactly one block (a row the moved-back last block shares with the one before
+    is the last block's); ``safe`` the row's number in the block there and 0 elsewhere (``(rows - start) x
+    inside``, an in-range row for a gather). Two Vector instructions a block for ``inside`` (one ``ge`` reused by
+    the next block) and two for ``safe``; both are released when the next block is asked for."""
+    above = None
+    for index, (start, _) in enumerate(blocks):
+        last = index == len(blocks) - 1
+        below = None if last else cx.binary('ge', rows, float(blocks[index + 1][0]))
+        if above is None:
+            inside = cx.binary('lt', rows, float(blocks[index + 1][0]))
+        elif below is None:
+            inside = above
+        else:
+            inside = cx.binary('sub', above, below)
+            cx.release(above)
+        if start:
+            safe = cx.binary('offset', rows, float(-start))
+            cx.issue('mul', safe, safe, inside)
+        else:
+            safe = cx.binary('mul', rows, inside)
+        yield safe, inside
+        _release(cx, safe, inside)
+        above = below
 
 
 def _gather_blocks(cx, table, rows, width=None):
-    """``_gather`` from a table in HBM: one block of ``cx.block`` rows (or groups of ``width``) at a time.
-
-    Each block is loaded once (``_load``); a row of ``rows`` in the block is gathered from it at its local number
-    and committed to the result, a row outside it keeps what it has. Every row lies in exactly one block (the
-    last block moved back over rows of the one before holds the same values), so each result row is the bits of
-    the gather from the whole table. A table that fits one block is loaded whole and gathered once."""
-    group = width or 1
+    """``_gather`` from a table in HBM: one block of ``cx.block`` rows (or groups of ``width``) at a time
+    (``_gather_many``)."""
     if width is not None and table.width != 1:
         raise ValueError('a grouped cloth gather reads a column')
-    count = table.rows // group
-    size = _block(cx) or count
-    if count <= size:
-        data = _load(cx, table)
-        result = _gather(cx, data, rows, width)
-        cx.release(data)
-        return result
-    result = cx.temp(rows.shape[0], width or table.width)
-    cx.issue('fill', result, result, 0.)
-    for start, length in _chunks(count, size):
-        data = _load(cx, table, start * group, length * group)
-        local, inside = _inside(cx, rows, start, length)
-        safe = cx.select(inside, local, 0.)
-        part = _gather(cx, data, safe, width)
-        _issue(cx, 'commit', result, part, inside)
-        _release(cx, data, local, inside, safe, part)
-    return result
+    return _gather_many(cx, [table], rows, width)[0]
+
+
+def _gather_many(cx, sources, rows, width=None):
+    """``[_gather(cx, data, rows, width) for data in sources]``, a table in HBM read one block of ``cx.block`` rows
+    (or groups of ``width``) at a time.
+
+    Each block is loaded once (``_load``); a row of ``rows`` in the block (``_block_rows``) is gathered from it at
+    its local number and committed to the result, a row outside it keeps what it has. Every row is taken from one
+    block, and the moved-back last block holds the same values for the rows it shares with the one before, so each
+    result row is the bits of the gather from the whole table. A table that fits one block is loaded whole and
+    gathered once. The tables of one row count are read together: the rows of each block and their element numbers
+    (``_words``) are computed once for all of them."""
+    group = width or 1
+    results = [None] * len(sources)
+    shared = {}
+    for index, data in enumerate(sources):
+        if not isinstance(data, Table):
+            results[index] = _gather(cx, data, rows, width)
+        elif data.rows // group <= (_block(cx) or data.rows):
+            whole = _load(cx, data)
+            results[index] = _gather(cx, whole, rows, width)
+            cx.release(whole)
+        else:
+            shared.setdefault(data.rows // group, []).append(index)
+    for count, members in shared.items():
+        for index in members:
+            results[index] = cx.temp(rows.shape[0], width or sources[index].width)
+            cx.issue('fill', results[index], results[index], 0.)
+        blocks = _chunks(count, _block(cx))
+        for (start, length), (safe, inside) in zip(blocks, _block_rows(cx, rows, blocks), strict=True):
+            words = {}
+            for index in members:
+                table = sources[index]
+                data = _load(cx, table, start * group, length * group)
+                columns = width or table.width
+                if columns not in words:
+                    words[columns] = _words(cx, safe, columns)
+                part = _gather_words(cx, data, words[columns])
+                _issue(cx, 'commit', results[index], part, inside)
+                _release(cx, data, part)
+            _release(cx, *words.values())
+    return results
 
 
 def _inverse(cx, ids, start=0, count=None):
@@ -390,24 +443,20 @@ def _fan_sums(cx, model, group, values, endpoints, slots, vertex, known, nodes):
     totals = [None] * len(values)
     for column in range(tables[group + '_fan'].shape[1]):
         # one fan column (V, 1) at a time: the constants take V rows, not V x K
-        picked = []
-        for name in ('_fan', '_fan_end'):
-            fan = _constant(cx, tables[group + name][:, column])
-            picked.append(_gather(cx, fan, vertex))
-            _release(cx, fan)
-        element, end = picked
+        fans = [_constant(cx, tables[group + name][:, column]) for name in ('_fan', '_fan_end')]
+        element, end = _gather_many(cx, fans, vertex)
+        _release(cx, *fans)
         hit = cx.binary('ge', element, 0.)
         cx.issue('mul', hit, hit, known)
         safe = cx.select(hit, element, 0.)
         row = _gather(cx, slots, safe)
         cx.issue('scale', row, row, float(width))
         cx.issue('add', row, row, end)
-        owner = _gather(cx, endpoints, row)
+        owner, *parts = _gather_many(cx, (endpoints, *values), row)
         same = _issue(cx, 'same', cx.temp(*owner.shape), owner, nodes)
         cx.issue('mul', hit, hit, same)
         _release(cx, element, end, safe, owner, same)
-        for index, value in enumerate(values):
-            part = _gather(cx, value, row)
+        for index, part in enumerate(parts):
             kept = _choose(cx, hit, part, 0.)
             cx.release(part)
             if totals[index] is None:
@@ -2029,12 +2078,14 @@ def _load_specs(model):
 # The loads the cloth step reads (``_emit_loads(keep=...)``), and the layouts a step build tries, in order, until
 # its kernel fits a partition (``_fit``): ``(chunk, block)``, with ``chunk`` the elements (or nodes) a kernel
 # evaluates at a time (None: all) and ``block`` the most rows it keeps of one table (None: every table in SBUF;
-# else larger tables stay in HBM, ``Table``). Neither changes a value.
+# else larger tables stay in HBM, ``Table``). Neither changes a value. A blocked layout costs instructions for
+# each block of elements times each block of a table it gathers from, so the larger element blocks come first, with
+# a smaller table block where that is what lets them fit.
 _STEP_LOADS = ('hinge_force', 'hinge_rest_angle', 'hinge_node_force', 'seam_point_force', 'seam_active',
               'seam_damage', 'seam_node_force')
 _RESIDENT = ((None, None), (256, None), (128, None), (64, None), (32, None), (16, None))
-_CHUNKS = _RESIDENT + ((512, 4096), (256, 4096), (256, 2048), (128, 2048), (128, 1024), (64, 1024), (64, 512),
-                       (32, 512), (32, 256), (16, 256))
+_CHUNKS = _RESIDENT + ((1024, 2048), (512, 4096), (512, 2048), (256, 4096), (256, 2048), (256, 1024), (128, 2048),
+                       (128, 1024), (64, 1024), (64, 512), (32, 512), (32, 256), (16, 256))
 
 
 def _fit(build, layouts=None):
@@ -2099,6 +2150,41 @@ def _endpoints(cx, references):
     return references.column() if isinstance(references, Table) else _flat(cx, references)
 
 
+def _corner_major(cx, tile):
+    """An (n, k) tile as one (k n, 1) float32 column, column j at rows j n to j n + n - 1: k copies."""
+    count, width = tile.shape
+    result = cx.temp(count * width, 1)
+    for column in range(width):
+        cx.issue('copy', result.rows(column * count, count), tile.cols(column))
+    return result
+
+
+def _corner_ends(cx, references, start, count):
+    """The endpoint node slots of elements ``start`` to ``start + count - 1`` of a (rows, k) slot table (a tile or
+    a table in HBM) as one column in endpoint-major order (``_corner_major``): endpoint j of element s at row
+    j count + s, so the endpoints of one kind are a run of rows."""
+    block = _rows(cx, references, start, count)
+    ends = _corner_major(cx, block)
+    _drop(cx, references, block)
+    return ends
+
+
+def _interleave(cx, tile, width):
+    """A float32 tile of ``width`` endpoints per element in endpoint-major order (``_corner_ends``) in storage
+    order: row j n + s to row s width + j, by ``width`` copies into an (n, width x columns) tile and one reshape
+    (the same elements in the same order); no value changes. ``tile``, when a whole slot, is released."""
+    rows, columns = tile.shape
+    count = rows // width
+    packed = cx.temp(count, width * columns)
+    for column in range(width):
+        cx.issue('copy', packed.cols(column * columns, columns), tile.rows(column * count, count))
+    if tile.ref()[1:] == (0, *cx.shapes[tile.slot][2:3], 0, *cx.shapes[tile.slot][3:]):
+        cx.release(tile)
+    result = _flat(cx, packed, columns)
+    cx.release(packed)
+    return result
+
+
 def _block_ends(cx, references, endpoints, start, count):
     """Endpoint rows of elements ``start`` to ``start + count - 1``: rows of ``endpoints`` (``_endpoints``), or
     a block of the table ``references`` flattened."""
@@ -2127,19 +2213,22 @@ def _load_pass(cx, model, keep=None, chunk=None, enable=None, store=None):
         ids = state[group + '_id']
         endpoints = _endpoints(cx, state[references])
 
-        def emit(start, count, group=group, params=params, ids=ids, references=references, endpoints=endpoints):
+        def emit(start, count, group=group, params=params, ids=ids, references=references):
             part = _rows(cx, ids, start, count)
-            ends = _block_ends(cx, state[references], endpoints, start, count)
-            cx.fields = {name: _gather(cx, state[group + '_' + name], part) for name in params}
-            for name in ('position', 'velocity'):
-                cx.fields[name] = _gather(cx, state[name], ends)
-            virtual = np.arange(4 * count).reshape(count, 4)
+            # the four endpoints of each element as private nodes in endpoint-major order (``_corner_ends``): the
+            # emitters read and sum each endpoint as one run of rows
+            ends = _corner_ends(cx, state[references], start, count)
+            # the gathers by one row tile from tables of one row count share their block masks (_gather_many)
+            cx.fields = dict(zip(params, _gather_many(cx, [state[group + '_' + name] for name in params], part),
+                                 strict=True))
+            nodes = ('position', 'velocity', 'fixed') if group == 'hinge' else ('position', 'velocity')
+            cx.fields.update(zip(nodes, _gather_many(cx, [state[name] for name in nodes], ends), strict=True))
+            virtual = np.arange(4 * count).reshape(4, count).T
             if group == 'hinge':
                 active = _rows(cx, state['active'], start, count)
                 if enable is not None:
                     active = cx.binary('mul', active, enable(part))
-                cx.fields.update(fixed=_gather(cx, state['fixed'], ends), active=active,
-                                 rest_angle=_rows(cx, state['rest_angle'], start, count))
+                cx.fields.update(active=active, rest_angle=_rows(cx, state['rest_angle'], start, count))
                 cloth_crease_history.emit(cx, virtual)
                 outputs = {name: cx.fields[name] for name in cloth_crease_history.BINDING.writes}
             else:
@@ -2151,8 +2240,9 @@ def _load_pass(cx, model, keep=None, chunk=None, enable=None, store=None):
                 failed = cx.binary('copy', outputs['failed'])
                 outputs['active'] = cx.binary('mul', active, cx.binary('lt', failed, .5))
             cx.fields = state
-            # the endpoint forces are kept for the sums
-            return {name: tile for name, tile in outputs.items()
+            # the endpoint forces are kept for the sums, in storage order
+            return {name: _interleave(cx, tile, 4) if tile.shape[0] == 4 * count else tile
+                    for name, tile in outputs.items()
                     if keep is None or name == 'node_force' or group + '_' + name in keep}
 
         saved = None if store is None else (lambda name, rows, width, group=group: store(group, name, rows, width))

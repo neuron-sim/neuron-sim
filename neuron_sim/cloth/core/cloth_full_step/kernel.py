@@ -81,6 +81,15 @@ def _corners(cx, packed, width):
 
 
 def _membrane(cx, faces):
+    """The membrane force at each corner, (3 F, 3): corner j of face s at row 3 s + j."""
+    forces = _membrane_forces(cx, faces)
+    rows = _corners(cx, forces, 3)
+    cx.release(forces)
+    return rows
+
+
+def _membrane_forces(cx, faces):
+    """The membrane forces of ``_membrane`` as (F, 9): the three corners of face s in row s."""
     gradient, valid, base, projection, height = _gradient(cx, faces)
     strain = surface_tangent_green_strain.emit(cx, gradient, valid)
     cx.release(valid)
@@ -106,9 +115,7 @@ def _membrane(cx, faces):
     cx.issue('scale', second, second, -0.5)
     cx.issue('add', origin, first, second)
     cx.issue('neg', origin, origin)
-    rows = _corners(cx, forces, 3)
-    cx.release(forces)
-    return rows
+    return forces
 
 
 def emit(cx, model):
