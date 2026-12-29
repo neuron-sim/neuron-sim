@@ -362,10 +362,10 @@ def quotient_program(exact=False):
     return emit
 
 
-def emulate(ops, shapes, inputs):
+def emulate(ops, shapes, inputs, rsqrt=None):
     """The tile operations ``ops`` in NumPy float32, each rounded to nearest even with gradual underflow (the
-    IEEE operations the Vector engine performs; ``recip_exact`` correctly rounded). ``inputs`` maps slots to
-    arrays; returns every slot, each (lanes, G, rows, width)."""
+    IEEE operations the Vector engine performs; ``recip_exact`` correctly rounded, ``rsqrt_exact`` the function
+    ``rsqrt``). ``inputs`` maps slots to arrays; returns every slot, each (lanes, G, rows, width)."""
     lanes = len(next(iter(inputs.values())))
     slots = [np.zeros((lanes, *shape[1:]), 'f') for shape in shapes]
     for slot, value in inputs.items():
@@ -392,6 +392,8 @@ def emulate(ops, shapes, inputs):
                 dst[...] = lhs + np.float32(right)
             elif op == 'recip_exact':
                 dst[...] = np.float32(1) / lhs
+            elif op == 'rsqrt_exact' and rsqrt is not None:
+                dst[...] = rsqrt(lhs)
             elif op == 'mask_bits':
                 dst.view(np.uint32)[...] = lhs.view(np.uint32) & np.uint32(right)
             elif op == 'neg':
@@ -415,8 +417,12 @@ def emulated_division(pairs, exact=False):
     cx = conv.Context(1)
     source = cx.temp(1, 2)
     result = quotient_program(exact)(cx, source)
-    slots = emulate(cx.ops, cx.shapes, {source.slot: pairs.reshape(-1, 1, 1, 2)})
-    return slots[result.slot].reshape(-1), cx
+    got = np.empty(len(pairs), 'f')
+    for start in range(0, len(pairs), 2**16):          # cache-sized blocks: a tenth of the time of one block
+        chunk = pairs[start:start + 2**16]
+        slots = emulate(cx.ops, cx.shapes, {source.slot: chunk.reshape(-1, 1, 1, 2)})
+        got[start:start + len(chunk)] = slots[result.slot].reshape(-1)
+    return got, cx
 
 
 KINDS = ('random', 'exponents', 'midpoint', 'subnormal', 'overflow', 'special')

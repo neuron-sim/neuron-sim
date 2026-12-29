@@ -4,8 +4,9 @@
 (random bit patterns, every exponent pair, near-midpoint, subnormal and overflowing quotients, zeros, infinities
 and NaNs, both signs) and over every float32 numerator in [1, 2) against one denominator; each quotient must be
 float32 division's. The two hardware operations ``exact=True`` takes are measured over every input of a binade or
-two: the Vector-engine reciprocal is correctly rounded; the GpSimd inverse square root is faithful (within one
-ulp), not correctly rounded.
+two: the Vector-engine reciprocal is correctly rounded; the GpSimd inverse square root is within one ulp of
+correctly rounded, not correctly rounded. ``prim_rsqrt.emit_rsqrt_rounded`` is correctly rounded: every input of
+[1, 4) and every kind of tests/primitives/test_prim_rsqrt.py.
 """
 
 import json
@@ -14,6 +15,7 @@ import numpy as np
 import pytest
 
 from tests.primitives import test_prim_recip as division
+from tests.primitives import test_prim_rsqrt as rounding
 from tests.support.chip_probe import Probe, inline
 
 pytestmark = pytest.mark.chip
@@ -80,28 +82,6 @@ def test_recip_exact_is_correctly_rounded(record_property):
     assert wrong == 0
 
 
-def _rsqrt_rounded(x):
-    """Correctly rounded float32 1 / sqrt(x) for positive normal float32 ``x``: float64 (within 2**-52 relative),
-    then exact rational arithmetic where that is near a midpoint."""
-    from fractions import Fraction
-
-    root = 1 / np.sqrt(x.astype('d'))
-    rounded = root.astype('f')
-    up, down = np.nextafter(rounded, np.float32(np.inf)), np.nextafter(rounded, np.float32(0))
-    near = np.zeros(x.shape, bool)
-    for neighbour in (up, down):
-        near |= abs(root - (rounded.astype('d') + neighbour) / 2) < 2.**-40 * root
-    for index in np.flatnonzero(near):
-        candidates = sorted({float(down[index]), float(rounded[index]), float(up[index])})
-        chosen = candidates[0]
-        for low, high in zip(candidates[:-1], candidates[1:], strict=True):
-            middle = (Fraction(low) + Fraction(high)) / 2
-            if middle * middle * Fraction(float(x[index])) < 1:          # 1 / sqrt(x) above the midpoint
-                chosen = high
-        rounded[index] = chosen
-    return rounded
-
-
 def test_rsqrt_exact_is_faithful(record_property):
     """``emit_rsqrt(exact=True)`` (the GpSimd inverse square root) is within one ulp of the correctly rounded
     1 / sqrt(x) on every input in [1, 4) and a million random positive normal ones; it is not correctly rounded
@@ -112,9 +92,26 @@ def test_rsqrt_exact_is_faithful(record_property):
     report = {}
     for label, values in (('[1, 4)', _significands(127, 128)), ('random normal', random)):
         got = _on_core(probe, values[:, None])
-        expected = _rsqrt_rounded(values)
+        expected = rounding.rsqrt_rounded(values)
         distance = got.view(np.int32).astype(np.int64) - expected.view(np.int32)
         report[label] = dict(inputs=int(values.size), one_ulp=int(np.count_nonzero(distance)),
                              max_ulp=int(abs(distance).max()))
         assert abs(distance).max() <= 1, (label, report[label])
     record_property('rsqrt_exact', json.dumps(report))
+
+
+@pytest.fixture(scope='module')
+def roots():
+    return _probe(rounding.rsqrt_program, 1)
+
+
+@pytest.mark.parametrize('kind', rounding.RSQRT_KINDS)
+def test_rsqrt_rounded(roots, kind):
+    values = rounding.rsqrt_inputs(kind, 4 * LANES, seed=300 + rounding.RSQRT_KINDS.index(kind))
+    rounding.assert_rsqrt(_on_core(roots, values[:, None]), values)
+
+
+def test_rsqrt_rounded_every_input(roots):
+    """Every input of [1, 4): every significand at both exponent parities."""
+    values = _significands(127, 128)
+    rounding.assert_rsqrt(_on_core(roots, values[:, None]), values)

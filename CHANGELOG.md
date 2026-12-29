@@ -9,6 +9,12 @@ release is made.
 
 ## [Unreleased]
 
+### Added
+
+- `prim_rsqrt.emit_rsqrt_rounded`: the correctly rounded float32 `1 / sqrt(x)`, the same bits on `"simulator"` and
+  `"trainium"` (122 Vector and 2 GpSimd instructions). `emit_rsqrt(exact=True)` stays as it was: within an ulp of
+  it, 13% of inputs an ulp off on trn2 and about a quarter on the simulator.
+
 ### Changed
 
 - The cloth-rigid link (`attach=` on a cloth) on `"trainium"` is measured on a chip: sheets of 12 x 12, 32 x 32 and
