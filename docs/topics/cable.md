@@ -45,10 +45,14 @@ The cable advance binds one frame per step. Every step starts from the last comm
 step (on the simulator it then runs one step at a time). `scene.step(n)` and `entity.advance(n)` are that same
 `sim.step(n)`. Bind a frame yourself with `sim.solver("cable").write(...)` between steps to give a new grid or new
 controls. After a restore, `set_state`, fork or load the first step binds the restored rows with the controls of
-the Sim that steps them (a saved state does not hold them; see [State](../guide/state.md)).
+the Sim that steps them (a saved state does not hold them; see [State](../guide/state.md)). `Sim.reset(env_ids)` does
+the same: a reset row goes back to the grid of `Options` and steps from its first step after the reset with the
+controls the Sim holds then (those of the last `write`, else of `Options`), on every device, as the same row of a
+fresh Sim attached with those controls would.
 
 A cable tied to rigid bodies with `attach=` is advanced by the cable-rigid link, which carries its grid in its
-own step. It needs no frame bind, and `sim.step(n)` works.
+own step. It needs no frame bind, and `sim.step(n)` works. Its controls (`sim.solver("coupling").write(...)`) are
+part of each environment's state, so `Sim.reset(env_ids)` puts them back to those given at attach, on every device.
 
 ### The Options
 

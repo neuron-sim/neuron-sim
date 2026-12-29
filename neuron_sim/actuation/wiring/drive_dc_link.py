@@ -54,6 +54,27 @@ def check(model, constants, nenv=None):
     chain.constant(name, 'connected', np.asarray(constants.get('connected', True), dtype=bool), (model.nu,), env=nenv)
 
 
+def _refuse(voltage, limit, group_id, connected, currents):
+    """Refuse on every device the batch the operator's NumPy reference refuses for its values
+    (``drives/drive_dc_link/reference.py``: a NaN, an Inf or a negative current on a connected channel with a link,
+    a link voltage outside ``[0, voltage_limit]``), with the reference's ValueError.
+
+    The kernel does not check its inputs: it gave a link whose current is NaN a full charge (sag 0) and the drive a
+    NaN force, where the reference refuses the batch and the chain keeps the diverged environment to itself (its
+    standard actuation, its state as it was). With the same refusal on the simulator and on trainium the chain does
+    the same there, so each environment gets the same result on every device; the kernel computes each environment
+    on its own, so the other environments are those of a run without the bad one on every device.
+    """
+    group_id = np.asarray(group_id)
+    active = np.broadcast_to(np.asarray(connected, dtype=bool), currents[0].shape) & (group_id >= 0)
+    for current in currents:
+        current = np.where(active, current, 0)
+        if not np.all(np.isfinite(current) & (current >= 0)):
+            raise ValueError('expected finite nonnegative active currents')
+    if not np.all(np.isfinite(limit) & (voltage >= 0) & (voltage <= limit)):
+        raise ValueError('voltage outside finite link limits')
+
+
 def apply(m, d, ctrl, force, state, *, group_id, capacitance, voltage_limit, torque_constant, connected=True,
           device='reference'):
     candidate = force['actuator_force']
@@ -64,9 +85,12 @@ def apply(m, d, ctrl, force, state, *, group_id, capacitance, voltage_limit, tor
     current = np.abs(np.divide(candidate, constant, out=np.zeros_like(candidate), where=constant != 0))
     regen = candidate * d.actuator_velocity < 0
     drive = np.where(regen, 0, current).astype(dtype)
-    result = ops.run('drive_dc_link', limit - state['sag'], capacitance, limit, group_id, state['supply_current'],
-                     drive, np.where(regen, current, 0).astype(dtype), timestep(m, dtype),
-                     connected=np.asarray(connected, dtype=bool), device=device)
+    voltage, regen_current = limit - state['sag'], np.where(regen, current, 0).astype(dtype)
+    if device != 'reference':
+        _refuse(voltage, limit, group_id, connected, (state['supply_current'], drive, regen_current))
+    result = ops.run('drive_dc_link', voltage, capacitance, limit, group_id, state['supply_current'],
+                     drive, regen_current, timestep(m, dtype), connected=np.asarray(connected, dtype=bool),
+                     device=device)
     active = np.asarray(connected, dtype=bool) & (group_id >= 0)
     rationed = active & (result.drive_current != drive)
     after = np.where(rationed, np.sign(candidate) * np.abs(constant) * result.drive_current, candidate)

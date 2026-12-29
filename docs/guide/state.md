@@ -498,7 +498,9 @@ step program on the reference device, the simulator and trainium.
   `sim.solver("cable").write(...)` or `ns.cable.Options(controls=...)`). The first step after a restore or
   `set_state` binds the restored rows with this Sim's controls, on every device and whatever point the state was
   saved at (after a step, between a write and the next step, or before the first step); the saved grid is kept. A
-  fork or load steps with the controls of the Sim it was made from.
+  fork or load steps with the controls of the Sim it was made from. `sim.reset(env_ids)` follows the same rule:
+  the reset rows go back to the grid of `ns.cable.Options` and step with this Sim's controls from their first step
+  after the reset.
 
 See also: the API pages [Sim](../api/sim.md), [State](../api/state.md), [load](../api/load.md),
 [reset](../api/reset.md) and [randomize](../api/randomize.md), and the [io operators](../operators/io.md).

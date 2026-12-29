@@ -1785,7 +1785,8 @@ class Sim:
         self._reset_hooks(ids)
 
     def _reset_hooks(self, ids):
-        """Tell every attached topic that rows ``ids`` were reset (each topic handle's ``reset_rows``).
+        """Tell every attached topic, and every frame owner of :attr:`_step_hooks`, that rows ``ids`` were reset
+        (each one's ``reset_rows``).
 
         Per-row values a topic keeps on the host, such as the path traced temporal history of the render topic,
         start again for those rows, as :meth:`clone` runs each handle's ``cloned``. Repeated ids are passed once,
@@ -1793,7 +1794,7 @@ class Sim:
         """
         _, first = np.unique(ids, return_index=True)
         rows = ids[np.sort(first)]
-        for solver in self._solvers.values():
+        for solver in (*self._solvers.values(), *self.__dict__.get("_step_hooks", ())):
             hook = getattr(solver, "reset_rows", None)
             if hook is not None:
                 hook(rows.copy())
