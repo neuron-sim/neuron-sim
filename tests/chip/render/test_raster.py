@@ -28,7 +28,7 @@ from tests.render.core.test_raster_bucket_chain import EPS, MOTION, check_slots,
 from tests.render.core.test_raster_bucket_chain import WORLD as RASTER_BUCKET_OCCLUSION_CHAIN_WORLD
 from tests.render.core.test_raster import OUTPUTS, loaded, scene
 from neuron_sim.render.core.render_mesh import make_render_mesh
-from neuron_sim.render.core.raster_setup.static import make_raster_tiles
+from neuron_sim.render.core.raster_setup.static import drawn_primitives, make_raster_tiles
 from neuron_sim.render.core.raster_setup import reference as setup
 from neuron_sim.render.core.raster import reference
 from neuron_sim.render.core.raster import reference as numpy_ref
@@ -427,7 +427,7 @@ def raster_reverse_declaration_check_buckets(frame, buckets):
     assert local.dtype == np.float32 and local.shape == (*ids.shape, 12)
     tiles = make_raster_tiles(frame.model)
     coef, valid = setup.coefficients(setup.transform(frame.model, frame.data))
-    expected = setup.bin(coef, valid, tiles)
+    expected = setup.bin(coef, valid & drawn_primitives(frame.model), tiles)
     np.testing.assert_array_equal(ids, expected.indices[0])
     np.testing.assert_array_equal(overflow, expected.overflow[0])
     np.testing.assert_array_equal(overflow, 0)

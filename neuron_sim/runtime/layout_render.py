@@ -1,7 +1,9 @@
 """Host layouts only. Raster depth is axial (-camera Z), normals are world-space.
 
 A frame has C-order index env * ncam + cam. A bin overflow keeps the
-nearest BIN_CAPACITY entries and records RASTER_OVERFLOW / raster_overflow.
+nearest BIN_CAPACITY entries and records RASTER_OVERFLOW / raster_overflow. Bins hold only the
+primitives the pixel stage draws (raster_setup.static.drawn_primitives): the tessellation
+triangles of curved geoms are neither binned nor counted.
 """
 
 from dataclasses import dataclass

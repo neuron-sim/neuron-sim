@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from neuron_sim.render.core.raster_setup.static import make_raster_tiles
+from neuron_sim.render.core.raster_setup.static import drawn_primitives, make_raster_tiles
 from neuron_sim.render.core.raster_setup import reference as numpy_ref
 from tests.render.core.test_raster_setup import execute
 from tests.render.core.test_raster import scene
@@ -102,7 +102,7 @@ def check_slots(actual, expected):
 
 def ordered(model, data):
     coef, valid = numpy_ref.coefficients(numpy_ref.transform(model, data))
-    return numpy_ref.bin(coef, valid, make_raster_tiles(model)).indices
+    return numpy_ref.bin(coef, valid & drawn_primitives(model), make_raster_tiles(model)).indices
 
 
 def check_tile(model, data, env, cam, tile, bucket):

@@ -308,6 +308,10 @@ is a way. The topic and guide pages give more detail.
   the Neuron runtime stops one launch after 30 s (`NRT_TIMEOUT`); a scene whose 8 environments alone take
   longer than 30 s still stops there. The lit frame of `ns.render.Options(lighting=True)` draws a batch in one
   launch.
+- A tile of the batch camera holds the nearest 128 triangles and planes reaching it. More set the environment's
+  `RASTER_OVERFLOW` flag, add the dropped count to its `raster_overflow` counter, and draw the tile again from
+  every primitive (slower, same image). Curved geoms (spheres, capsules, ellipsoids, cylinders) are intersected
+  exactly and do not count: their tessellation triangles are not binned.
 - Where two curved geoms (or a curved geom and a flat surface) are within float32 rounding of each other in
   depth, as at the seam of two touching capsules, the batch camera on the simulator or trainium may show the
   other one than the reference does: its ray intersections round differently. The test suite finds such pixels

@@ -12,7 +12,7 @@ import pytest
 from neuron_sim.render.core.raster import reference as kernel_raster
 from neuron_sim.render.core.raster.static import pixels
 from neuron_sim.render.core.raster_setup import reference
-from neuron_sim.render.core.raster_setup.static import make_raster_tiles
+from neuron_sim.render.core.raster_setup.static import drawn_primitives, make_raster_tiles
 from neuron_sim.runtime import loader
 from tests.render.core.test_raster import c_pixel
 from tests.support import compiled as compiled_support
@@ -439,7 +439,7 @@ def fixture(name, resolution, envs):
 def check_outputs(model, data, result):
     coef, valid = reference.coefficients(reference.transform(model, data))
     tiles = make_raster_tiles(model)
-    want = reference.bin(coef, valid, tiles)
+    want = reference.bin(coef, valid & drawn_primitives(model), tiles)
     ids, local, overflow, lengths = result
     np.testing.assert_array_equal(ids, want.indices)
     np.testing.assert_array_equal(overflow, want.overflow)
@@ -479,6 +479,37 @@ def test_segmented_tail():
     assert built.spans[-1][1] < built.segment_size
     assert [tile for start, size in built.spans for tile in range(start, start+size)] == list(range(32))
     check_outputs(model, data, built.simulate(data))
+
+
+@pytest.mark.simulator
+@pytest.mark.parametrize('max_batch', [7, 512])
+def test_curved_tessellation_is_not_binned(max_batch):
+    """Boxes between spheres, capsules, ellipsoids and cylinders: binning takes the boxes' triangles and the
+    plane only, packed into batches across the curved geoms' runs (``max_batch`` 7 cuts inside a box), keeping
+    primitive numbering, nearest-first order and the flat overflow (66 boxes face the camera with 132 triangles
+    over the one tile, with the plane 5 more than a bucket holds)."""
+    from neuron_sim.render.core.raster_setup import kernel
+    from neuron_sim.render.core.render_mesh import make_render_mesh
+
+    curved = ('<geom type="sphere" size=".3" pos="0 0 {z}"/>', '<geom type="capsule" size=".2 .3" pos="0 0 {z}"/>',
+              '<geom type="ellipsoid" size=".3 .2 .1" pos="0 0 {z}"/>', '<geom type="cylinder" size=".2 .3" pos="0 0 {z}"/>')
+    world = '<geom type="plane" size="0 0 .1" pos="0 0 -1"/>'
+    for index in range(66):
+        world += f'<geom type="box" size=".9 .9 .001" pos="0 0 {.02 * index:.2f}"/>'
+        if index % 6 == 0:
+            world += curved[index // 6 % 4].format(z=f'{.02 * index + .01:.2f}')
+    source = mujoco.MjModel.from_xml_string(
+        f'<mujoco><worldbody><camera pos="0 0 3"/>{world}</worldbody></mujoco>')
+    model, data = fixture(source, (8, 8), 2)
+    drawn = drawn_primitives(model)
+    mesh = make_render_mesh(model)
+    assert drawn.sum() == 66 * 12 + 1 and mesh.ntri > drawn.sum() + 11 * 64
+    built = kernel.build(model, max_batch=max_batch)
+    assert built.batch_size == min(max_batch, 66 * 12)
+    result = built.simulate(data)
+    check_outputs(model, data, result)
+    ids, _, overflow, _ = result
+    assert (overflow == 66 * 2 + 1 - 128).all() and drawn[ids[ids >= 0]].all()
 
 
 @pytest.mark.simulator
@@ -541,7 +572,8 @@ def test_composed_consumer(compiled, tmp_path):
     assert 0 < batch <= 512 and size == 7 and cx.peak <= _conv.CAPACITY
     probe = consumer_kernel(cx, base, persistent, (visits.slot, head.slot))
     actual_visits, actual_head = execute(probe, next(base.batches(data)), compiled, tmp_path)
-    expected = reference.bin(*reference.coefficients(reference.transform(model, data)), make_raster_tiles(model))
+    coef, valid = reference.coefficients(reference.transform(model, data))
+    expected = reference.bin(coef, valid & drawn_primitives(model), make_raster_tiles(model))
     np.testing.assert_array_equal(actual_visits, 1.)
     np.testing.assert_array_equal(actual_head[0, 0, :, 0], expected.indices[0, 0, :, 0])
 
@@ -621,7 +653,7 @@ def camera_probe(model, data, directions, compiled, folder, **limits):
     ids, values, hits = (out[:data.nenv, 0].reshape(data.nenv, len(directions), capacity, -1) for out in actual[:3])
     ids, hits = ids[..., 0], hits[..., 0]
     coef, mask = reference.coefficients(reference.transform(model, data))
-    buckets = reference.bin(coef, mask, make_raster_tiles(model))
+    buckets = reference.bin(coef, mask & drawn_primitives(model), make_raster_tiles(model))
     np.testing.assert_array_equal(ids, buckets.indices[:, 0])
     np.testing.assert_array_equal(actual[3][:data.nenv, 0, :, 0], (ids >= 0).sum(axis=-1))
     np.testing.assert_array_equal(actual[3][:data.nenv, 0, :, 1], buckets.overflow[:, 0])

@@ -18,6 +18,11 @@ release is made.
   capsules, ellipsoids, cylinders) when no ray of the tile passes within a geom's bounding sphere: a run-time
   branch around the batch's intersection and shading. The quick start's frame runs 48 Vector instructions per
   pixel when no branch is taken, from 61; images are unchanged.
+- The raster bins only the primitives it draws as triangles or planes: the tessellation triangles of curved
+  geoms (spheres, capsules, ellipsoids, cylinders), which the pixel stage intersects exactly, no longer take a
+  tile's bucket slots. `raster_overflow` (`overflow_count`) and `RASTER_OVERFLOW` now count only those
+  primitives, on every device and with `clip`; a scene of curved geoms alone never overflows. Images are
+  unchanged. The quick start's frame runs 37 Vector instructions per pixel when no branch is taken, from 48.
 - `ns.GymBatch` takes `decimation=K` (default 1): one `step` writes the action once and makes `sim.step(K)`, so
   `ns.substeps(K)` can run the whole control interval as one device program; rewards, `elapsed_steps` and
   `max_episode_steps` count decisions. It takes `reset_policy=` (any `ns.reset` policy), used on explicit and

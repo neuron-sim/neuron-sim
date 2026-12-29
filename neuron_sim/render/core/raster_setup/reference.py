@@ -110,6 +110,9 @@ def _center_key(depth_row, origin, center):
 def bin(coef, mask, tiles):
     """Conservatively bin all frames together; only tiles/slots have loops.
 
+    ``mask`` selects the primitives to bin: the raster passes ``coefficients``' mask and
+    ``static.drawn_primitives``, so curved geoms' tessellation neither takes slots nor overflows.
+
     Return int32 indices (E,C,ntile,BIN_CAPACITY), discarded candidate counts
     (E,C,ntile), and per-environment RASTER_OVERFLOW bits. Padding is -1.
     Keep largest centre inverse depths, ties by lowest primitive index; no

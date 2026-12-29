@@ -47,9 +47,10 @@ def test_quick_start_frame_cost():
     model = hand((320, 240))._model.cast(np.float32)
     leaf = raster.build(model)
     pixels = 320 * 240
-    assert leaf.instructions['Vector'] / pixels <= 140
+    assert leaf.instructions['Vector'] / pixels <= 130
     # A tile whose frames did not overflow and see no curved geom near its rays skips the run-time branches.
-    assert (leaf.instructions['Vector'] - leaf.branched['Vector']) / pixels <= 50
+    # Binning takes the 1,191 flat triangles and the plane only (raster_setup.static.drawn_primitives).
+    assert (leaf.instructions['Vector'] - leaf.branched['Vector']) / pixels <= 38
     ops = _ops(model, leaf)
     replays = [instruction for instruction in ops if instruction[0] == 'when']
     assert replays and all(any(op == 'outer' for op, *_ in body) for *_, body in replays)
