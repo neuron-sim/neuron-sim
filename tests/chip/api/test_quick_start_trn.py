@@ -60,6 +60,11 @@ def test_the_quick_start_runs_on_trainium_with_its_camera():
     rgb = camera.render()["rgb"]
     assert rgb.shape == (16, 240, 320, 3) and rgb.dtype == np.uint8
     chip = sim.query("batch_camera")
+    # The frame is one launch, which the runtime stops at 30 s (NRT_TIMEOUT): 142 s before the batch camera drew
+    # only the Sim's rows and looked normals up by one-hot products, 5.4 s after (r2 chip day, 2026-12-29).
+    _, record = batch_camera.run(sim._model, sim._data, device='trn')
+    assert [launch['kernel'] for launch in record['launches']] == ['batch_camera']
+    assert record['launches'][0]['seconds'] < 15.0
 
     # The reference batch camera draws the same poses: the camera kernel has no side limit (it was 256 pixels).
     poses = sim.read("geom_xpos", "geom_xmat", "cam_xpos", "cam_xmat", "light_xdir", "flags", "overflow_count")

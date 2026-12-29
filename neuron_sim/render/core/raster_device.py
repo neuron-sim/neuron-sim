@@ -22,7 +22,14 @@ OPERATOR = Operator(
 )
 
 
-def build(model, leaf, counters):
+def build(model, leaf, counters, rows=128):
+    """One executable for a 128-row batch that draws its first ``rows`` rows (whole packs of ``leaf.frames``).
+
+    The batch's other rows are padding: their images are not drawn and their flags and counters are copied
+    through. A Sim of fewer than 128 environments passes its size, so it pays for its own rows only.
+    """
+    if type(rows) is not int or not 0 < rows <= 128:
+        raise ValueError(f'rows must be an int in 1..128, got {rows!r}')
     height, width = _hw(model)
     cameras = model.ncam
     frames = leaf.frames
@@ -41,6 +48,8 @@ def build(model, leaf, counters):
                        for tile, mask in enumerate(leaf.tiles.valid.reshape(-1, TILE_ROWS, TILE_COLS)))
     tiles = len(rectangles)
     pixels = cameras * height * width
+    passes = min(-(-rows // frames), 128 // frames)
+    partial = passes < 128 // frames
 
     @nki.jit
     def kernel(flags, counts, cam_pos, cam_mat, geom_pos=None, geom_mat=None, light=None):
@@ -50,10 +59,14 @@ def build(model, leaf, counters):
                  for channels, dtype in ((1, nl.float32), (1, nl.int32), (3, nl.float32), (3, nl.float32))]
         out_flags = nl.ndarray(flags.shape, nl.int32, buffer=nl.shared_hbm)
         out_counts = nl.ndarray(counts.shape, nl.int32, buffer=nl.shared_hbm)
-        if column:
-            nisa.dma_copy(dst=out_counts[:, :column], src=counts[:, :column])
-        if column + 1 < counters:
-            nisa.dma_copy(dst=out_counts[:, column+1:], src=counts[:, column+1:])
+        if partial:
+            nisa.dma_copy(dst=out_flags, src=flags)
+            nisa.dma_copy(dst=out_counts, src=counts)
+        else:
+            if column:
+                nisa.dma_copy(dst=out_counts[:, :column], src=counts[:, :column])
+            if column + 1 < counters:
+                nisa.dma_copy(dst=out_counts[:, column+1:], src=counts[:, column+1:])
         constants = [nl.shared_constant(value) for value in tables]
 
         def render(batch):
@@ -111,10 +124,13 @@ def build(model, leaf, counters):
                 view = dest.ap([[dest.shape[1], frames], [1, 1]], offset=offset, scalar_offset=start, indirect_dim=0)
                 nisa.dma_copy(dst=view, src=source.reshape(view.shape))
 
-        nl.fori_loop(0, 128 // frames, render, unroll=False)
+        nl.fori_loop(0, passes, render, unroll=False)
         return (*dense, out_flags, out_counts)
 
     instructions = dict(leaf.instructions)
-    instructions['DMA'] += len(names) + 4 * tiles + 8 + int(column > 0) + int(column + 1 < counters)
-    return _conv.Kernel(leaf.segment, leaf.reads, leaf.writes, 1, instructions, leaf.sbuf_peak, kernel,
-                        inputs, types, input_names=names)
+    instructions['DMA'] += (len(names) + 4 * tiles + 8 +
+                            (2 if partial else int(column > 0) + int(column + 1 < counters)))
+    result = _conv.Kernel(leaf.segment, leaf.reads, leaf.writes, 1, instructions, leaf.sbuf_peak, kernel,
+                          inputs, types, input_names=names)
+    result.passes = passes
+    return result

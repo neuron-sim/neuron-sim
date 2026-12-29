@@ -1,5 +1,6 @@
 """Blocking trn2 launches. Only explicit state access crosses the HBM boundary."""
 
+import inspect
 import os
 import sys
 from collections import Counter
@@ -673,6 +674,12 @@ def _ray_launch(model, data, module, launches, transfers):
         _launch(model, data, module.build_resident(model, width), launches, transfers)
 
 
+def _live_rows(data):
+    """Environment rows of the fullest 128-row batch of the Sim ``data`` belongs to (all its shards share one
+    build, so a shard counts the whole Sim)."""
+    return min(_ROWS, getattr(data, 'global_size', 0) or data.nenv)
+
+
 def _resident_launch(program, data, launches, transfers):
     from neuron_sim.runtime import resident_plan as resident
 
@@ -780,7 +787,9 @@ def _dispatch(model, data, segment, launches, transfers, parents=()):
     if segment == 'raster':
         if data.nenv and model.ncam:
             counters = data.fields['overflow_count'][0][0]
-            kernel = model.cache((__name__, segment, counters), lambda: module.build_resident(model, counters))
+            rows = _live_rows(data)
+            kernel = model.cache((__name__, segment, counters, rows),
+                                 lambda: module.build_resident(model, counters, rows))
             _launch(model, data, kernel, launches, transfers)
         return
     if segment == 'ray':
@@ -790,13 +799,17 @@ def _dispatch(model, data, segment, launches, transfers, parents=()):
             raise TypeError(f'{segment}: expected resident DeviceData')
         from neuron_sim.runtime import resident_plan as _resident_plan
 
+        # A builder that takes ``rows`` draws only a batch's environment rows (the batch camera): a Sim of
+        # fewer than 128 environments does not pay for the padding rows.
+        rows = _live_rows(data) if 'rows' in inspect.signature(builder).parameters else None
+
         def build_program():
-            plan = builder(model, G=1)
+            plan = builder(model, G=1) if rows is None else builder(model, G=1, rows=rows)
             if not isinstance(plan, _resident_plan.Plan):
                 raise TypeError(f'{segment}: build_resident must return a resident Plan')
             return _resident_plan.build(model, plan)
 
-        program = model.cache((__name__, segment, 'resident', builder), build_program)
+        program = model.cache((__name__, segment, 'resident', builder, rows), build_program)
         _stage_inputs(data, program.specs.keys() - program.slots.keys(), transfers)
         return _resident_launch(program, data, launches, transfers)
     kernel = model.cache(build_key(segment, group), lambda: module.build(model, G=group))

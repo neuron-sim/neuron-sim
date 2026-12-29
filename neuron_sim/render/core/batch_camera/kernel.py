@@ -90,14 +90,14 @@ def _scene(m, G):
     return model
 
 
-def build_resident(m, G=1):
-    """One device-loop raster executable per physical 128-row batch."""
+def build_resident(m, G=1, rows=128):
+    """One device-loop raster executable per physical 128-row batch, drawing its first ``rows`` rows."""
     from neuron_sim.runtime.resident_plan import Plan, Stage
 
     model = _scene(m, G)
     if not model.ncam:
         return Plan({}, {}, (), {})
-    kernel = raster.build_resident(model, _counter_count(model))
+    kernel = raster.build_resident(model, _counter_count(model), rows)
     kernel.segment = BINDING.segment
     inputs = {name: name for name in kernel.input_names}
     outputs = {name: 'frame_' + name for name in kernel.writes}

@@ -189,6 +189,14 @@ release is made.
 
 ### Fixed
 
+- On `"trainium"` the quick start's camera (`camera.render()` of the page's (320, 240) camera, 16 environments)
+  stopped after 30 s with `NRT_TIMEOUT` (a 142 s launch, not a hang): the batch camera's launch drew all 128 rows
+  of the batch, and every 128-pixel tile picked its flat primitive's normal with one masked copy per primitive
+  (1,191 in the hand) and drew every flat primitive again for an overflow replay. The launch now draws only the
+  Sim's environment rows (2 packs of 8 for 16 environments), looks the normal up with one-hot products on the
+  Tensor engine, and runs the replay as a run-time branch taken only when one of the tile's frames overflowed:
+  the frame takes 5.4 s on a trn2 chip (Vector instructions per pixel 349 to 137, about 75 when no tile
+  overflows); images are unchanged. Large batches can still exceed the limit (known limits, Rendering).
 - The streamed MPM step (`mpm_stream_rows`) did not compile for trn2: its block loops ran inside one
   `nl.no_reorder()` region, where neuronx-cc refuses a runtime loop. Each straight run between the loops and each
   block is now its own ordered region; the simulator results are the same bits.
