@@ -133,6 +133,8 @@ def verify_step(schedule, run, report, durations):
         kernels.append(kernel)
     for width in OBSERVATION_WIDTHS.values():
         recorder.transfer('out', BATCH * width * np.dtype(np.float32).itemsize)
+    # GymBatch reads the diagnostic flags (one int32 per environment) with the fields, for info['bad_state'].
+    recorder.transfer('out', BATCH * np.dtype(np.int32).itemsize)
     require(report == recorder.report(), 'invalid chip accounting')
     return resolve_route(schedule, run, kernels)
 

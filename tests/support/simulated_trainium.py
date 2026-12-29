@@ -4,7 +4,10 @@
 that stand for device tensors, and every launch (a step segment, a resident program leaf, a standalone operator
 kernel) runs the kernel in the NKI simulator on the arrays the launch passes. Everything else is the trainium code
 itself: placement, the resident batch, its tensor swaps, spare and workspace storage, ``sim.read`` and
-``sim.write``. So a test can step a ``device="trainium"`` Sim and check what the trainium path does with the
+``sim.write``, and the standalone launch (``executor._launch_on_device``: its compile cache, uploads, size checks
+and downloads). The stand-in compile names the program's inputs as the chip compile does: by the tensor parameters
+of the kernel function, bound to the kernel's input ports by ``device._input_ports``, so a kernel whose ports do not
+name its inputs fails here as on the chip. So a test can step a ``device="trainium"`` Sim and check what the trainium path does with the
 resident batch (which tensors it reads and writes) and that its results match the simulator. It is not a chip
 run: the compiler and the NeuronCore are left out, and the numbers are those of the NKI simulator.
 
@@ -72,11 +75,6 @@ class Runtime:
         self.operators = 0
         self.allocated = 0
 
-    def launch(self, kernel, args):
-        """A standalone operator launch (``executor._launch_on_device``), run in the NKI simulator."""
-        self.operators += 1
-        return simulate(kernel, args)
-
     def from_numpy(self, array, name, core_id=0):
         return Tensor(np.array(array), name)
 
@@ -98,14 +96,13 @@ class Runtime:
         return 1
 
     def execute(self, model_ref, inputs, outputs):
+        """Run the program: its input keys in the order of the kernel's tensors, its output keys in output order."""
         kernel = model_ref.kernel
         self.executed.append(kernel.segment)
-        names = kernel.reads if kernel.input_names is None else kernel.input_names
-        args = [inputs[name].values.reshape(shape).astype(dtype, copy=False)
-                for name, shape, dtype in zip(names, kernel.shapes, kernel.dtypes, strict=True)]
-        writes = kernel.writes if kernel.output_names is None else kernel.output_names
-        for name, value in zip(writes, _outputs(simulate(kernel, args)), strict=True):
-            target = outputs[name].values
+        args = [inputs[key].values.reshape(shape).astype(dtype, copy=False)
+                for key, shape, dtype in zip(model_ref.inputs, kernel.shapes, kernel.dtypes, strict=True)]
+        for key, value in zip(model_ref.outputs, _outputs(simulate(kernel, args)), strict=True):
+            target = outputs[key].values
             target[...] = np.asarray(value).reshape(target.shape)
 
 
@@ -114,20 +111,37 @@ def _info(array):
     return SimpleNamespace(shape=array.shape, size=array.nbytes, dtype=array.dtype)
 
 
+def _tensors(kernel, args):
+    """The tensor parameters of the kernel function bound to ``args``, as the chip compile traces them
+    (``device._compile_neff``)."""
+    import sys
+
+    from nki._standalone.execute import _resolve_framework_and_get_kernel_frontend
+    from nki.compiler.driver import _tensor_inputs
+
+    jit, _ = _resolve_framework_and_get_kernel_frontend(kernel.function, sys._getframe(1), *args)
+    return tuple(_tensor_inputs(jit._bind_args(args, {})))
+
+
 def _compile(kernel):
-    """The executable of ``kernel``: its ports by name, their sizes from one simulated launch on zeros."""
+    """The executable of ``kernel``: its inputs keyed by the kernel function's tensor parameters and bound to the
+    input ports by ``device._input_ports`` (the chip compile's check), its outputs by port name; their sizes, shapes
+    and return form from one simulated launch on zeros."""
     from neuron_sim.runtime import device as _device
 
-    reads = kernel.reads if kernel.input_names is None else kernel.input_names
     writes = kernel.writes if kernel.output_names is None else kernel.output_names
     zeros = [np.zeros(shape, dtype) for shape, dtype in zip(kernel.shapes, kernel.dtypes, strict=True)]
-    result = _outputs(simulate(kernel, zeros))
+    tensors = _tensors(kernel, zeros)
+    sources = _device._input_ports(kernel, tensors)
+    returned = simulate(kernel, zeros)
+    result = _outputs(returned)
     executable = SimpleNamespace(
-        model_ref=SimpleNamespace(kernel=kernel),
-        input_tensors_info={name: _info(value) for name, value in zip(reads, zeros, strict=True)},
+        model_ref=SimpleNamespace(kernel=kernel, inputs=tensors, outputs=tuple(writes)),
+        input_tensors_info={key: _info(value) for key, value in zip(tensors, zeros, strict=True)},
         output_tensors_info={name: _info(value) for name, value in zip(writes, result, strict=True)})
-    return _device._Executable((executable, {name: name for name in reads}, {name: name for name in writes}),
-                               kernel)
+    shapes = {name: np.shape(value) for name, value in zip(writes, result, strict=True)}
+    return _device._Executable((executable, sources, {name: name for name in writes}), kernel, shapes,
+                               isinstance(returned, tuple), sources.values())
 
 
 def _compile_leaf(step, specs):
@@ -138,7 +152,10 @@ def _compile_leaf(step, specs):
         return {port: SimpleNamespace(shape=specs[value].stored_shape, size=specs[value].size, dtype=specs[value].dtype)
                 for port, value in names.items()}
 
-    executable = SimpleNamespace(model_ref=SimpleNamespace(kernel=step.kernel), input_tensors_info=ports(step.inputs),
+    kernel = step.kernel
+    model_ref = SimpleNamespace(kernel=kernel, inputs=kernel.reads if kernel.input_names is None else kernel.input_names,
+                                outputs=kernel.writes if kernel.output_names is None else kernel.output_names)
+    executable = SimpleNamespace(model_ref=model_ref, input_tensors_info=ports(step.inputs),
                                  output_tensors_info=ports(step.outputs))
     return executable, {name: name for name in step.inputs}, {name: name for name in step.outputs}
 
@@ -158,6 +175,18 @@ def trainium():
     from neuron_sim.runtime import resident_plan as _resident_plan
 
     runtime = Runtime()
+    standalone = executor._launch_on_device
+
+    def launch(kernel, args):
+        """A standalone operator launch: the trainium launch itself, its program run in the NKI simulator
+        (counted in ``operators``, not in ``executed``)."""
+        runtime.operators += 1
+        resident = len(runtime.executed)
+        try:
+            return standalone(kernel, args)
+        finally:
+            del runtime.executed[resident:]
+
     with TemporaryDirectory() as folder, ExitStack() as stack:
         node = Path(folder) / 'neuron0'
         node.touch()
@@ -166,6 +195,6 @@ def trainium():
                 (_device, 'topology', lambda: dict(lnc=1, visible=1, cores_per_chip=8)),
                 (_device, '_compile', _compile), (_device, '_compile_neff', _no_toolchain),
                 (_resident_plan, '_compile', _compile_leaf),
-                (executor, '_launch_on_device', runtime.launch), (launcher, '_recorder', None)):
+                (executor, '_launch_on_device', launch), (executor, '_COMPILED', {}), (launcher, '_recorder', None)):
             stack.enter_context(mock.patch.object(target, name, value))
         yield runtime

@@ -12,7 +12,7 @@ from neuron_sim.runtime import conv
 from neuron_sim.pbd.core.pbd_correction_gather import emit_count, emit_row_scale
 from neuron_sim.pbd.core.pbd_velocity_recovery import kernel as pbd_velocity_recovery
 from neuron_sim.primitives.vector_math.kernel import emit_cross, emit_dot3
-from neuron_sim.primitives.prim_recip import emit_div, emit_recip
+from neuron_sim.primitives.prim_recip import emit_div_rounded, emit_recip
 from neuron_sim.primitives.prim_rsqrt import emit_rsqrt
 from neuron_sim.types import Binding
 
@@ -129,7 +129,10 @@ def _project(cx, triangles, weights, area, gradients, masses, lower, alpha):
     cx.release(penalty)
     numerator = cx.select(responsive, residual, 0.)
     cx.release(residual)
-    delta = emit_div(cx, numerator, safe)
+    # The float32 quotient, as the reference divides: the chip's ``a * (1 / b)`` can sit an ulp off even an exact
+    # quotient, and a change that lands an ulp above ``-multiplier`` misses the clamp below, so a face the reference
+    # releases to exactly zero would keep a multiplier of an ulp of its old one.
+    delta = emit_div_rounded(cx, numerator, safe)
     cx.release(numerator)
     cx.release(safe)
     # Every face with a response counts, binding or not; a face's change is scaled by the reciprocal of the largest
