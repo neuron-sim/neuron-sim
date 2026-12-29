@@ -2,6 +2,7 @@
 
 from contextlib import nullcontext
 from dataclasses import replace
+from inspect import signature
 from unittest.mock import patch
 
 import numpy as np
@@ -46,7 +47,9 @@ def backend(request, tmp_path_factory):
             return original(program, *args)
         key = program.segment, program.shapes
         folder = builds.get(key) or tmp_path_factory.mktemp(program.segment)
-        physical = replace(program, reads=program.input_names or program.reads)
+        # the compiled program names its input files after the kernel function's parameters (the cloth leaves
+        # take arg0, arg1, ...; their input_names are the ports), and _launch writes a repeat launch's inputs there
+        physical = replace(program, reads=tuple(signature(program.function).parameters)[:len(args)])
         return _launch(builds, key, physical, args, folder)
 
     if request.param == 'reference':
