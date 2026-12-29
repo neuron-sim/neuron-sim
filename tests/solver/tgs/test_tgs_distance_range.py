@@ -319,8 +319,9 @@ def _compiled(kernel, fields, expected, tmp_path, monkeypatch):
             assert output.dtype == (np.int32 if name in ('side', 'active') else np.float32)
         batches.append(outputs)
     assert len(batches) == (count + 127) // 128
-    return tuple(np.concatenate(parts)[:count].reshape(target.shape)
-                 for parts, target in zip(zip(*batches, strict=True), expected, strict=True))
+    # the outputs by name, as the NKI tier returns them (the 'accumulated' case reads actual.impulse)
+    return type(expected)._make(np.concatenate(parts)[:count].reshape(target.shape)
+                                for parts, target in zip(zip(*batches, strict=True), expected, strict=True))
 
 
 def _check(case, fields, actual, expected):

@@ -579,13 +579,22 @@ def test_cable_scene_runs_on_the_simulator(name):
             assert np.isfinite(value).all(), key
 
 
+def _not_compiled(kernel):
+    raise AssertionError(f'{kernel.segment}: the in-memory runtime compiles nothing')
+
+
 @pytest.fixture
 def trainium(monkeypatch, tmp_path):
     """Route device.py to the in-memory runtime of tests/runtime: a trainium Sim is placed and read there, and
-    nothing is launched."""
+    nothing is compiled or launched, whether or not the Neuron toolchain is installed. A resident program bound
+    at attach (the MPM step, ``step_mpm._bind_resident``) gets the executable of
+    ``tests.support.simulated_trainium``, its ports sized as the program values; a standalone kernel compile
+    fails the test."""
     from neuron_sim.runtime import device as _device
     from neuron_sim.runtime import launcher
+    from neuron_sim.runtime import resident_plan as _resident_plan
     from tests.runtime.test_device_envs_per_partition import Runtime
+    from tests.support.simulated_trainium import _compile_leaf
 
     node = tmp_path / 'neuron0'
     node.touch()
@@ -593,6 +602,8 @@ def trainium(monkeypatch, tmp_path):
     monkeypatch.setattr(_device, '_DEVICE', node)
     monkeypatch.setattr(_device, '_runtime', lambda: (runtime, runtime))
     monkeypatch.setattr(_device, 'topology', lambda: dict(lnc=1, visible=2, cores_per_chip=8))
+    monkeypatch.setattr(_device, '_compile', _not_compiled)
+    monkeypatch.setattr(_resident_plan, '_compile', _compile_leaf)
     monkeypatch.setattr(launcher, '_recorder', None)
     return runtime
 
@@ -614,8 +625,6 @@ def test_trainium_layout(name, trainium):
     from neuron_sim.runtime import launcher
 
     scene = SCENES[name]
-    if 'mpm' in scene.fields:
-        pytest.importorskip('neuronxcc', reason='a trainium MPM frame is placed with the compiler')
     sim = build(scene, 'trn')
     values = read(sim, scene.fields)
     assert values.keys() == {(topic, field) for topic, names in scene.fields.items() for field in names}
@@ -623,7 +632,10 @@ def test_trainium_layout(name, trainium):
     if 'cloth_applied_force' in scene.fields.get('cloth', ()):
         item = _item(sim, 'cloth_step_entry')
         assert 'cloth_applied_force' in item.binding.reads and item.implementation.build_resident is not None
-        program = launcher._resident_kernel(sim._model, sim._data, item.binding)
+        # as the step builds it (launcher._resident_steps): through the port view, which maps the qualified cloth
+        # fields of a scene whose other topic has fields of the same names (mpm_cloth_exchange)
+        view = launcher.port_view(sim._model, sim._data, item.binding)
+        program = launcher._resident_kernel(sim._model, view, item.binding)
         assert program.commits['cloth_applied_force'] == 'next_cloth_applied_force'
     if 'cable_node_temperature' in scene.fields.get('cable', ()):
         handle = sim.solver('cable')
@@ -635,6 +647,48 @@ def test_trainium_layout(name, trainium):
         kernel = launcher._kernel(sim._model, item.binding)
         stored = attach.field(sim, 'fem', 'position')
         assert kernel.shapes == ((128, 3 * sim._data.fields[stored][0][0]),)
+
+
+def _toolchain_installed(monkeypatch):
+    """Stand in for neuronx-cc and nrtpy installed (a chip box): both import, and any use of them fails."""
+    import importlib.machinery
+    import sys
+    import types
+
+    from neuron_sim.runtime import device as _device
+
+    class Unusable(types.ModuleType):
+        def __getattr__(self, name):
+            raise AssertionError(f'{self.__name__}.{name}: the stubbed trainium reached the Neuron toolchain')
+
+    def compile_neff(kernel, folder):
+        raise AssertionError(f'{kernel.segment}: the stubbed trainium reached the Neuron compiler')
+
+    for name in ('neuronxcc', 'nrtpy'):
+        module = Unusable(name)
+        module.__spec__ = importlib.machinery.ModuleSpec(name, None)
+        monkeypatch.setitem(sys.modules, name, module)
+    monkeypatch.setattr(_device, '_compile_neff', compile_neff)
+
+
+@pytest.mark.simulator
+@pytest.mark.parametrize('name', ['mpm_cable_exchange', 'mpm_cloth_exchange'])
+def test_trainium_layout_with_toolchain_installed(name, trainium, monkeypatch):
+    """Chip day r2: with neuronx-cc and nrtpy installed an MPM scene attached through the real compiler, and the
+    in-memory runtime had no ``NrtpyModel`` to load its NEFF. The resident MPM program bound at attach goes through
+    the stub on every machine: with the toolchain present (and unusable) the scene attaches as without it, on the
+    in-memory runtime and on ``tests.support.simulated_trainium``."""
+    import importlib.util
+
+    from tests.support.simulated_trainium import trainium as simulated
+
+    _toolchain_installed(monkeypatch)
+    assert importlib.util.find_spec('neuronxcc') and importlib.util.find_spec('nrtpy')
+    scene = SCENES[name]
+    assert read(build(scene, 'trn'), scene.fields)
+    with simulated() as runtime:
+        assert read(build(scene, 'trn'), scene.fields)
+    assert not runtime.executed and not runtime.operators
 
 
 @pytest.mark.simulator
