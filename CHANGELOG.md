@@ -9,6 +9,12 @@ release is made.
 
 ## [Unreleased]
 
+### Added
+
+- `prim_rsqrt.emit_rsqrt_rounded`: the correctly rounded float32 `1 / sqrt(x)`, the same bits on `"simulator"` and
+  `"trainium"` (122 Vector and 2 GpSimd instructions). `emit_rsqrt(exact=True)` stays as it was: within an ulp of
+  it, 13% of inputs an ulp off on trn2 and about a quarter on the simulator.
+
 ### Changed
 
 - The cloth-rigid link (`attach=` on a cloth) on `"trainium"` is measured on a chip: sheets of 12 x 12, 32 x 32 and
@@ -208,6 +214,12 @@ release is made.
 
 ### Fixed
 
+- Divisions through `prim_recip.emit_div_rounded` (capsule-capsule contact, `joint_state_delta`, sensor clock tick
+  times, PBD frame history, face orientation and compliance switch, `drive_dc_bus`, `drive_power_window`, cable
+  remesh and batch-state transfer weights, cable viscoelastic `dt / relaxation_time`) now give
+  float32 division's quotient bit for bit with NumPy on `"simulator"` and `"trainium"`, every sign, zero,
+  subnormal, infinite and overflowing case included (a NaN's sign and payload aside); the residual correction it
+  replaces was an ulp off for 12% of random quotients on trn2.
 - On `"trainium"` a step with a host stage (an actuation drive chain or PD law, a sensor term, a PGS, TGS or NoSlip
   variant, a sleep hook) takes 11 to 46 ms after its first step on a trn2 chip (median per test file), was 1.6 to
   1.9 s (up to 37 s for TGS variants): the stage's operators build a new kernel function on every call, and the
