@@ -11,6 +11,9 @@ release is made.
 
 ### Changed
 
+- The cloth-rigid link (`attach=` on a cloth) on `"trainium"` is measured on a chip: sheets of 12 x 12, 32 x 32 and
+  64 x 64 vertices with a seam and of 5 x 5, 21 x 21 and 63 x 63 without one step as on cpu
+  (`docs/known-limits.md`).
 - `ns.GymBatch` takes `decimation=K` (default 1): one `step` writes the action once and makes `sim.step(K)`, so
   `ns.substeps(K)` can run the whole control interval as one device program; rewards, `elapsed_steps` and
   `max_episode_steps` count decisions. It takes `reset_policy=` (any `ns.reset` policy), used on explicit and
@@ -193,6 +196,9 @@ release is made.
   face orientation, sensor clock tick times) now give float32 division's quotient bit for bit with NumPy on
   `"simulator"` and `"trainium"`, every sign, zero, subnormal, infinite and overflowing case included (a NaN's
   sign and payload aside); the residual correction it replaces was an ulp off for 12% of random quotients on trn2.
+- `pbd_compliance_switch` on `"trainium"` now divides with the float32 quotient: correctly rounded reciprocal,
+  exact residual and one correction. The table reciprocal left the warm-start time ratio an ulp or two off, so
+  the committed seed missed the step state's exact check (`ValueError: incorrect multiplier seed`).
 - On `"trainium"` the cloth program and the cloth couplings compile again, with the same bits as the simulator:
   the cloth gather read its source as (rows, width), which neuronx-cc 2.29 refuses for more than 22 rows
   (`ISA validation failed: PoolBufferLoad`), and kernels embedded read-only constant tables, which the trn2 trace

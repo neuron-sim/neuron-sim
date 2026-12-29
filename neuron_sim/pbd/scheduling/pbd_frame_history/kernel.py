@@ -110,10 +110,11 @@ def _divide(cx, numerator, denominator):
     simulator's is correctly rounded. A frame can be ill-conditioned: a half seed that shrinks a free rigid row to
     about 1e-3 of its length before the sweeps take its direction turns each rounding there into a rotation of the
     pair. With the table quotient the chip landed 2.2 single-value bounds from the float32 reference where the
-    simulator landed 0.6; the correctly rounded reciprocal and one residual correction give the reference's quotient,
-    so the chip rounds as the reference does.
+    simulator landed 0.6. ``emit_div_rounded`` gives float32 division's quotient on every device, so the chip
+    rounds as the reference does (the residual correction it replaced, with a rounded residual, was still an ulp off
+    near rounding midpoints).
     """
-    return emit_div_rounded(cx, numerator, denominator, exact=True)
+    return emit_div_rounded(cx, numerator, denominator)
 
 
 def _project(cx, edge, pair, dynamic, scale, dt2, old_count, sweep):

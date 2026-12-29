@@ -160,9 +160,16 @@ def _compile_leaf(step, specs):
     return executable, {name: name for name in step.inputs}, {name: name for name in step.outputs}
 
 
+def _no_toolchain(kernel, folder):
+    """In place of ``device._compile_neff``: the in-memory runtime never reaches the compiler, so a run is the same
+    on a machine with neuronx-cc and nrtpy installed (a chip box) as on one without."""
+    raise AssertionError(f'{kernel.segment}: the simulated trainium reached the Neuron compiler')
+
+
 @contextmanager
 def trainium():
-    """Within the block ``device="trainium"`` runs on the in-memory runtime; yields the :class:`Runtime`."""
+    """Within the block ``device="trainium"`` runs on the in-memory runtime; yields the :class:`Runtime`. Nothing
+    reaches the Neuron toolchain, installed or not."""
     from neuron_sim.runtime import device as _device
     from neuron_sim.runtime import executor, launcher
     from neuron_sim.runtime import resident_plan as _resident_plan
@@ -186,7 +193,8 @@ def trainium():
         for target, name, value in (
                 (_device, '_DEVICE', node), (_device, '_runtime', lambda: (runtime, runtime)),
                 (_device, 'topology', lambda: dict(lnc=1, visible=1, cores_per_chip=8)),
-                (_device, '_compile', _compile), (_resident_plan, '_compile', _compile_leaf),
+                (_device, '_compile', _compile), (_device, '_compile_neff', _no_toolchain),
+                (_resident_plan, '_compile', _compile_leaf),
                 (executor, '_launch_on_device', launch), (executor, '_COMPILED', {}), (launcher, '_recorder', None)):
             stack.enter_context(mock.patch.object(target, name, value))
         yield runtime

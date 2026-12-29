@@ -12,7 +12,7 @@ from neuron_sim.runtime import conv
 from neuron_sim.pbd.core.pbd_correction_gather import emit_count, emit_row_scale
 from neuron_sim.pbd.core.pbd_velocity_recovery import kernel as pbd_velocity_recovery
 from neuron_sim.pbd.core.pbd_distance.kernel import _normalize
-from neuron_sim.primitives.prim_recip import emit_div
+from neuron_sim.primitives.prim_recip import emit_div_rounded
 from neuron_sim.types import Binding
 
 KEEP_FORCE, RESET, DISABLE = range(3)
@@ -69,6 +69,14 @@ def _predict(cx):
     cx.issue('copy', fields['projected_position'], predicted)
     cx.release(delta)
     return moving
+
+
+
+def _quotient(cx, numerator, denominator):
+    """``numerator / denominator`` as float32 division gives it (``prim_recip.emit_div_rounded``).
+    ``pbd_step_state`` checks the committed seed ``history_multiplier * (dt / dt_old)**2 / 2 * share`` bit for bit
+    against that quotient; the table reciprocal of ``emit_div`` was 1 to 2 ulp off."""
+    return emit_div_rounded(cx, numerator, denominator)
 
 
 def _claim(cx, model, edge, usable, scale):
@@ -142,7 +150,7 @@ def _project(cx, model, edge, moving, active, alpha, scale, mode=None):
         cx.issue('add', length, length, history)
         cx.release(history)
         cx.issue('neg', length, length)
-        quotient = emit_div(cx, length, divisor)
+        quotient = _quotient(cx, length, divisor)
         cx.release(divisor)
         change = cx.select(usable, quotient, 0.)
         cx.release(quotient)
@@ -178,14 +186,14 @@ def emit(cx, model, constants):
             cx.issue('mul', active, active, valid)
             cx.release(valid)
         step = fields['timestep'].cols(0)
-        scale = emit_div(cx, step, fields['old_step'])
+        scale = _quotient(cx, step, fields['old_step'])
         cx.issue('mul', scale, scale, scale)
         cx.issue('scale', scale, scale, 0.5)          # half the force-preserving seed, as the reference
         steps = cx.binary('fill', active, 1.)
         cx.issue('mul_rows', steps, steps, step)
         cx.issue('mul', steps, steps, steps)
         material = cx.select(active, fields['compliance'], 0.)
-        alpha = emit_div(cx, material, steps)
+        alpha = _quotient(cx, material, steps)
         cx.release(material)
         cx.release(steps)
         # Claims at the prediction, then each seed times one over the largest number of claimed rows at its
