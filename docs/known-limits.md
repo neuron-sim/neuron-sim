@@ -303,7 +303,7 @@ is a way. The topic and guide pages give more detail.
   triangles in all, the terrain's triangles included (`CapacityError`). The reference device has no such
   limit.
 - On trainium the batch camera's time grows with the pixels times the scene's primitives: the quick start's
-  hand (1,191 flat triangles, 21 curved geoms) at (320, 240) takes about 2.7 s per 8 environments on a trn2
+  hand (1,191 flat triangles, 21 curved geoms) at (320, 240) takes about 0.9 s per 8 environments on a trn2
   chip. A batch is drawn by several launches of 8 environments or more, each estimated to stay under 10 s, as
   the Neuron runtime stops one launch after 30 s (`NRT_TIMEOUT`); a scene whose 8 environments alone take
   longer than 30 s still stops there. The lit frame of `ns.render.Options(lighting=True)` draws a batch in one
