@@ -35,9 +35,9 @@ def check(model, constants):
     chain.standard_actuators(model, 'action_delay_batch')
 
 
-def transmit(m, d, force, **constants):
+def transmit(m, d, force, *, device='reference', **constants):
     """The standard transmission of a force the drive chain replaced (the law calls ``actuation``)."""
-    return chain.actuation_transmit(m, d, force)
+    return chain.actuation_transmit(m, d, force, device=device)
 
 
 def apply(m, d, ctrl, force, state, *, capacity, delay, gain=1, bias=0, disabled=None, device='reference'):
@@ -49,6 +49,6 @@ def apply(m, d, ctrl, force, state, *, capacity, delay, gain=1, bias=0, disabled
         np.array(np.broadcast_to(np.asarray(gain, dtype=dtype), ctrl.shape)),
         np.array(np.broadcast_to(np.asarray(bias, dtype=dtype), ctrl.shape)),
         chain.bounds(m.actuator_ctrllimited, m.actuator_ctrlrange, dtype), disabled=disabled, device=device)
-    result = ops.run('actuation', m, d.replace(ctrl=effective), device=device)
+    result = chain.actuation_segment(m, d.replace(ctrl=effective), device=device)
     return ({key: getattr(result, key) for key in ACTUATION.writes},
             {'queue': queue, 'cursor': cursor, 'bad': bad})

@@ -57,11 +57,13 @@ transmit     (laws) ``transmit(m, d, force, **constants)`` returns ``(actuator_f
              ``apply`` does. With no law the chain uses the ``transmit`` entry of
              the ``actuation`` operator. Law state keeps the values of the law's own force.
 
-The chain runs on the host, on devices ``"reference"`` and ``"simulator"`` (there the step calls it
-between the simulator's kernels); ``Options.attach`` refuses ``"trainium"``. On ``"simulator"`` each
-member that has a device entry launches its operator's kernel, and the standard ``actuation`` operator
-(no law, and the rows a refused batch leaves to it) runs its segment kernel; ``transmit`` stays the
-NumPy transmission of the ``actuation`` operator (it has no device entry of its own).
+The chain runs on the host on every device, at its place in the step. On ``"simulator"`` the step calls it
+between the simulator's kernels. On ``"trainium"`` the step is a sequence of launches with the host between
+them: the chain's reads are copied from the resident batch, and its writes are copied back before the next
+launch (``plan.Implementation.host_trainium``). On both devices each member that has a device entry launches
+its operator's kernel; the standard ``actuation`` operator (no law, and the rows a refused batch leaves to it)
+runs its segment kernel (``actuation_segment``); and ``transmit`` runs the ``transmit`` kernel of the
+``actuation`` operator (``actuation_transmit``).
 """
 
 import dataclasses
@@ -184,6 +186,46 @@ def constant(name, key, value, shape, *, nonnegative=False, positive=False, infi
         rule = 'finite and positive' if positive else 'finite and nonnegative' if nonnegative else 'finite'
         refuse(name, f'constant {key} must be {rule} in float32, got {array[bad].flat[0]!r}')
     return array
+
+
+def values(name, key, value, *, nonnegative=False, positive=False, infinite=()):
+    """Constant ``key`` of any shape, its values checked as ``constant`` checks them (finite in float32, the sign
+    rule, ``infinite``): for constants whose shape the operator's own broadcasting fixes. A float64 array."""
+    return constant(name, key, value, np.shape(value), nonnegative=nonnegative, positive=positive, infinite=infinite)
+
+
+def boolean(name, key, value):
+    """Refuse a mask constant ``key`` that is not boolean (the references refuse an integer mask at the step)."""
+    if np.asarray(value).dtype != np.bool_:
+        refuse(name, f'constant {key} must be a boolean mask, got dtype {np.asarray(value).dtype}')
+    return np.asarray(value)
+
+
+def count(name, key, value):
+    """Refuse a count constant ``key`` that is not a positive integer (a bool is not one)."""
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)) or value < 1:
+        refuse(name, f'constant {key} must be a positive integer, got {value!r}')
+    return int(value)
+
+
+def bracket(name, low_key, low, high_key, high, *, zero=False, feasible=False):
+    """Refuse ``low`` above ``high`` anywhere, NaN on either side included (the references compare ``low <= high``);
+    with ``zero`` also a ``low`` above zero or a ``high`` below it; with ``feasible`` also an interval without a finite
+    point (``low`` +inf or ``high`` -inf)."""
+    try:
+        low, high = np.broadcast_arrays(np.asarray(low, dtype=np.float64), np.asarray(high, dtype=np.float64))
+    except ValueError:
+        refuse(name, f'constants {low_key} and {high_key} do not broadcast together')
+    bad = ~(low <= high)
+    if zero:
+        bad |= ~(low <= 0) | ~(high >= 0)
+    if feasible:
+        bad |= ~(low < np.inf) | ~(high > -np.inf)
+    if np.any(bad):
+        rule = f'{low_key} <= 0 <= {high_key}' if zero else f'{low_key} <= {high_key}'
+        rule += ' with a finite feasible point' if feasible else ''
+        refuse(name, f'constants must satisfy {rule}, got {low_key}={low[bad].flat[0]!r}, '
+                     f'{high_key}={high[bad].flat[0]!r}')
 
 
 def fraction(name, key, value, shape, *, env=None):
@@ -363,15 +405,37 @@ def merge_rows(bad, kept, computed):
     return computed
 
 
-def actuation_transmit(m, d, force, moment=None, *, forcerange=False):
+def actuation_transmit(m, d, force, moment=None, *, forcerange=False, device='reference'):
     """``transmit`` of the standard ``actuation`` operator: ``(actuator_force, qfrc_actuator)`` of ``force``.
 
     ``moment`` defaults to ``d.actuator_moment``. ``forcerange=True`` also zeroes the forces of actuators
     in disabled groups and clips the forces of force-limited actuators to their ``forcerange`` (after the
     tendon limits), as ordinary actuation does; a law passes it for its own force, never for a force an
-    insert returns.
+    insert returns. ``device`` is the Sim's: the NumPy reference on ``"reference"``, the operator's ``transmit``
+    kernel on ``"sim"`` and ``"trn"`` (``ops.entry('actuation', 'transmit', 'transmit')``).
     """
-    return ops.reference('actuation', 'transmit')(m, d, force, moment, forcerange=forcerange)
+    return ops.entry('actuation', 'transmit', 'transmit')(m, d, force, moment, forcerange=forcerange, device=device)
+
+
+def actuation_segment(m, d, device='reference'):
+    """The standard ``actuation`` operator (a segment) on the host batch ``d``, on the Sim's device.
+
+    ``ops.run('actuation', m, d, device=device)`` on ``"reference"`` and ``"sim"``. On ``"trn"`` the chain and the PD
+    laws run on the host between the launches of the resident step, on a host copy of the fields they read: the
+    segment's kernel is launched as a standalone kernel on the NeuronCore (``runtime.executor.using('trn')``, its
+    inputs uploaded and its outputs read back), not on the resident batch. As ``ops.run`` does on ``"trn"``, a call
+    that reached no core is refused (``ops.DeviceUnavailable``), unless every field it writes is empty.
+    """
+    if device != 'trn':
+        return ops.run('actuation', m, d, device=device)
+    from neuron_sim.runtime import conv, executor
+
+    with executor.using('trn') as scope:
+        result, _ = conv.run_segment(m, d, 'actuation')
+    if not scope.launches and any(np.size(getattr(result, field)) for field in ACTUATION.writes):
+        raise ops.DeviceUnavailable('actuation: device="trainium" was asked for but no kernel launch reached the '
+                                    'device')
+    return result
 
 
 def run(name, *args, device='reference', **kwargs):
@@ -399,8 +463,8 @@ def masked_moment(d, mask):
 
 
 def _unsupported(model, G=1):
-    raise NotImplementedError('actuation: the drive chain runs on the host (devices cpu and simulator); '
-                              'the trainium step program does not include it')
+    raise NotImplementedError('actuation: the drive chain runs on the host between the step\'s kernels; it has no '
+                              'kernel of its own')
 
 
 def _fields(name, module, constants):
@@ -451,7 +515,7 @@ def extension(model, law, inserts, *, nenv=None, dtype=None, device='reference')
         law_constants['device'] = device      # a law whose own transmission runs its operator (cam, slider-crank)
 
     def actuation(m, d):
-        return ops.run('actuation', m, d, device=device)
+        return actuation_segment(m, d, device)
 
     def call(m, d, ctrl, force, item, updates):
         name, module, constants, fields = item
@@ -513,7 +577,8 @@ def extension(model, law, inserts, *, nenv=None, dtype=None, device='reference')
         return d.replace(**outputs, **updates)
 
     return step_extension.StepExtension(binding, 'replace_actuation', tuple(specs),
-                                        implementation=plan.Implementation(binding, run, _unsupported, host=True))
+                                        implementation=plan.Implementation(binding, run, _unsupported, host=True,
+                                                                           host_trainium=True))
 
 
 def declared(model):

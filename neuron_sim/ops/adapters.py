@@ -106,6 +106,9 @@ def prepared(prepare, build, build_arguments=()):
                 raise TypeError(f'{getattr(prepare, "__name__", "prepare")} did not return (spec, data); '
                                 'the operator must declare build_arguments') from None
             kernel = build(spec)
+        if not hasattr(data, 'dtype'):
+            raise TypeError(f'{getattr(prepare, "__name__", "prepare")} returned {type(data).__name__}, not a batch: '
+                            'Kernel.simulate needs a Data with dtype and a host array of every output')
         result = kernel.simulate(data)
         return {name: getattr(result, name) for name in kernel.writes}
 

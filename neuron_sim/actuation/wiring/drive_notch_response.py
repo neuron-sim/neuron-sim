@@ -73,6 +73,9 @@ def check(model, constants, nenv=None):
     actuator (``nenv`` rows), finite, positive and below half the sampling rate (``value * timestep < 0.5``)."""
     name, nu = 'drive_notch_response', model.nu
     check_elastic(name, constants, nu)
+    # what the reference refuses at the step, refused here for every device (the kernel does not check them)
+    if 'enabled' in constants:
+        chain.boolean(name, 'enabled', constants['enabled'])
     timestep = float(model.opt.timestep)
     for key in ('center_hz', 'bandwidth_hz'):
         shape = np.shape(constants[key])

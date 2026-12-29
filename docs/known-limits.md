@@ -110,11 +110,12 @@ is a way. The topic and guide pages give more detail.
   constraints. NoSlip and the cone groups also need islands disabled.
 - With the RK4 integrator, a setting that replaces the solve (`ns.solver.Options(method="pgs")`, NoSlip,
   cone groups) raises when the step is planned.
-- Every PGS, TGS and NoSlip variant of `ns.solver.Options`, and every `Sleep` choice beyond the default, runs
-  in the host solve and is refused on trainium; on `"simulator"` the variant's operators run their kernels
-  inside it. The TGS inserts `joint_loss=True` (tgs_joint_loss) and `distance_pairs` (tgs_distance_range) run
-  their NumPy reference on every device: their kernels take no starting impulse, which the insert needs. The
-  TGS `load_steps` setting is the opposite: it runs on trainium only.
+- Every PGS, TGS and NoSlip variant of `ns.solver.Options`, and every `Sleep` choice that adds a hook to the sleep
+  advance (`decision`, `wake`, `joints`, `source="noslip"`), runs inside the step in the host form of its stage
+  and is refused on trainium: the trainium step runs each stage as a resident program on the device batch, and
+  the launcher has no host stage. On `"simulator"` the variant's operators run their kernels inside the host
+  stage. The `Sleep` before terms (`supports`, `contacts`, `targets`, `gravity`) run on every device. The TGS
+  `load_steps` setting is the opposite: it runs on trainium only.
 - PGS and TGS fill `efc_force` with impulse / dt. TGS fills only the contact rows (normal and sliding) and
   the slide-limit rows; its spin and rolling rows stay zero. A `pgs_solve=...` hook leaves every row at zero
   and is refused next to touch, contact, force and torque sensors.
@@ -135,9 +136,11 @@ is a way. The topic and guide pages give more detail.
   the model keyframes of the scene source are dropped, with a warning. `keyframe=` of `sim.reset` and of
   `ns.GymBatch.reset` is an index into the model's keyframes, so it does not reach a robot file's keyframes:
   pass `qpos=` built from `robot.keyframe(name)` instead.
-- The drive laws, the inserts and every PD law except `implicit_pd_ball` of `ns.actuation.Options` are
-  refused on trainium (`chambers` and `implicit_pd_ball` run on every device). The tools
-  `general_actuator_restart` and `implicit_pd_restart` refuse trainium too.
+- On trainium the drive laws, the inserts and the PD laws other than `implicit_pd_ball` of
+  `ns.actuation.Options` run on the host between the step's launches. They copy their fields from the resident
+  batch and back in every step, and launch their kernels on the NeuronCore. This path has run only with every
+  launch in the NKI simulator, not yet on a chip. The tools `general_actuator_restart` and
+  `implicit_pd_restart` refuse trainium: they read and write a host batch.
 - An explicit actuator channel delays by at most 64 steps; an MLP drive has 1 to 32 hidden units.
 - Inverse kinematics moves hinge and slide joints only; a ball or free dof raises `ns.errors.ControlError`.
 - Inverse kinematics on trainium needs one environment per partition (`ns.envs_per_partition` 1). The state
@@ -165,9 +168,7 @@ is a way. The topic and guide pages give more detail.
   used directly, `ns.coupling.Options(ns.coupling.Link("cable", "rigid", ...))`, also runs on the reference
   device, in float32.
 - A cable that is not tied to rigid bodies binds its next frame on the host between steps. On the simulator
-  `sim.step(n)` therefore runs it one step at a time, and `scene.build` skips its warm-up step. A state saved after
-  a step with no `write` since, restored into a Sim whose cable controls differ from the saved ones, takes this
-  Sim's controls at its first step on the simulator and the saved ones on trainium.
+  `sim.step(n)` therefore runs it one step at a time.
 - Only one deformable kind of a scene may couple or attach to rigid bodies: a Sim steps one coupling link.
 - An MPM body cannot be pinned, attached (`attach=`) or coupled (`couple=`) to rigid bodies. It meets only
   the walls of its grid domain and the scene's ground planes. Only `MpmElastic` is listed for trainium;

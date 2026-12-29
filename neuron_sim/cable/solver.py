@@ -1573,10 +1573,17 @@ class Solver(attach.Solver):
 
         Always on the host path (``"simulator"``), whose step reads the previous state the frame was bound with.
         On trainium the resident program reads its own last commit, so only a frame that :meth:`load` changed
-        for one step needs the host bind.
+        for one step, or a restore (:meth:`restored_rows`), needs the host bind.
         """
         cable = self._cable
-        return cable is not None and (cable._frames is None or self._loaded)
+        return cable is not None and (cable.needs_before_step or self._loaded)
+
+    def restored_rows(self, rows):
+        """Take in a ``Sim.restore``, ``Sim.set_state``, ``Sim.fork`` or ``ns.load`` of the rows ``rows`` ((env,)
+        bool, or None for every row): the next step binds them with this handle's controls, on every device
+        (``Cable.restored_rows``)."""
+        if self._cable is not None:
+            self._cable.restored_rows(rows)
 
     def before_step(self):
         """Bind the next frame from the last commit when no ``write`` did since the last step; ``Sim.step`` calls
@@ -1586,7 +1593,9 @@ class Solver(attach.Solver):
         On the host path the environments that stepped since their frame was bound (``Cable.stepped``) get the
         bind of ``write()``; the others keep their bound frame. On trainium the resident program goes on from its
         last commit by itself, which equals that bind, so the bind runs only when :meth:`load` changed the frame
-        that stepped (its loads are for one step).
+        that stepped (its loads are for one step). After a restore, ``set_state``, fork or load the restored rows
+        are bound with this handle's controls on every device, not with the batch controls of the saved state
+        (``Cable.before_step``).
 
         Returns
         -------
@@ -1594,20 +1603,12 @@ class Solver(attach.Solver):
             True when a frame was bound.
         """
         cable = self._cable
-        # no step (and no restore of another batch) since the last bind: nothing to bind; a diverged row that the
-        # bind kept still holds its commit
-        if cable is None or cable._pending is cable._commit():
+        if cable is None:
             return False
-        if cable._frames is not None:
-            if not self._loaded:
-                return False
+        if cable._frames is not None and self._loaded and cable._pending is not cable._commit():
             self._bind(None, {})
             return True
-        stepped = cable.stepped()
-        if not stepped.any():
-            return False
-        self._bind(None, {}, keep=~stepped)
-        return True
+        return cable.before_step(self._bind)
 
     def _bind(self, target, fields, keep=None):
         """:meth:`write` of ``target`` and the controls ``fields``; the rows ``keep`` ((env,) bool, host path)

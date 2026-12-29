@@ -51,18 +51,20 @@ def agree(actual, expected):
             np.testing.assert_array_equal(got, want, err_msg=name)
 
 
-def check(names, make, act, read):
-    """Run the scenario on both devices; returns ``{device: read(...)}`` once every check passed."""
+def check(names, make, act, read, *, device='sim'):
+    """Run the scenario on ``device`` (``"sim"``, or ``"trn"`` inside ``tests.support.simulated_trainium``) and on
+    cpu; returns ``{device: read(...)}`` once every check passed. On ``"trn"`` the operators launch as on the
+    simulator: their kernels build, their NumPy references never run."""
     results = {}
-    for device in ('sim', 'reference'):
-        sim = make(device)
+    for current in (device, 'reference'):
+        sim = make(current)
         with watched(names) as counts:
             acted = act(sim)
         for name, (builds, references) in counts().items():
-            if device == 'sim':
-                assert builds >= 1 and references == 0, (name, device, builds, references)
+            if current != 'reference':
+                assert builds >= 1 and references == 0, (name, current, builds, references)
             else:
-                assert builds == 0 and references >= 1, (name, device, builds, references)
-        results[device] = {key: np.array(value) for key, value in read(sim, acted).items()}
-    agree(results['sim'], results['reference'])
+                assert builds == 0 and references >= 1, (name, current, builds, references)
+        results[current] = {key: np.array(value) for key, value in read(sim, acted).items()}
+    agree(results[device], results['reference'])
     return results

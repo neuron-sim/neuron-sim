@@ -18,6 +18,7 @@ empty) is fed back on the next step; ``_shaft_velocity`` (the shafts' speed at t
 import numpy as np
 
 from neuron_sim import ops
+from neuron_sim.actuation.wiring import chain
 from neuron_sim.actuation.wiring.motor_current import timestep
 
 STAGE = 'force'
@@ -47,6 +48,23 @@ def check(model, constants):
             or not np.array_equal(np.unique(used), np.arange(used.max() + 1))):
         raise OptionsError('actuation Options.inserts: drive_brake_blend needs shaft_id as nu shaft indices or -1, '
                            'every shaft 0 .. max with a slot')
+    # what the reference refuses at the step, refused here for every device (the kernel does not check them)
+    name = 'drive_brake_blend'
+    chain.values(name, 'inertia', constants['inertia'], positive=True)
+    for key in ('capacity', 'charge_limit', 'friction_limit'):
+        chain.values(name, key, constants[key], nonnegative=True)
+    chain.values(name, 'cutoff', constants.get('cutoff', 0), nonnegative=True)
+    efficiency = chain.values(name, 'efficiency', constants.get('efficiency', 1), positive=True)
+    if np.any(efficiency > 1):
+        chain.refuse(name, f'constant efficiency must lie in (0, 1], got {efficiency[efficiency > 1].flat[0]!r}')
+    speed, brake = (np.asarray(constants[key], dtype=np.float64) for key in ('speed', 'brake'))
+    if speed.ndim != 2 or speed.shape[0] != used.size or speed.shape[1] < 2 or brake.shape != speed.shape:
+        chain.refuse(name, f'needs speed and brake as ({used.size}, knots) tables with at least two knots, one row '
+                           'per shaft slot')
+    chain.values(name, 'brake', brake, nonnegative=True)
+    chain.increasing(name, 'speed', chain.values(name, 'speed', speed))
+    if np.any(speed[:, 0] != 0):
+        chain.refuse(name, 'constant speed must start at zero speed in every row')
 
 
 def apply(m, d, ctrl, force, state, *, shaft_id, inertia, speed, brake, friction_limit, capacity, charge_limit,

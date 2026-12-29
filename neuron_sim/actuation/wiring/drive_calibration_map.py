@@ -37,14 +37,14 @@ def apply(m, d, ctrl, force, state, *, map_id, speed_axis, command_axis, torque,
     tables = (np.asarray(value, dtype=dtype) for value in (speed_axis, command_axis, torque, loss))
     result = ops.run('drive_calibration_map', d.actuator_moment, d.qvel, ctrl, np.asarray(map_id), *tables,
                      valid=np.asarray(valid, dtype=bool), device=device)
-    dynamics = ops.run('actuation', m, d.replace(ctrl=ctrl), device=device)
+    dynamics = chain.actuation_segment(m, d.replace(ctrl=ctrl), device=device)
     committed, load = chain.actuation_transmit(m, d, result.actuator_force, chain.masked_moment(d, valid),
-                                           forcerange=True)
+                                           forcerange=True, device=device)
     committed = np.where(chain.channel_mask(d, valid), committed, 0)
     return ({'act_dot': dynamics.act_dot, 'actuator_force': committed, 'qfrc_actuator': load},
             {'loss': result.loss_power})
 
 
-def transmit(m, d, force, *, valid=True, **constants):
+def transmit(m, d, force, *, valid=True, device='reference', **constants):
     """The standard transmission of a force an insert returns; channels that are not valid add no joint load."""
-    return chain.actuation_transmit(m, d, force, chain.masked_moment(d, valid))
+    return chain.actuation_transmit(m, d, force, chain.masked_moment(d, valid), device=device)

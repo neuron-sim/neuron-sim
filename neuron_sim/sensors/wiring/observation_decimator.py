@@ -7,7 +7,9 @@ held until the next delivery.
 
 Parameters, each a scalar or one value per sensordata channel: ``coeff`` (``[C, 5]`` or five values
 ``b0, b1, b2, a1, a2`` with ``a0 = 1``), ``period`` (integer frames, at least one) and optionally
-``emit_phase`` (integer, ``0 <= emit_phase < period``; default 0, so the first frame delivers). State:
+``emit_phase`` (integer, ``0 <= emit_phase < period``; default 0, so the first frame delivers). The phase
+is kept as int32 state on every device (the kernel counts in int32), so ``period`` is at most ``2**31 - 1``
+frames; a larger period is refused when the options attach, on every device. State:
 ``sensor_decimator_history`` (``x[-1], x[-2], y[-1], y[-2]`` per channel), ``sensor_decimator_phase``,
 ``sensor_decimator_valid`` (true on the frames that deliver) and ``sensor_clock_held`` (the held values,
 zero before the first delivery).
@@ -23,13 +25,22 @@ REQUIRED = ('coeff', 'period')
 INPUTS = ()
 
 
+PERIOD_LIMIT = int(np.iinfo(np.int32).max)
+"""The largest ``period``: the phase state (``sensor_decimator_phase``) and the kernel's counters are int32."""
+
+
 def check(model, parameters):
+    from neuron_sim.errors import OptionsError
+
     parameters = _frames.mapping(NAME, parameters, REQUIRED, ('emit_phase',))
     count = model.nsensordata
     values = {'coeff': _frames.per_channel(NAME, 'coeff', parameters['coeff'], count, (5,)),
               'period': _frames.per_channel(NAME, 'period', parameters['period'], count, dtype=np.int64),
               'emit_phase': _frames.per_channel(NAME, 'emit_phase', parameters.get('emit_phase', 0), count,
                                                 dtype=np.int64)}
+    if values['period'].size and values['period'].max() > PERIOD_LIMIT:
+        raise OptionsError(f'sensors Options.{NAME}: {NAME}: period {int(values["period"].max())} exceeds '
+                           f'{PERIOD_LIMIT} frames (2**31 - 1); the phase is int32 state on every device')
     zero = np.zeros((1, count), model.dtype)
     _frames.checked(NAME, lambda: ops.reference(NAME)(zero, values['coeff'], values['period'],
                                                       np.ones(zero.shape, np.bool_),
@@ -46,7 +57,8 @@ def fields(model, parameters):
 def advance(model, data, raw, parameters, device):
     """On ``"reference"`` the operator's NumPy reference; on ``"sim"`` its kernel (no array-level entry: built
     once per channel count with ``ops.build`` and launched on its expanded per-environment ports with
-    ``ops.launch``; its period and phase counters are int32)."""
+    ``ops.launch``; its period and phase counters are int32, as the phase state; ``check`` refuses a period
+    above ``PERIOD_LIMIT``)."""
     if device == 'reference':
         result = ops.run(NAME, raw, parameters['coeff'].astype(raw.dtype), parameters['period'],
                          np.ones(raw.shape, np.bool_), data.sensor_decimator_history, data.sensor_decimator_phase,
@@ -62,10 +74,6 @@ def advance(model, data, raw, parameters, device):
 def _launch(raw, data, parameters, device):
     """The kernel's history, phase, value and valid (in the reference's logical dtypes) for one frame."""
     nenv, channels = raw.shape
-    limit = np.iinfo(np.int32).max
-    if parameters['period'].max() > limit:
-        raise ValueError(f'{NAME}: the kernel counts frames in int32; a period above {limit} runs on device "cpu" '
-                         'only')
 
     def expand(value, tail=()):
         return np.ascontiguousarray(np.broadcast_to(value, (nenv, channels, *tail)))

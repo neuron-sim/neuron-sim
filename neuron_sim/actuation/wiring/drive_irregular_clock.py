@@ -48,9 +48,9 @@ def check(model, constants):
     chain.standard_actuators(model, 'drive_irregular_clock')
 
 
-def transmit(m, d, force, **constants):
+def transmit(m, d, force, *, device='reference', **constants):
     """The standard transmission of a force the drive chain replaced (the law calls ``actuation``)."""
-    return chain.actuation_transmit(m, d, force)
+    return chain.actuation_transmit(m, d, force, device=device)
 
 
 def apply(m, d, ctrl, force, state, *, capacity, device='reference', **response):
@@ -65,6 +65,6 @@ def apply(m, d, ctrl, force, state, *, capacity, device='reference', **response)
         **{name: chain.per_actuator(value, nu, dtype) for name, value in response.items()})
     act = d.act.copy()
     act[:, address] = result.act
-    loads = ops.run('actuation', m, d.replace(act=act, ctrl=result.ctrl), device=device)
+    loads = chain.actuation_segment(m, d.replace(act=act, ctrl=result.ctrl), device=device)
     return ({'act': act, 'actuator_force': loads.actuator_force, 'qfrc_actuator': loads.qfrc_actuator},
             {'command': result.ctrl, 'act_dot': result.act_dot, 'pending': result.count})

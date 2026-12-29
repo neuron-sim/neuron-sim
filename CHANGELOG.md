@@ -11,6 +11,13 @@ release is made.
 
 ### Changed
 
+- On `"trainium"` the drive laws and inserts of the actuation drive chain and the PD laws other than
+  `implicit_pd_ball` now attach (were refused because "the trainium step program does not include them"). They run
+  on the host between the step's launches, after `transmission` and `velocity`: they read the resident batch,
+  launch their operators' kernels on the NeuronCore and write back before `acceleration`. The transmission of a
+  replaced force (`transmit` of `actuation`) now has a kernel on `"simulator"` and `"trainium"`; it was NumPy.
+  Checked on trainium code whose launches run in the NKI simulator, bit for bit against the simulator over three
+  steps; `tests/chip/actuation/test_on_trainium.py` has not run on a chip yet.
 - The quick start (README, `docs/quickstart.md`) raises the hand 0.15 m above the ground with `world=False`;
   before, the ground plane cut through the fixed hand and every contact was the hand pressed into the ground.
 - A `max_contact_points` numeric in a file added with `Scene.add_robot` is now used: the scene takes it over
@@ -53,6 +60,25 @@ release is made.
   does (on the simulator always, so `sim.step(n)` runs a free cable one step at a time there; on trainium only when
   loads changed the frame). `scene.step`, `advance` and an explicit `write()` give what they gave. Checked on the
   simulator and on trainium code whose launches run in the NKI simulator; the chip test has not run yet.
+- `scene.step(n)` and `entity.advance(n)` are now one `sim.step(n)` for a scene with a free cable too (`sim.step`
+  binds the next frame itself), and `scene.build` no longer skips its warm-up step for such a scene (the default on
+  trainium). Results are bit-identical to before on the simulator and on trainium code whose launches run in the NKI
+  simulator (scene steps, advance, save and restore, fork, `examples/cable/cable_hang.py`, the gym adapters). After
+  them no frame is bound yet, so `sim.solver("cable").write(...)` with new controls or a new grid now works (it
+  raised `RuntimeError` "has not advanced"), and `read()` works. The chip test has not run yet.
+- `step_cable.enable` (the lower-level cable route, `ns.ops.locate("step_cable", "host")`): `sim.step` now reaches
+  its frame owner, so a step with no `cable.prepare()` before it goes on from the last commit on every device, as
+  the public route does; before, the simulator repeated the bound frame and trainium went on.
+
+- On `"trainium"` the sleep before terms (`Sleep(supports=...)`, `contacts`, `targets`, `gravity=True`: the terms
+  `sleep_moving_frame`, `island_impulse_wake`, `sleep_support_loss`, `sleep_constraint_target`,
+  `sleep_gravity_change`) now attach (were refused). They run on the host before the step through the solver
+  handle, which reads and writes the resident batch, and launch their kernels on the device; the plain resident
+  sleep advance carries their state. Checked on trainium code whose launches run in the NKI simulator, against cpu;
+  `tests/chip/solver/test_sleep_terms_trainium.py` has not run on a chip yet. The variants whose hooks run inside a
+  stage of the step (PGS, TGS, NoSlip, the sleep decision, wake and joint hooks) and the in-step sensor operators
+  stay refused there; the message now gives the reason: the trainium step runs each stage as a resident program
+  and has no host stage.
 
 - SPH, cloth, FEM and coupling glue no longer runs NumPy references on `"simulator"` and `"trainium"` where the
   operator has a kernel (audit: `docs/design/wiring-audit-sph-cloth-fem-coupling.md`, 110 call sites, 95 routed).
@@ -81,6 +107,10 @@ release is made.
   cable-rigid link with `slider` and every PBD `advance=` variant. The launcher now runs the plan and its kernels on
   the simulator; each agrees with cpu within 16 float32 eps of 1 + |value| (simulator only; the chip rerun files
   have not run).
+- 16 actuation inserts, drive laws and PD laws (`actuator_bus_network`, `drive_mutual_inductance`,
+  `pd_voltage_envelope`, ...) now refuse out-of-range constants (a negative resistance, unordered force limits, a
+  non-boolean mask) with `ns.errors.OptionsError` at attach on every device. Before, only the cpu reference refused
+  them at the first step, and the simulator kernels ran with them.
 - On `"simulator"` the actuation drive chain (`Options(drive=...)`, `Options(inserts=...)`) and the PD laws
   (`Options(pd_law=...)`) ran their operators' NumPy references on the host. Each of the 116 operators now runs its
   kernel there: `ops.run` on the Sim's device, or for the 21 port-only operators a kernel the wiring builds and
@@ -113,6 +143,13 @@ release is made.
   the host. They now launch their kernels on the simulator, per-pixel kernels on tiles of pixels (untiled, a
   frame overflowed on-chip memory). The shadow maps, `spotlight="shadow_map"` and `projector_light` stay host
   references (their kernels hold a whole map per partition; `docs/known-limits.md`). Simulator only.
+- A free cable restored with `Sim.restore`, `set_state`, `fork` or `ns.load` into a Sim whose cable controls
+  differ from the saved ones stepped first with this Sim's controls on `"simulator"` and with the saved ones on
+  `"trainium"`, for a state saved after a step. Now the first step binds the restored rows with this Sim's
+  controls on every device, whatever point the state was saved at (a state saved between a `write` and the next
+  step, or before the first step, also took the saved controls before). A fork of a file saved after a step, made
+  while the Sim waited for its step, repeated the bound frame on the simulator; it now goes on. Checked on the
+  simulator and on trainium code whose launches run in the NKI simulator; the chip test has not run yet.
 - On `"simulator"` and `"trainium"`, `camera.render()` (the batch camera) raised `ValueError` for a side above
   256 pixels, the default `(320, 240)` included. The limit had no cause in the kernel, which draws 8 x 16 pixel
   tiles in a device loop; it is gone, and images of any size match the cpu device within the raster tolerances.
@@ -255,9 +292,20 @@ release is made.
   (`actuator_work_view`, `drive_tracking_view`, `group_observation_stats`, `joint_load_envelope`,
   `support_phase_view`) and the rigid load terms `disturbance_event` and `impulse_envelope`. On `"simulator"` they
   now run the operator's kernel (`ops.run` on the Sim's device, or `ops.build` and `ops.launch` on its ports) and
-  never its reference; the host solve the hooks run in is unchanged. `tgs_joint_loss` and `tgs_distance_range`
-  still run their reference (their kernels take no starting impulse). Checked against cpu on the simulator; the
+  never its reference; the host solve the hooks run in is unchanged. Checked against cpu on the simulator; the
   chip tests have not run yet. `docs/design/wiring-audit-solver-sensors.md` lists every call site.
+- `Options(method="tgs", joint_loss=True)` and `distance_pairs=...` ran the NumPy references of `tgs_joint_loss` and
+  `tgs_distance_range` on every device: their kernels started each call's accumulator at zero, while the insert
+  starts it from the impulses of the substep's earlier sweeps, so the friction clamp and the range bound would have
+  differed. Both kernels take an `accumulated` input now (one more DMA and one masked copy per build) and the
+  inserts launch them on the Sim's device. Checked against cpu on the simulator; the chip tests have not run yet.
+- `ns.ops.run("tgs_stick", ..., device="simulator")` raised `AttributeError` (no `dtype`): the kernel's `bind`
+  returned a plain namespace that `Kernel.simulate` cannot fill. It returns the kernel's batch now, and the call
+  gives every output port as `[env, step, slot, ...]`; the solver's stick wiring calls `ops.run` instead of building
+  and launching by hand. The `prepared` adapter refuses such a `bind` with a `TypeError` naming it.
+- `Options(observation_decimator=...)` with a `period` above 2**31 - 1 frames was refused with `ValueError` at the
+  first step on `"simulator"` and wrapped its int32 phase on `"cpu"`. Every device now refuses it when the options
+  attach (`OptionsError`): the phase is int32 state on every device.
 
 ## [0.1.0] - 2026-12-28
 

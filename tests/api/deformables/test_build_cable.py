@@ -123,10 +123,10 @@ def two_cables():
     return material, (first, second), context, build_cable.build([second, first], context)
 
 
-def test_built_is_cable_options_without_warmup(two_cables):
+def test_built_is_cable_options_with_warmup(two_cables):
     _, (first, second), _, built = two_cables
     assert isinstance(built, Built)
-    assert not built.coupled and not built.warmup
+    assert not built.coupled and built.warmup
     options, = built.options
     assert options.topic == "cable"
     assert set(built.views) == {"first", "second"}

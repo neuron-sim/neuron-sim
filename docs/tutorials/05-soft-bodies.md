@@ -235,9 +235,9 @@ python examples/cloth/hanging_cloth.py, python examples/cable/cable_hang.py -->
 
 ## Stepping a scene with a cable
 
-A cable that is not tied to a rigid body binds its next frame on the host between steps. `scene.step(n)`,
-`rope.advance(n)` and `sim.step(n)` all do that bind and give the same cable on every device; every scene, this
-tutorial's included, may use any of them.
+A cable that is not tied to a rigid body binds its next frame on the host between steps; `sim.step(n)` does
+that bind, on every device. `scene.step(n)` and `rope.advance(n)` are the same `sim.step(n)` call, so every
+scene, this tutorial's included, may use any of them.
 
 ## Try next
 

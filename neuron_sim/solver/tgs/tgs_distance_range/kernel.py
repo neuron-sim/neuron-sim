@@ -16,10 +16,10 @@ from neuron_sim.types import Binding
 
 BINDING = Binding('tgs_distance_range',
                   ('xpos', 'xquat', 'linear', 'angular', 'inv_mass', 'inv_inertia', 'local_anchor',
-                   'lower', 'upper', 'valid', 'beta', 'max_impulse'),
+                   'lower', 'upper', 'valid', 'beta', 'max_impulse', 'accumulated'),
                   ('anchor', 'distance', 'axis', 'side', 'active', 'bias', 'response', 'impulse',
                    'linear', 'angular', 'xpos', 'xquat', 'total_impulse'))
-_INPUTS = ((2, 3), (2, 4), (2, 3), (2, 3), (2,), (2, 3, 3), (2, 3), (), (), (), (), ())
+_INPUTS = ((2, 3), (2, 4), (2, 3), (2, 3), (2,), (2, 3, 3), (2, 3), (), (), (), (), (), ())
 _HISTORY = ((2, 3), (), (3,), (), (), (), (), (), (2, 3), (2, 3), (2, 3), (2, 4))
 DistanceRangeTrace = namedtuple('DistanceRangeTrace', BINDING.writes)
 
@@ -73,7 +73,8 @@ def _geometry(cx, anchor, lower, upper, beta, duration, cap, zero):
     return distance, axis, side, active, bias, minimum, maximum
 
 
-def _solve(cx, arm, axis, active, bias, minimum, maximum, mass, inertia, linear, angular, iterations, zero, valid):
+def _solve(cx, arm, axis, active, bias, minimum, maximum, mass, inertia, linear, angular, iterations, zero, valid,
+           start):
     translation = cx.temp(2, 3)
     cx.issue('neg', translation.rows(0, 1), axis)
     cx.issue('copy', translation.rows(1, 1), axis)
@@ -87,7 +88,7 @@ def _solve(cx, arm, axis, active, bias, minimum, maximum, mass, inertia, linear,
     cx.issue('mul', solve, solve, active)
     inverse = emit_recip_or(cx, response, solve, 0.)
     solving = _pair(cx, solve)
-    impulse = cx.binary('fill', zero, 0.)
+    impulse = cx.binary('fill', zero, 0.) if start is None else cx.select(valid, start, 0.)
     for _ in range(iterations):
         trial = _project(cx, translation, rotation, linear, angular)
         cx.issue('sub', trial, bias, trial)
@@ -128,9 +129,13 @@ def _advance(cx, xpos, xquat, linear, angular, enabled, duration):
     _math._release(cx, direction, speed, angle, turn, rotated, unit, moving)
 
 
-def emit(cx, xpos, xquat, linear, angular, mass, inertia, local, lower, upper, valid, beta, cap,
+def emit(cx, xpos, xquat, linear, angular, mass, inertia, local, lower, upper, valid, beta, cap, accumulated,
          *, duration, substeps, iterations):
-    """Borrow inputs and advance the four state tiles in place, returning owned histories."""
+    """Borrow inputs and advance the four state tiles in place, returning owned histories.
+
+    ``accumulated`` is the pair's impulse in the first substep that the velocities already hold (earlier sweeps
+    of the same substep); the first substep's accumulator of a valid pair starts from it.
+    """
     history = [cx.temp(substeps * (tail[0] if len(tail) == 2 else 1), tail[-1] if tail else 1,
                        nl.int32 if name in ('side', 'active') else nl.float32)
                for name, tail in zip(BINDING.writes[:-1], _HISTORY, strict=True)]
@@ -149,7 +154,8 @@ def emit(cx, xpos, xquat, linear, angular, mass, inertia, local, lower, upper, v
         distance, axis, side, active, bias, minimum, maximum = _geometry(
             cx, anchor, lower, upper, beta, duration, cap, zero)
         response, impulse = _solve(cx, arm, axis, active, bias, minimum, maximum, mass, inertia,
-                                   linear, angular, iterations, zero, valid)
+                                   linear, angular, iterations, zero, valid,
+                                   None if step else accumulated)
         cx.issue('add', total, total, impulse)
         _advance(cx, xpos, xquat, linear, angular, enabled, duration)
         diagnostics = anchor, distance, axis, side, active, bias, response, impulse
@@ -171,8 +177,8 @@ def build(timestep, substeps, iterations, G=1):
         raise ValueError('expected finite positive timestep')
     cx = _conv.Context(G)
     inputs = [cx.temp(rows, width, nl.int32 if name == 'valid' else nl.float32)
-              for name, rows, width in zip(BINDING.reads, (2,) * 7 + (1,) * 5,
-                                           (3, 4, 3, 3, 1, 9, 3, 1, 1, 1, 1, 1), strict=True)]
+              for name, rows, width in zip(BINDING.reads, (2,) * 7 + (1,) * 6,
+                                           (3, 4, 3, 3, 1, 9, 3, 1, 1, 1, 1, 1, 1), strict=True)]
     outputs = tuple(tile.slot for tile in emit(cx, *inputs, duration=duration, substeps=int(substeps),
                                                iterations=int(iterations)))
     shapes, dtypes, ops = tuple(cx.shapes), tuple(cx.dtypes), tuple(cx.ops)
@@ -180,10 +186,10 @@ def build(timestep, substeps, iterations, G=1):
 
     @nki.jit
     def kernel(xpos, xquat, linear, angular, inv_mass, inv_inertia, local_anchor,
-               lower, upper, valid, beta, max_impulse):
+               lower, upper, valid, beta, max_impulse, accumulated):
         slots = [nl.ndarray(shape, dtypes[index], buffer=nl.sbuf) for index, shape in enumerate(shapes)]
         fields = (xpos, xquat, linear, angular, inv_mass, inv_inertia, local_anchor,
-                  lower, upper, valid, beta, max_impulse)
+                  lower, upper, valid, beta, max_impulse, accumulated)
         for index, field in enumerate(fields):
             nisa.dma_copy(dst=slots[index], src=field)
         _conv.execute_ops(slots, ops)
@@ -200,12 +206,18 @@ def build(timestep, substeps, iterations, G=1):
 
 
 def tgs_distance_range(xpos, xquat, linear, angular, inv_mass, inv_inertia, local_anchor,
-                       lower, upper, valid, timestep, substeps, iterations, beta=1, max_impulse=np.inf, *, G=1):
-    """Simulate float32 pairs, inserting the history axis after the batch axes."""
+                       lower, upper, valid, timestep, substeps, iterations, beta=1, max_impulse=np.inf, *,
+                       accumulated=None, G=1):
+    """Simulate float32 pairs, inserting the history axis after the batch axes.
+
+    ``accumulated`` (batch), default zero, is the reference's: the first substep's accumulator of each valid
+    pair starts from it.
+    """
     if xpos.dtype != np.float32 or xpos.shape[-2:] != (2, 3) or np.asarray(valid).dtype != np.bool_:
         raise TypeError('expected float32 positions and boolean valid')
     batch = xpos.shape[:-2]
-    fields = (xpos, xquat, linear, angular, inv_mass, inv_inertia, local_anchor, lower, upper, valid, beta, max_impulse)
+    fields = (xpos, xquat, linear, angular, inv_mass, inv_inertia, local_anchor, lower, upper, valid, beta, max_impulse,
+              np.zeros((), np.float32) if accumulated is None else accumulated)
     data = SimpleNamespace(nenv=xpos.size // 6)
     for name, value, tail in zip(BINDING.reads, fields, _INPUTS, strict=True):
         setattr(data, name, np.broadcast_to(value, batch + tail).reshape(-1, *tail))

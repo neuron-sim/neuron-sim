@@ -23,14 +23,14 @@ A row with two operators is counted by its first.
 
 | Topic | Sites | A routed | B routed | C | D | A-blocked |
 |---|---:|---:|---:|---:|---:|---:|
-| solver | 76 | 28 | 27 | 18 | 1 | 2 |
+| solver | 76 | 30 | 27 | 18 | 1 | 0 |
 | sensors | 13 | 0 | 1 | 12 | 0 | 0 |
 | rigid | 4 | 0 | 0 | 2 | 2 | 0 |
 | contact | 1 | 0 | 0 | 1 | 0 | 0 |
 | constraint | 2 | 0 | 0 | 2 | 0 | 0 |
 | runtime | 1 | 0 | 0 | 1 | 0 | 0 |
 | ops | 6 | 0 | 0 | 6 | 0 | 0 |
-| **all** | **103** | **28** | **28** | **42** | **3** | **2** |
+| **all** | **103** | **30** | **28** | **42** | **3** | **0** |
 
 Pinned `device='reference'` calls (second table): 15, of which 5 A and 10 B, all routed.
 
@@ -65,14 +65,14 @@ How the device reaches the glue:
 | `solver/wiring/tgs_compliance.py:38` | tgs_compliance | A | `ops.run` |
 | `solver/wiring/tgs_polynomial_joint.py:33` | tgs_polynomial_joint | A | `ops.run(..., device=sim._device)` |
 | `solver/wiring/_tgs.py:64` | tgs_frame_warmstart `FrameHistory` | C | field container, no computation; the kernel entries read the same fields |
-| `solver/wiring/tgs_joint_loss.py:47` | tgs_joint_loss | A-blocked | the insert passes `accumulated` (impulses of the substep's earlier sweeps); the kernel has no such input (`tgs_joint_loss/kernel.py:17-21, 239-240`) and starts its accumulators at zero, so the friction clamp would differ. Needs a kernel input (instruction count change), outside this wiring round |
+| `solver/wiring/tgs_joint_loss.py:47` | tgs_joint_loss | A (was A-blocked) | `ops.run(..., accumulated=..., device=device)`; the kernel takes `accumulated` since round t (below) |
 | `solver/wiring/tgs_frame_warmstart.py:24` | tgs_frame_warmstart | A | `ops.run` |
 | `solver/wiring/tgs_frame_warmstart.py:33` | tgs_frame_warmstart `save_frame_history` | A | `ops.entry(name, 'save_frame_history', 'save_frame_history')(..., device=device)` |
 | `solver/wiring/tgs_frame_transport.py:22` | tgs_frame_transport `FrameHistory` | C | field container |
 | `solver/wiring/tgs_frame_transport.py:25` | tgs_frame_transport | A | `ops.run` |
 | `solver/wiring/tgs_stick.py:22` | tgs_stick `StickHistory` | C | field container; on a device filled from the kernel's `history_*` outputs |
-| `solver/wiring/tgs_stick.py:24` | tgs_stick (prepared), tgs_apply_tangent | B | tgs_stick: kernel `bind`, `ops.build` cached per (nslot, nold), `ops.launch` (`ops.run` on this prepared operator raises, see open items); tgs_apply_tangent: `ops.run` with a slot axis |
-| `solver/wiring/tgs_distance_range.py:72` | tgs_distance_range | A-blocked | same as tgs_joint_loss: no `accumulated` input (`tgs_distance_range/kernel.py:17-21`) |
+| `solver/wiring/tgs_stick.py:24` | tgs_stick (prepared), tgs_apply_tangent | B | tgs_stick: `ops.run` on the device (the `prepared` adapter: `bind`, `build`, `Kernel.simulate`; round t fixed `bind`); tgs_apply_tangent: `ops.run` with a slot axis |
+| `solver/wiring/tgs_distance_range.py:72` | tgs_distance_range | A (was A-blocked) | `ops.run(..., accumulated=..., device=device)`, one call per pair; kernel input added in round t |
 | `solver/wiring/tgs_transmission_limit.py:41` | tgs_transmission_limit | A | `ops.run(..., device=sim._device)` |
 | `solver/wiring/tgs_dynamic_islands.py:22` | tgs_dynamic_islands | A | `ops.run` |
 | `solver/wiring/tgs_history_timestep.py:27` | tgs_history_timestep | A | `ops.run` |
@@ -198,13 +198,47 @@ has a kernel reads the Sim's device and pins no call to the reference. Each rout
 (`tests/chip/<topic>/test_<op>.py`) runs the simulator test inside `launched()`, so the next chip run sends those
 launches to a NeuronCore. Verified on the simulator only; the chip tests have not run.
 
+## Round t (2026-12-28): the open items of this audit
+
+- **tgs_joint_loss, tgs_distance_range** (were A-blocked). Root cause: the kernels had no `accumulated` input
+  (`tgs_joint_loss/kernel.py:17-21`, `tgs_distance_range/kernel.py:17-21`) and started the first substep's
+  accumulator at zero. Both kernels now read `accumulated` (port appended to the binding; on valid slots the
+  first substep's accumulator is a masked copy of it). Instruction count: +1 DMA (the new input) and +1 Vector
+  (`copy_if`) per build, e.g. tgs_joint_loss (nbody 3, nslot 2, substeps 2, iterations 2) 2466 -> 2468,
+  tgs_distance_range (substeps 2, iterations 2) 1088 -> 1090; SBUF +4 bytes per partition per slot. The
+  references were already right. The inserts call `ops.run(..., device=device)`; the simulator tests
+  (`test_tgs_joint_loss_on_simulator`, `test_tgs_distance_range_on_simulator`) show the kernel builds, the
+  reference never runs and the steps match cpu within 16 float32 eps, with three sweeps per substep (a zero start
+  would charge the substep budget once per sweep).
+- **`ops.run('tgs_stick', ..., device='sim')`** raised `AttributeError` at `runtime/conv.py:530`: the kernel's
+  `bind` (`tgs_stick/kernel.py:232-245`) returned a `SimpleNamespace` with no `dtype` and no output arrays, and
+  the `prepared` adapter hands it to `Kernel.simulate`. `bind` now returns the kernel's batch (`make_data_class`
+  of reads and writes, float32, an output array per write `[env, step, slot, ...]`); the wiring calls `ops.run`.
+  The adapter refuses a `bind` that returns no batch with a `TypeError` naming it. Every other `prepared`
+  operator (26) was replayed through `ops.run(..., device="simulator")` on the arguments its own kernel test
+  passes to `bind`/`prepare`, and gave the outputs of `prepare -> build -> simulate` bit for bit (a probe, not a
+  committed test; seven of them, whose kernel tests need the compiler, from their tests' input builders).
+- **Solver variants and in-step sensor operators on trainium.** Not a blanket rule but one structural gap:
+  every refused variant is a hook inside the host form of a stage of the step (`plan.Implementation(...,
+  host=True)`: the PGS, TGS and NoSlip solves, the sleep advance, `sensor_terms`). On trainium a step with
+  declared extensions runs stage by stage (`launcher.run_plan` -> `_resident_steps` -> `_run_extension`), each
+  stage a resident program on the device batch; between stages the host has control, so ordering is not the
+  obstacle. What is missing is a host stage on trainium: `_resident_steps` builds every extension with
+  `build`/`build_resident` (which raise for these), and no path copies a stage's ports off the device, runs its
+  host form (whose hooks would launch their kernels on `'trn'`) and writes its outputs back. That path belongs in
+  `runtime/launcher.py` (outside this round); a resident segment of a solve with a variant in it does not exist
+  either. The attach refusals stay, with this reason in the message. What could be lifted without it was: the
+  sleep before terms (`supports`, `contacts`, `targets`, `gravity`) only added carried state to the sleep advance,
+  which forced the host advance; the plain advance (resident `step_sleep` on trainium) now carries that state and
+  the terms run before the step through the solver handle (`sim.read`/`sim.write` of the resident batch).
+  Verified on trainium code whose launches run in the NKI simulator (`tests/solver/wiring/test_sleep_terms_trainium.py`).
+- **observation_decimator**: `check` refuses a `period` above 2**31 - 1 when the options attach, on every device
+  (`OptionsError`), since the phase is int32 state everywhere; the `ValueError` at the first device step is gone.
+  int64 support would need a new state kind (no signed 64-bit kind exists) and int64 counters in the kernel.
+
 ## Still open
 
-- `tgs_joint_loss` and `tgs_distance_range` (A-blocked above): their kernels need an `accumulated` input.
-- `ops.run('tgs_stick', ..., device='sim')` raises `AttributeError: 'types.SimpleNamespace' object has no attribute
-  'dtype'` (`runtime/conv.py:530` via the `prepared` adapter): the kernel's `bind` returns a namespace without
-  `dtype`. The wiring calls `bind`, `build` and `launch` itself.
 - The containers left as C (`SleepState`, `History`, `FrameHistory`, ...) are NamedTuples imported from the
   reference module on the device path; no computation runs. Switching them to the kernel role's types is cosmetic.
-- `observation_decimator`: the kernel's period and phase counters are int32, so the device path refuses a period
-  above 2**31 - 1 with `ValueError`; the cpu path stores the phase in an int32 field too.
+- A host stage on trainium (above): the PGS, TGS, NoSlip and sleep hook variants and the in-step sensor operators
+  stay refused there until the launcher has one.

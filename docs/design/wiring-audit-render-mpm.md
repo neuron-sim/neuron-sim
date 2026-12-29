@@ -66,7 +66,8 @@ The fix above ran the host compositions' kernels on the simulator only; attach s
 advance and the render selections on trainium. That refusal is now lifted where the runtime can run the host
 composition next to the resident program:
 
-- MPM: `Implementation.resident_host` (neuron_sim/runtime/plan.py). On trainium `launcher._run_host_extension`
+- MPM: `Implementation.host_trainium` (neuron_sim/runtime/plan.py; first named `resident_host`, then unified
+  with the actuation host stages into one flag). On trainium `launcher._run_host_stage`
   reads the advance's ports from the resident batch, runs `advance.run` on the host (its stages launch their
   kernels as standalone operator launches) and writes the outputs back. The refusal in
   `neuron_sim/mpm/solver.py` attach is gone. All 39 stages of the simulator tests step 3 times on the simulated

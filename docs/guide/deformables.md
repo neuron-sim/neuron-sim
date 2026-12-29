@@ -373,16 +373,10 @@ Some writes are not available. Each raises `NotImplementedError` with a message 
 
 ## When to use `scene.step` or `advance`
 
-Every scene may use `sim.step(n)`; each step starts from the last commit on every device. Only one body needs
-host work between steps: a cable that is not tied to rigid bodies, which binds its next frame. `sim.step(n)`
-binds it from the last commit before a step when no `sim.solver("cable").write` did (on the simulator it then
-runs one step at a time), and `scene.step(n)` and `entity.advance(n)` run one step at a time with the bind after
-each. Both give the same cable.
-
-For every other scene, including one whose cable is tied to rigid bodies with `attach=`, `scene.step(n)` and
-`advance(n)` are one `sim.step(n)` call.
-
-A scene with a cable that binds frames also skips the warm-up step of `scene.build`.
+`scene.step(n)` and `entity.advance(n)` are one `sim.step(n)` call, for every scene; each step starts from the
+last commit on every device. Only one body needs host work between steps: a cable that is not tied to rigid
+bodies, which binds its next frame. `sim.step(n)` binds it from the last commit before a step when no
+`sim.solver("cable").write` did; on the simulator it then runs one step at a time.
 
 ## FEM tables
 

@@ -19,6 +19,7 @@ import types
 import numpy as np
 
 from neuron_sim import ops
+from neuron_sim.actuation.wiring import chain
 from neuron_sim.actuation.wiring.motor_current import parameters, timestep
 
 STAGE = 'force'
@@ -46,6 +47,17 @@ def check(model, constants):
     if group.shape != (model.nu,) or group.dtype.kind not in 'iu' or np.any(group < 0):
         raise OptionsError('actuation Options.inserts: drive_shared_cooling needs group as nu nonnegative heat sink '
                            'indices')
+    # what the reference refuses at the step, refused here for every device (the kernel does not check them)
+    name = 'drive_shared_cooling'
+    chain.values(name, 'torque_constant', constants['torque_constant'], infinite=('+', '-'))
+    for key in ('winding_capacity', 'sink_capacity', 'contact_resistance'):
+        chain.values(name, key, constants[key], positive=True)
+    for key in ('resistance', 'conductance', 'force_limit'):
+        chain.values(name, key, constants[key], nonnegative=True)
+    chain.values(name, 'ambient', constants['ambient'])
+    for low, high in (('winding_onset', 'winding_cutoff'), ('sink_onset', 'sink_cutoff')):
+        chain.ordered(name, low, chain.values(name, low, constants[low]), high, chain.values(name, high, constants[high]),
+                      strict=True)
 
 
 @functools.cache

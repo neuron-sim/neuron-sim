@@ -26,10 +26,11 @@ Rules the set enforces
       body, ...).
 
 Stepping
-    Some bodies need host work after each step (``View.needs_after_step``: a cable that is not tied to rigid
-    bodies binds its next frame): :meth:`DeformableSet.after_step` runs it, ``Scene.step`` and
-    ``DeformableEntity.advance`` call it. Such scenes also skip the warm-up step of ``Scene.build``
-    (:attr:`DeformableSet.warmup`). Scenes without such a body step with one ``sim.step(n)``.
+    Every scene steps with one ``sim.step(n)``, which ``Scene.step`` and ``DeformableEntity.advance`` call. A
+    cable that is not tied to rigid bodies binds its next frame on the host between steps
+    (``View.needs_after_step``); ``sim.step`` binds it before a step that no bind preceded, and
+    :meth:`DeformableSet.after_step` binds it after a step (the gym adapters call it). A body that cannot take
+    the warm-up step of ``Scene.build`` sets :attr:`DeformableSet.warmup` False; no body does.
 """
 
 from __future__ import annotations
@@ -223,8 +224,8 @@ class DeformableSet:
     bodies : tuple of DeformableBody
         The bodies, in the order they were added.
     warmup : bool
-        False when a built body needs host work after every step, which a warm-up step would leave
-        behind (a cable); True before :meth:`options` has run.
+        False when a built body cannot take the warm-up step of ``Scene.build`` (``Built.warmup``; no
+        builder sets it so); True before :meth:`options` has run.
     stepwise : bool
         True when some body needs :meth:`after_step` after every step (a cable not tied to rigid bodies).
     """

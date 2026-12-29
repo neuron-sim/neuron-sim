@@ -14,7 +14,7 @@ further ``_back_emf``, ``_voltage``, ``_force_min``, ``_force_max``, ``_electric
 """
 
 from neuron_sim import ops
-from neuron_sim.actuation.wiring import pd_law
+from neuron_sim.actuation.wiring import chain, pd_law
 
 READS = ('M', 'qpos', 'qfrc_applied')
 WRITES = ('qfrc_actuator',)
@@ -31,6 +31,13 @@ def state(constants):
 
 def check(model, constants):
     pd_law.joint_space(model, 'pd_voltage_envelope')
+    # what the reference refuses at the step, refused here for every device (the kernel does not check them)
+    name = 'pd_voltage_envelope'
+    for key in ('resistance', 'torque_constant'):
+        chain.values(name, key, constants[key], positive=True)
+    for key in ('inductance', 'voltage_limit', 'current_limit'):
+        chain.values(name, key, constants[key], nonnegative=True)
+    chain.count(name, 'rounds', constants.get('rounds', 8))
 
 
 def apply(m, d, state, *, resistance, inductance, torque_constant, voltage_limit, current_limit,

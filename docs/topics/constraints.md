@@ -152,14 +152,19 @@ runs the NKI kernels in the NKI simulator and `"trainium"` on a NeuronCore. See 
 - Constraint assembly, Newton (with or without islands), CG, `method="pgs"`, `method="tgs"`,
   `noslip_iterations`, `cone_groups` and a `Sleep` advance with its default decision and wake run on every
   device.
-- The variants run in the reference solve on the host, on `"cpu"` and `"simulator"`: `pgs_contact`,
-  `pgs_warmstart`, `pgs_solve`, `pgs_rows`, `clutches`, `motors`, `noslip`, `conveyor`, every `tgs_*` field,
-  `distance_pairs`, `joint_loss`, `rotational_friction`, the `Sleep` choices after `initial` (decision, wake,
-  joints, supports, contacts, targets, gravity, `source="noslip"`) and the sleep terms. On `"trainium"`
-  attaching one raises `NotImplementedError` naming it: the trainium step program has no such variant.
+- The variants run inside the step, in the host form of their stage, on `"cpu"` and `"simulator"`:
+  `pgs_contact`, `pgs_warmstart`, `pgs_solve`, `pgs_rows`, `clutches`, `motors`, `noslip`, `conveyor`, every
+  `tgs_*` field, `distance_pairs`, `joint_loss`, `rotational_friction` and the `Sleep` choices that add a hook to
+  the sleep advance (decision, wake, joints, `source="noslip"`). Their operators run on the Sim's device (on
+  `"simulator"` their kernels, launched from the host stage). On `"trainium"` attaching one raises
+  `NotImplementedError` naming it: the trainium step runs each stage as a resident program on the device batch
+  and has no host stage. The `Sleep` before terms (supports, contacts, targets, gravity) run on every device,
+  trainium included: they read and write the resident batch through the solver handle, and the resident sleep
+  advance carries their state.
   The terms `tgs_joint_motor_budget`, `tgs_polynomial_joint`, `tgs_transmission_limit`, `pgs_split_impulse`
-  and `pgs_loop_drift`, and every solver tool (`sim.tool`), also run their NumPy reference on the host on
-  every device, also on `"simulator"`.
+  and `pgs_loop_drift`, and the solver tools (`sim.tool`), run their operator on the Sim's device too: the NumPy
+  reference on `"cpu"`, the kernel on `"simulator"` (the restart, restore, shard-layout and wake-receipt tools
+  are host tables with no kernel).
 - `ns.constraint.Options(loop="moving")` and `loop="wake"` run on the host; `"trainium"` raises
   `NotImplementedError`.
 - Maximal joint kinds other than plain `"ball"`, `"hinge"`, `"slider"` and `"fixed"` (without params), and

@@ -2,10 +2,10 @@
 
 Until 2026-12-28 attach refused every stage on trainium ("the trainium advance is the fused elastic PIC program").
 The stages need no program of their own: the advance is the host composition of ``neuron_sim.mpm.wiring.advance``
-(``Implementation.resident_host``). On trainium the launcher runs it between the resident segments: it reads the
+(``Implementation.host_trainium``). On trainium the launcher runs it between the resident segments: it reads the
 advance's ports from the resident batch, runs the composition on the host, whose stages launch their kernels on the
 NeuronCore as standalone operator launches (``Step.device`` 'trn'), and writes the outputs back into the resident
-batch (``launcher._run_host_extension``).
+batch (``launcher._run_host_stage``).
 
 ``compare`` replays the first scene of each stage's wiring test (the scenes of ``test_step_ports_on_device`` and
 ``test_step_stages_on_device``) on trainium, on the simulator and on cpu, and steps them ``STEPS`` times:
@@ -124,7 +124,7 @@ def test_host_advance_on_simulated_trainium(name):
 @pytest.mark.simulator
 def test_host_advance_writes_back_only_its_ports():
     """The advance writes back the fields of its binding and nothing else of the resident batch."""
-    from neuron_sim.runtime import launcher, plan
+    from neuron_sim.runtime import device, launcher, plan
     from tests.support.simulated_trainium import trainium
 
     (args, kwargs), options = scene('mpm_viscous_stress')
@@ -134,20 +134,20 @@ def test_host_advance_writes_back_only_its_ports():
         item, = (item for item in plan.declarations(sim._model)
                  if getattr(item, 'binding', None) is not None and item.binding.segment == 'mpm_step_entry')
         written = []
-        rows = launcher._write_rows
+        rows = device.write_field
 
         def recording(data, name, values):
             written.append(name)
             return rows(data, name, values)
 
-        with mock.patch.object(launcher, '_write_rows', recording):
+        with mock.patch.object(device, 'write_field', recording):
             sim.step()
     stored = launcher._stored(sim._model, item.binding)
     assert set(written) <= {stored.get(name, name) for name in item.binding.writes}
     assert written
 
 
-def test_resident_host_marks_only_the_host_advance():
+def test_host_trainium_marks_only_the_host_advance():
     """The opt-in is the MPM host advance's alone; the default elastic advance keeps its resident program."""
     from neuron_sim.runtime import plan
 
@@ -156,6 +156,6 @@ def test_resident_host_marks_only_the_host_advance():
     sim.attach(options)
     item, = (item for item in plan.declarations(sim._model)
              if getattr(item, 'binding', None) is not None and item.binding.segment == 'mpm_step_entry')
-    assert item.implementation.host and item.implementation.resident_host
+    assert item.implementation.host and item.implementation.host_trainium
     with pytest.raises(NotImplementedError, match='no kernel of its own'):
         item.implementation.build(sim._model)

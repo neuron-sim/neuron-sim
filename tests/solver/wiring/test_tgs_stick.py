@@ -54,9 +54,8 @@ def test_tgs_stick_on_simulator():
     once per run, never their NumPy references); on cpu the reverse. After two steps qpos and qvel are the cpu Sim's
     within 16 float32 eps of 1 + |value|, the bound of their kernel tests, and the steps moved qvel by more than
     that bound."""
-    from neuron_sim.solver.wiring import tgs_stick
     from tests.solver.wiring._tgs_device import check_device
     from tests.solver.wiring.test_tgs_active_rows import QPOS, QVEL, XML
 
     check_device(XML, [Options(method='tgs', tgs_friction='stick', **SETTINGS)], ['tgs_stick', 'tgs_apply_tangent'],
-                 qpos=QPOS, qvel=QVEL, clear=(tgs_stick._kernel,))
+                 qpos=QPOS, qvel=QVEL)

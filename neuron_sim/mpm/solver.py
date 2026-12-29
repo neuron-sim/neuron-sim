@@ -55,7 +55,7 @@ gradient        the velocity gradient and F update, in place of ``mpm_deformatio
 
 Any of them makes the advance the host composition of ``neuron_sim.mpm.wiring.advance``, which runs
 on the host on every device (on ``'trainium'`` between the resident segments, on the MPM frame read from
-the resident batch and written back: ``Implementation.resident_host``). The glue of each operator, in
+the resident batch and written back: ``Implementation.host_trainium``). The glue of each operator, in
 ``neuron_sim.mpm.wiring``, says what it reads and writes. On ``'simulator'`` and ``'trainium'`` every stage launches its operators' kernels (``advance.Step.device``): the selected operators through
 their array-level entry (``ops.run``) or, for a kernel without one, built for the step's sizes and
 launched port by port (``neuron_sim.mpm.wiring._ports``), and the sub-stages the selection keeps
@@ -905,7 +905,7 @@ def _host_advance(base, plan, specs, device):
     binding = Binding(base.binding.segment, tuple(dict.fromkeys(reads)),
                       tuple(dict.fromkeys((*base.binding.writes, *added))))
     implementation = Implementation(binding, partial(advance.run, plan=plan, device=device),
-                                    _unavailable(plan.operators), host=True, resident_host=True)
+                                    _unavailable(plan.operators), host=True, host_trainium=True)
     return StepExtension(binding, 'advance', base.state + specs, implementation=implementation)
 
 

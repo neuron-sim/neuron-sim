@@ -800,6 +800,7 @@ class Sim:
         self._recorder = Recorder()
         self._adapter = None
         self._solvers = {}
+        self._step_hooks = []            # frame owners outside a topic handle (step_cable.enable): before_step
         self._terms = ()
         self._qualified = {}
         self._entity_specs = {}
@@ -1224,6 +1225,7 @@ class Sim:
                 raise
             raise _state_error(error, restoring=True) from error
         branch._solvers = {topic: _rebound(solver, self, branch) for topic, solver in self._solvers.items()}
+        branch._step_hooks = [_detached(owner, self, branch) for owner in self.__dict__.get("_step_hooks", ())]
         from neuron_sim.entity import _deformable_on, _is_deformable
 
         # Rigid entity and camera handles are made again on first use; a deformable body has no record to
@@ -1237,6 +1239,7 @@ class Sim:
                                     for name, value in self._step_initial.items()}
         branch._reset_counts = self._counts().copy()
         branch._keyframes = dict(self.__dict__.get("_keyframes", {}))
+        branch._restored_hooks(None)
         return branch
 
     # ------------------------------------------------------------------------------------------ read, write
@@ -1519,7 +1522,7 @@ class Sim:
         # Per-row values a topic keeps on the host (cable controls, its last snapshot) follow their rows too.
         moved = src != dst
         if moved.any():
-            for solver in self._solvers.values():
+            for solver in (*self._solvers.values(), *self.__dict__.get("_step_hooks", ())):
                 hook = getattr(solver, "cloned", None)
                 if hook is not None:
                     hook(src[moved].copy(), dst[moved].copy(), previous)
@@ -1795,6 +1798,15 @@ class Sim:
             if hook is not None:
                 hook(rows.copy())
 
+    def _restored_hooks(self, selected):
+        """Tell every attached topic, and every frame owner of :attr:`_step_hooks`, that a restore, ``set_state``,
+        fork or load replaced the rows ``selected`` ((nenv,) bool, or None for every row): each one's
+        ``restored_rows``. A free cable binds those rows with this Sim's controls at the next step."""
+        for solver in (*self._solvers.values(), *self.__dict__.get("_step_hooks", ())):
+            hook = getattr(solver, "restored_rows", None)
+            if hook is not None:
+                hook(None if selected is None else np.asarray(selected, dtype=bool).reshape(-1).copy())
+
     def _policy_values(self, policy, ids, fresh, overrides):
         """Call a reset policy on the start rows of ``ids`` and return its checked values by field.
 
@@ -2016,7 +2028,9 @@ class Sim:
 
         Every step starts from the state the last one committed, on every device. A free cable (the cable
         topic) binds its next frame from its last commit before a step when ``sim.solver("cable").write`` did not
-        bind one since the last step, so ``sim.step(n)`` advances it as ``Scene.step(n)`` does.
+        bind one since the last step, so ``sim.step(n)`` advances it as ``Scene.step(n)`` does. After
+        :meth:`restore`, :meth:`set_state`, :meth:`fork` or ``ns.load`` the first step binds the restored rows with
+        this Sim's cable controls, which a saved state does not hold.
 
         With terms (``Options(terms=...)``) each step runs the ``before`` terms one at a time, then the step,
         then the ``after`` terms, and each term saves its outputs as soon as it returns. Nothing is rolled
@@ -2041,8 +2055,10 @@ class Sim:
         before = [term for term in self._terms if term[2].mode == 'before']
         after = [term for term in self._terms if term[2].mode == 'after']
         # A topic handle with host work before a step (the cable binds its next frame from its last commit when
-        # no write did) has ``before_step``; ``needs_before_step`` says whether it may do any in this call.
+        # no write did) has ``before_step``; ``needs_before_step`` says whether it may do any in this call. So
+        # does a frame owner made outside a topic handle (``step_cable.enable``).
         hooks = [solver for solver in self._solvers.values() if hasattr(solver, 'before_step')]
+        hooks += self.__dict__.get('_step_hooks', ())
         if not before and not after and not any(solver.needs_before_step for solver in hooks):
             self._run_plan(int(n))
             return
