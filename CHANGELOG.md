@@ -41,8 +41,8 @@ release is made.
   `"trainium"`, with the same images and fields on every device: a band of a point light's cube face takes only the
   triangles in front of the face that can cover it (a triangle crossing the light's plane went to every band), the
   receiver queries of the host shadow step trace all tiles of pixels at once per light, and the cascade-fit kernels
-  are built once. On the chip, two environments, 64 x 48: point light with 1024-texel maps 211 ms a step (was 534
-  ms under the same load), stable fit 121 ms (was 400 ms), union fit 129 ms (was 419 ms).
+  are built once. On the chip, two environments, 64 x 48: point light with 1024-texel maps 214 ms a step (was 516
+  ms under the same load), stable fit 133 ms (was 396 ms), union fit 160 ms (was 420 ms).
 - The raster bins only the primitives it draws as triangles or planes: the tessellation triangles of curved
   geoms (spheres, capsules, ellipsoids, cylinders), which the pixel stage intersects exactly, no longer take a
   tile's bucket slots. `raster_overflow` (`overflow_count`) and `RASTER_OVERFLOW` now count only those
