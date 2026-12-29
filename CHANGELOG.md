@@ -200,6 +200,11 @@ release is made.
   GpSimd inverse square root, as the reference and the simulator do. The table reciprocal was 1 to 2 ulp off. Where
   a warm-start seed nearly collapses a free rigid row before the sweeps take its direction, that put the chip 2.2
   single-value bounds from the float32 reference.
+- On `"trainium"` a step with a shadow map (`shadow_map` other than `"ray"`), and the host render passes that
+  raster a frame (lighting inserts, texture lookups, `samples`, the `environment_light` term), failed at their first
+  step with `ValueError: zip() argument 2 is shorter than argument 1`: the raster kernel they launch from the host
+  takes 11 inputs and names 7. A kernel launched on its own on the device now takes its inputs in order, as on the
+  simulator; `input_names` that miss or add inputs are refused with both lists.
 - A calibrated camera (MJCF `sensorsize` with `focalpixel="120 60"`, for example) was drawn with one pixel pitch
   from its vertical field of view, so a `camprojection` keypoint, which uses both focal lengths as MuJoCo does,
   landed on background (a sphere's centre projected to column 94, drawn at columns 76 to 81). The raster camera

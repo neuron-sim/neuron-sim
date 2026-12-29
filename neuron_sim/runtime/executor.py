@@ -166,7 +166,10 @@ def _launch_on_device(kernel, args):
     model, sources, targets = executable
     # The loaded program reports its tensors with contiguous axes merged; the kernel declared the shapes.
     declared = {targets[key]: shape for key, shape in getattr(executable, 'output_shapes', {}).items()}
-    reads = kernel.reads if kernel.input_names is None else kernel.input_names
+    # The ports the compile bound to the kernel function's tensors (``device._input_ports``), in argument order.
+    reads = getattr(executable, 'ports', None)
+    if reads is None:
+        reads = kernel.reads if kernel.input_names is None else kernel.input_names
     writes = kernel.writes if kernel.output_names is None else kernel.output_names
     arrays = dict(zip(reads, args, strict=True))
 
