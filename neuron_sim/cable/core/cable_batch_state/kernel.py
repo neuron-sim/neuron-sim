@@ -13,7 +13,7 @@ from neuron_sim.cable.core.cable_remesh import kernel as cable_remesh
 from neuron_sim.cable.core.cable_axial_force.kernel import _unit_and_length
 from neuron_sim.cable.core.cable_remesh.kernel import _digits, _scratch
 from neuron_sim.cable.core.cable_viscoelastic.kernel import _positive, _relax
-from neuron_sim.primitives.prim_recip import emit_div
+from neuron_sim.primitives.prim_recip import emit_div_rounded
 from neuron_sim.types import Binding, make_data_class
 
 BINDING = Binding('cable_batch_state', ('old_ids', 'old', 'new_ids', 'initial', 'keys', 'materials', 'dt', 'masks'),
@@ -121,7 +121,7 @@ def _motion(cx, old, new, claim, restored, source, target):
         cx.instructions['Vector'] += 1
     start = _matvec.emit_jv(cx, inside, old.left)
     width = cx.select(interior, _matvec.emit_jv(cx, inside, old.width), 1.)
-    weight = emit_div(cx, op('sub', new.arc, start), width)
+    weight = emit_div_rounded(cx, op('sub', new.arc, start), width, exact=True)
     complement = op('sub', op('fill', weight, 1.), weight)
     for col in range(1, 7):
         with _scratch(cx):
@@ -142,7 +142,7 @@ def _transfer(cx, old, new, claim, restored, fractions):
     valid = op('mul', _expand(cx, new.edge, count), _matvec.emit_transpose(cx, _expand(cx, old.edge, count)))
     hit = op('mul', op('mul', valid, claim), op('greater', overlap, op('fill', overlap, 0.)))
     widths = _matvec.emit_transpose(cx, _expand(cx, old.width, count))
-    ratio = emit_div(cx, cx.select(hit, overlap, 0.), widths)
+    ratio = emit_div_rounded(cx, cx.select(hit, overlap, 0.), widths, exact=True)
     whole = op('ge', op('sub', overlap, widths), 0.)
     cx.issue('copy', fractions, cx.select(hit, cx.select(whole, op('fill', ratio, 1.), ratio), 0.))
     moved = op('ge', _reduce(cx, hit), 1.)
@@ -152,7 +152,7 @@ def _transfer(cx, old, new, claim, restored, fractions):
     before = _reduce(cx, cx.select(claim, span, float('inf')), 'min_cols')
     after = _reduce(cx, cx.select(claim, op('neg', span), float('inf')), 'min_cols')
     gap = op('add', _positive(cx, op('sub', before, new.left)), _positive(cx, op('add', new.right, after)))
-    feed = emit_div(cx, cx.select(moved, gap, 0.), new.width)
+    feed = emit_div_rounded(cx, cx.select(moved, gap, 0.), new.width, exact=True)
     for col in range(7, 15):
         with _scratch(cx):
             value = cx.select(old.edge, source.cols(col), 0.)
@@ -165,7 +165,7 @@ def _transfer(cx, old, new, claim, restored, fractions):
             if col == 14:
                 mass = cx.select(new.edge, restored.cols(8), 0.)
                 positive = op('greater', mass, op('fill', mass, 0.))
-                specific = emit_div(cx, total, cx.select(positive, mass, 1.))
+                specific = emit_div_rounded(cx, total, cx.select(positive, mass, 1.), exact=True)
                 total = cx.select(positive, cx.select(_reduce(cx, same), temperature, specific), 0.)
             cx.issue('copy_if', restored.cols(col), total, moved)
 

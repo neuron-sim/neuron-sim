@@ -207,10 +207,10 @@ def test_two_environments_three_cameras_isolated(raster, dtype):
 
 
 def raw_bins(m, d):
-    from neuron_sim.render.core.raster_setup.static import make_raster_tiles
+    from neuron_sim.render.core.raster_setup.static import drawn_primitives, make_raster_tiles
     from neuron_sim.render.core.raster_setup import reference as _raster_setup
     coef, mask = _raster_setup.coefficients(_raster_setup.transform(m, d))
-    return _raster_setup.bin(coef, mask, make_raster_tiles(m))
+    return _raster_setup.bin(coef, mask & drawn_primitives(m), make_raster_tiles(m))
 
 
 def check_diagnostics(m, d, result, bins):
@@ -226,9 +226,14 @@ def check_diagnostics(m, d, result, bins):
 
 
 @pytest.mark.parametrize('dtype', DTYPES)
-def test_humanoid_discarded_unique_plane(raster, dtype):
+def test_humanoid_tessellation_leaves_the_unique_plane_in_its_bucket(raster, dtype):
+    """The humanoid's capsules and spheres put far more than BIN_CAPACITY tessellation triangles over the tile
+    of a pixel only the floor reaches; the pixel stage intersects curved geoms exactly, so binning skips those
+    triangles: the floor keeps its slot and the tile does not overflow."""
+    from neuron_sim.runtime.layout_render import BIN_CAPACITY
     from neuron_sim.render.core.raster.static import pixels
     from neuron_sim.render.core.raster_setup import reference as _raster_setup
+    from neuron_sim.render.core.raster_setup.static import drawn_primitives, make_raster_tiles
     from neuron_sim.render.core.ray import reference as ray
     mjm = testing.model('humanoid')
     mjm.cam_resolution[:] = [32, 24]
@@ -245,8 +250,11 @@ def test_humanoid_discarded_unique_plane(raster, dtype):
     coef, mask = _raster_setup.coefficients(_raster_setup.transform(model, data))
     values = coef[0, 0] @ directions[0, tile, lane]
     hits = np.flatnonzero(mask[0, 0] & np.all(values[:, :3] >= 0, axis=-1) & (values[:, 3] > 0))
-    assert len(hits) == 1 and hits[0] not in bins.indices[0, 0, tile]
-    assert bins.overflow[0, 0, tile] > 0
+    assert len(hits) == 1 and hits[0] in bins.indices[0, 0, tile]
+    assert bins.overflow[0, 0, tile] == 0 and not bins.overflow.any()
+    every = _raster_setup.bin(coef, mask, make_raster_tiles(model))
+    assert every.overflow[0, 0, tile] > 0 and hits[0] not in every.indices[0, 0, tile]
+    assert (mask[0, 0] & drawn_primitives(model)).sum() < BIN_CAPACITY < mask[0, 0].sum()
     result = raster.run(model, data)
     assert result.raster_geomid[0, 0, 14, 1] == 0
     pitch = 2 * np.tan(np.deg2rad(float(mjm.cam_fovy[0])) / 2) / 24
@@ -424,16 +432,23 @@ def test_overflow_curve_and_coplanar_tie(raster, dtype, sphere_first):
 
 @pytest.mark.parametrize('dtype', DTYPES)
 def test_later_curve_batch_absent_from_bucket(raster, dtype):
+    """The 129th sphere is drawn by its own curve batch: no bucket holds curved geoms, and their tessellation
+    triangles, which the pixel stage never draws, neither fill a bucket nor count as overflow."""
     from neuron_sim.runtime.layout_render import BIN_CAPACITY
     from neuron_sim.render.core.render_mesh import make_render_mesh
+    from neuron_sim.render.core.raster_setup import reference as _raster_setup
+    from neuron_sim.render.core.raster_setup.static import make_raster_tiles
     right = '<geom type="sphere" pos="2 0 1" size="1"/>'
     left = '<geom type="sphere" pos="-1 0 0" size="1"/>'
     camera = '<camera pos="0 0 3" fovy="90" resolution="16 8"/>'
     mjm, sources, model, data = scene(right * BIN_CAPACITY + left + camera, dtype)
     gid, depth, face = c_pixel(mjm, sources[0], 4, 6)
     bins = raw_bins(model, data)
-    assert gid == BIN_CAPACITY and bins.overflow.item() > 0
-    assert gid not in make_render_mesh(model).tri_geom[bins.indices[bins.indices >= 0]]
+    assert gid == BIN_CAPACITY and not bins.overflow.any() and (bins.indices == -1).all()
+    coef, mask = _raster_setup.coefficients(_raster_setup.transform(model, data))
+    every = _raster_setup.bin(coef, mask, make_raster_tiles(model))
+    assert every.overflow.item() > 0
+    assert gid not in make_render_mesh(model).tri_geom[every.indices[every.indices >= 0]]
     result = raster.run(model, data)
     assert result.raster_geomid[0, 0, 4, 6] == gid
     check(result.raster_depth[0, 0, 4, 6], depth, dtype)

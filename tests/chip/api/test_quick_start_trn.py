@@ -21,6 +21,7 @@ from neuron_sim.runtime.layout_constraint import make_constraint_layout
 from neuron_sim.runtime.layout_contact import make_contact_layout
 from tests.api.test_scene_robot import quick_start_hand, settle, step_against_mujoco
 from tests.support import fixtures as testing
+from tests.support import raster_ambiguity
 
 pytestmark = pytest.mark.chip
 
@@ -60,6 +61,12 @@ def test_the_quick_start_runs_on_trainium_with_its_camera():
     rgb = camera.render()["rgb"]
     assert rgb.shape == (16, 240, 320, 3) and rgb.dtype == np.uint8
     chip = sim.query("batch_camera")
+    # The runtime stops one launch at 30 s (NRT_TIMEOUT): the frame was one 142 s launch before the batch camera
+    # drew only the Sim's rows and looked normals up by one-hot products (5.4 s, r2 chip day 2026-12-29), and is
+    # now split into launches of an estimated 10 s at most.
+    _, record = batch_camera.run(sim._model, sim._data, device='trn')
+    assert {launch['kernel'] for launch in record['launches']} == {'batch_camera'}
+    assert max(launch['seconds'] for launch in record['launches']) < 15.0
 
     # The reference batch camera draws the same poses: the camera kernel has no side limit (it was 256 pixels).
     poses = sim.read("geom_xpos", "geom_xmat", "cam_xpos", "cam_xmat", "light_xdir", "flags", "overflow_count")
@@ -67,3 +74,46 @@ def test_the_quick_start_runs_on_trainium_with_its_camera():
     expected, _ = batch_camera.run(sim._model, data)
     testing.assert_fields(chip, {name: getattr(expected, name) for name in IMAGES}, "raster", dtype=np.float32)
     assert len(np.unique(expected.raster_geomid)) > 3
+
+
+def test_a_full_batch_of_the_quick_start_camera_fits_the_runtime_limit():
+    """128 environments (one full batch) of the page's camera: one launch of the whole batch took more than the
+    runtime's 30 s (NRT_TIMEOUT). Every launch stays inside it and every pack draws the reference's image.
+
+    With the arm's poses spread over the batch, two touching finger capsules came within float32 rounding of
+    each other at 3 pixels, and the chip showed the other one (r2 camsplit1: rgb 1.03e-4 against the 3.39e-5
+    bound; camsplitdiag2: the same with one launch per batch and with the old kernel). Those pixels are found
+    by the derived bound of tests/support/raster_ambiguity.py: there the chip must show one of the geoms the
+    bound allows. Every other pixel is compared within the raster tolerance as before, but for the normal (and
+    the rgb it shades) of a curved geom, which may also differ by the derived bound of its root and
+    normalisation (camamb1: 3.51e-5 at a grazing capsule pixel against 3.39e-5)."""
+    scene = ns.Scene()
+    scene.add_plane()
+    arm = scene.add_robot(ns.asset("arm"), name="arm", pos=(0.0, 0.0, 0.15), world=False, kp=50.0, kv=5.0)
+    camera = scene.add_camera("front", pos=(2.0, 0.0, 1.0), lookat=(0.3, 0.0, 0.2), resolution=(320, 240))
+    sim = scene.build(nenv=128, device="trainium")
+    targets = np.linspace(-0.6, 0.6, sim.nenv, dtype=np.float32)[:, None].repeat(len(arm.actuators), 1)
+    for _ in range(20):
+        arm.control_dofs_position(targets)
+        sim.step()
+    sim.forward()
+    rgb = camera.render()["rgb"]
+    assert rgb.shape == (128, 240, 320, 3) and rgb.dtype == np.uint8
+    chip = sim.query("batch_camera")
+    _, record = batch_camera.run(sim._model, sim._data, device='trn')
+    seconds = [launch['seconds'] for launch in record['launches'] if launch['kernel'] == 'batch_camera']
+    assert len(seconds) > 1 and max(seconds) < 15.0
+
+    # One environment of every pack of 8 (each launch draws whole packs), against the reference.
+    rows = np.arange(0, 128, 8) + np.arange(16) % 8
+    poses = sim.read("geom_xpos", "geom_xmat", "cam_xpos", "cam_xmat", "light_xdir", "flags", "overflow_count")
+    data = loader.make_data(sim._model, len(rows), np.float32).replace(
+        **{name: value[rows] for name, value in poses.items()})
+    expected, _ = batch_camera.run(sim._model, data)
+    reference = {name: np.asarray(getattr(expected, name)) for name in IMAGES}
+    drawn = {name: np.array(chip[name])[rows].reshape(reference[name].shape) for name in IMAGES}
+    count = raster_ambiguity.check_images(
+        drawn, reference, sim._model, data, expected,
+        lambda got, want: testing.assert_fields(got, want, "raster", dtype=np.float32))
+    assert count < 1e-4 * drawn["raster_depth"].size
+    assert len({rgb[row].tobytes() for row in rows}) > 8

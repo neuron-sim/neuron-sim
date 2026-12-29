@@ -400,8 +400,8 @@ def test_wrong_fraction(advance, monkeypatch):
 
     reciprocal = device.emit_recip
 
-    def wrong(cx, widths):
-        return cx.binary('scale', reciprocal(cx, widths), 0.5)
+    def wrong(cx, widths, **options):
+        return cx.binary('scale', reciprocal(cx, widths, **options), 0.5)
 
     monkeypatch.setattr(device, 'emit_recip', wrong)
     with pytest.raises(AssertionError, match='array'):

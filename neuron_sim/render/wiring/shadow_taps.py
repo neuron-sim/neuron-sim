@@ -79,11 +79,17 @@ class _Rows:
 
 # ---- depth maps ---------------------------------------------------------------------------------------------------
 
+# the triangles of a scene go to the band kernel in chunks of a quarter of them, so that a band takes only the
+# chunks of the triangles that can cover it (``depth_maps``), at most four times the partitions of the whole set
+_SPLIT = 4
+
+
 def _band_kernel(model, ntri, size, pairs):
     """``(kernel, chunk)``: the band form of shadow_depth_pass for maps of ``size`` texels a side and ``pairs``
     (environment, light) pairs, and the triangles per chunk. Cached on the model.
 
-    The chunk is every triangle unless one row of the map with them overflows a partition. Rows per band and
+    The chunk is a quarter of the triangles (:data:`_SPLIT`; fewer when one row of the map with them overflows a
+    partition): :func:`depth_maps` gives a band only the chunks of the triangles that can cover it. Rows per band and
     partition groups ``G`` are chosen for the fewest instructions over all launches (a launch issues one band's
     instructions for ``128 * G`` partitions), within the bytes of a partition: per further row, its texels'
     depth and hit and its center.
@@ -92,7 +98,7 @@ def _band_kernel(model, ntri, size, pairs):
         from neuron_sim.render.lighting.shadow_depth_pass import kernel as depth_pass
         from neuron_sim.runtime import conv
 
-        chunk, first = max(1, ntri), None
+        chunk, first = max(1, -(-ntri // _SPLIT)), None
         while first is None:
             try:
                 first = depth_pass.build(chunk, 1, size, size, rows=1)
@@ -127,37 +133,97 @@ def _band_kernel(model, ntri, size, pairs):
 
 def depth_maps(model, tri, view, projection, near, far, size, route):
     """Depth maps (E,L,size,size) of the triangles ``tri`` (E,T,3,3) by shadow_depth_pass's band form, launched
-    through ``route``; clear texels hold 1, as the reference's."""
+    through ``route``; clear texels hold 1, as the reference's.
+
+    A partition renders one band of one light's map from one chunk of triangles; a band takes only the triangles
+    that can cover a texel of it (:func:`_covers`), in chunks, and its map is the nearest depth over its chunks, 1
+    where it has none: the kernel's map of all the triangles, bit for bit, since a texel's depth is the minimum
+    over the triangles that cover it, in any order and grouping. (2026-12-29 chip profile: a step with 1024-texel
+    maps spent 61 ms of 112 in the depth pass, whose Vector instructions run every triangle over every texel of
+    every band; about 3 of the profile scene's 14 triangles can cover a band.)"""
     from neuron_sim.render.lighting.shadow_depth_pass.kernel import centers
 
     nenv, nlight = view.shape[:2]
     ntri = tri.shape[1]
     kernel, chunk = _band_kernel(model, ntri, size, nenv * nlight)
     rows = kernel.band[0]
-    bands, chunks = -(-size // rows), -(-max(1, ntri) // chunk)
-    count = nenv * nlight * bands * chunks
-    # partition order: environment, light, band, chunk
-    env, light, band, part = np.unravel_index(np.arange(count), (nenv, nlight, bands, chunks))
-    world = np.zeros((nenv, chunks * chunk, 3, 3), np.float32)
-    world[:, :ntri] = tri
-    valid = np.zeros((nenv, chunks * chunk), bool)
-    valid[:, :ntri] = True
-    world = world.reshape(nenv * chunks, chunk, 3, 3)
-    valid = valid.reshape(nenv * chunks, chunk)
-    pieces = env * chunks + part
-    pair = env * nlight + light
+    bands = -(-size // rows)
     lines = centers(size, size)[1]
-    band_y = lines[np.minimum(band[:, None] * rows + np.arange(rows), size - 1)]
-    matrices = (np.asarray(value, np.float32).reshape(nenv * nlight, 1, 4, 4) for value in (view, projection))
-    planes = (np.asarray(value, np.float32).reshape(nenv * nlight, 1) for value in (near, far))
-    batch = _Batch(nenv=count, dtype=np.float32, tri_vert=_Rows(world, pieces), valid=_Rows(valid, pieces),
-                   light_view=_Rows(next(matrices), pair), light_projection=_Rows(next(matrices), pair),
-                   near=_Rows(next(planes), pair), far=_Rows(next(planes), pair),
-                   light_valid=np.ones((count, 1), bool), band_y=band_y,
-                   depth=np.empty((count, rows * size), np.float32), hit=np.empty((count, rows * size), bool))
-    result = route(kernel).simulate(batch)
-    depth = result.depth.reshape(nenv, nlight, bands, chunks, rows, size).min(axis=3)
+    rows_y = lines[np.minimum(np.arange(bands)[:, None] * rows + np.arange(rows), size - 1)]
+    cover = _covers(tri, view, projection, rows_y[:, 0], rows_y[:, -1], size)
+    # partitions: (environment, light, band) with its covering triangles in chunks; padding is not valid
+    pairs, faces = np.nonzero(cover.reshape(-1, ntri))
+    counts = np.bincount(pairs, minlength=nenv * nlight * bands)
+    parts = -(-counts // chunk)
+    count = int(parts.sum())
+    depth = np.ones((nenv * nlight * bands, rows * size), np.float32)
+    if count:
+        unit = np.repeat(np.arange(len(parts)), parts)
+        first = np.cumsum(parts) - parts
+        slot = np.zeros((count, chunk), np.int64)
+        valid = np.zeros((count, chunk), bool)
+        order = np.arange(len(faces)) - (np.cumsum(counts) - counts)[pairs]
+        piece = first[pairs] + order // chunk
+        slot[piece, order % chunk] = faces
+        valid[piece, order % chunk] = True
+        env, light, band = np.unravel_index(unit, (nenv, nlight, bands))
+        world = np.where(valid[..., None, None], tri[env[:, None], slot], 0).astype(np.float32)
+        pair = env * nlight + light
+        matrices = (np.asarray(value, np.float32).reshape(nenv * nlight, 1, 4, 4) for value in (view, projection))
+        planes = (np.asarray(value, np.float32).reshape(nenv * nlight, 1) for value in (near, far))
+        batch = _Batch(nenv=count, dtype=np.float32, tri_vert=world, valid=valid,
+                       light_view=_Rows(next(matrices), pair), light_projection=_Rows(next(matrices), pair),
+                       near=_Rows(next(planes), pair), far=_Rows(next(planes), pair),
+                       light_valid=np.ones((count, 1), bool), band_y=rows_y[band],
+                       depth=np.empty((count, rows * size), np.float32), hit=np.empty((count, 0), bool))
+        result = route(kernel).simulate(batch).depth.reshape(count, rows * size)
+        # the chunks of a band are consecutive partitions: its first, then the nearest with each further one
+        for level in range(int(parts.max())):
+            held = np.flatnonzero(parts > level)
+            joined = result[first[held] + level]
+            depth[held] = joined if level == 0 else np.minimum(depth[held], joined)
     return depth.reshape(nenv, nlight, bands * rows, size)[:, :, :size]
+
+
+def _covers(tri, view, projection, top, bottom, size):
+    """(E,L,B,T): whether triangle T can cover a texel of band B of light L's map, whose texel centres run from
+    ``top`` to ``bottom`` (B,) in y. False only where shadow_depth_pass's float32 coverage test fails on every
+    texel of the band.
+
+    The kernel covers a texel where the three edge functions of the triangle's clip-space (x, y, w) corners are
+    all at least 0. For a triangle with its corners in front of the light (w > 0) the exact set is the triangle in
+    normalized coordinates (x/w, y/w), so within its y span. float32 moves the corners (each clip coordinate by
+    at most 4 ulps of the sum of its products' magnitudes) and errs an edge function by at most
+    ``3e-6 * w_i * w_j * (1 + |n_i|)(1 + |n_j|)`` against ``w_i * w_j * L * d`` at distance ``d`` from an edge of
+    length ``L``; the span is widened by ten times both bounds and two texels. The kernel orients the edges by the
+    sign of the corners' determinant, which float32 gets right when it is above 1e-4 of the product of the corners'
+    lengths (its error is below 1e-6 of it). A triangle with a corner not clearly in front (w at most 1e-3 of its
+    x and y), a corner beyond 1e3, a determinant at most that bound or a non-finite input is taken in every band.
+    """
+    tri, view, projection = (np.asarray(value, np.float64) for value in (tri, view, projection))
+    corners = np.concatenate((tri, np.ones((*tri.shape[:-1], 1))), -1)
+    local = np.einsum('elij,etkj->eltki', view, corners)
+    clip = np.einsum('elij,eltkj->eltki', projection, local)
+    magnitude = np.einsum('elij,eltkj->eltki', np.abs(projection),
+                          np.einsum('elij,etkj->eltki', np.abs(view), np.abs(corners)))
+    x, y, w = clip[..., 0], clip[..., 1], clip[..., 3]
+    with np.errstate(all='ignore'):
+        front = (w > 1e-3 * np.maximum(np.abs(x), np.abs(y))) & (w > 0)
+        safe = np.where(front, w, 1.)
+        nx, ny = x / safe, y / safe
+        reach = np.maximum(np.abs(nx), np.abs(ny))
+        moved = 4 * np.finfo(np.float32).eps * magnitude[..., [0, 1, 3]].max(-1) / safe * (1 + reach)
+        lengths = np.hypot(nx - np.roll(nx, 1, -1), ny - np.roll(ny, 1, -1))
+        edge = 3e-6 * (1 + reach.max(-1)) ** 2 / lengths.min(-1)
+        margin = 10 * (moved.max(-1) + edge) + 4. / size
+        homogeneous = clip[..., [0, 1, 3]]
+        det = np.linalg.det(homogeneous)
+        oriented = np.abs(det) > 1e-4 * np.linalg.norm(homogeneous, axis=-1).prod(-1)
+        sure = (front.all(-1) & (reach.max(-1) <= 1e3) & oriented & np.isfinite(margin)
+                & np.isfinite(clip).all((-2, -1)) & np.isfinite(magnitude).all((-2, -1)))
+        low, high = ny.min(-1) - margin, ny.max(-1) + margin
+    inside = (high[:, :, None] >= np.asarray(bottom)[:, None]) & (low[:, :, None] <= np.asarray(top)[:, None])
+    return ~sure[:, :, None] | inside
 
 
 # ---- map lookups --------------------------------------------------------------------------------------------------

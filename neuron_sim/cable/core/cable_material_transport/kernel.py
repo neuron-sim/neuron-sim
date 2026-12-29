@@ -1,5 +1,6 @@
 """Stream source intervals across all cable destinations in SBUF."""
 
+from functools import lru_cache
 from typing import NamedTuple
 
 import nki
@@ -201,8 +202,11 @@ def emit(cx):
         cx.release(tile)
 
 
+@lru_cache(maxsize=32)
 def build(nseg=1, nlabel=1, G=1):
-    """Specialize only segment count, label count and physical group width."""
+    """Specialize only segment count, label count and physical group width. One kernel per specialization: the
+    device caches its compiled program by the kernel function, so a new function per call would compile on
+    every trainium launch."""
     if type(nseg) is not int or nseg < 1 or type(nlabel) is not int or nlabel < 1:
         raise ValueError('expected positive segment and label counts')
     cx = _conv.Context(G)

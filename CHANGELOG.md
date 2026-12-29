@@ -20,6 +20,22 @@ release is made.
 - The cloth-rigid link (`attach=` on a cloth) on `"trainium"` is measured on a chip: sheets of 12 x 12, 32 x 32 and
   64 x 64 vertices with a seam and of 5 x 5, 21 x 21 and 63 x 63 without one step as on cpu
   (`docs/known-limits.md`).
+- On `"trainium"` the batch camera skips, per 128-pixel tile, each batch of up to 8 curved geoms (spheres,
+  capsules, ellipsoids, cylinders) when no ray of the tile passes within a geom's bounding sphere: a run-time
+  branch around the batch's intersection and shading. The quick start's frame runs 48 Vector instructions per
+  pixel when no branch is taken, from 61; images are unchanged.
+- A step with a shadow map (`shadow_map` other than `"ray"`) runs faster on `"trainium"`, with the same images and
+  fields on every device: the shadow step's receiver queries and shading go up to 16 tiles of pixels to a launch
+  (were one; a step of two 64 x 48 images with three light slots made 199 launches, now 19), and the depth pass
+  gives each band of map rows only the triangles that can cover it, in chunks of a quarter of them, and returns
+  only the depths. On the chip, two environments: 45 ms a step with 256-texel maps (was 180 ms under the same
+  load) and 94 ms with 1024-texel maps (was 258 ms; the first step compiles in 112 s, was 383 s).
+- The raster bins only the primitives it draws as triangles or planes: the tessellation triangles of curved
+  geoms (spheres, capsules, ellipsoids, cylinders), which the pixel stage intersects exactly, no longer take a
+  tile's bucket slots. `raster_overflow` (`overflow_count`) and `RASTER_OVERFLOW` now count only those
+  primitives, on every device and with `clip`; a scene of curved geoms alone never overflows. Images are
+  unchanged. The quick start's frame runs 37 Vector instructions per pixel when no branch is taken, from 48, and
+  takes 0.89 s per 8 environments at (320, 240) on a trn2 chip, from 2.35 s.
 - `ns.GymBatch` takes `decimation=K` (default 1): one `step` writes the action once and makes `sim.step(K)`, so
   `ns.substeps(K)` can run the whole control interval as one device program; rewards, `elapsed_steps` and
   `max_episode_steps` count decisions. It takes `reset_policy=` (any `ns.reset` policy), used on explicit and
@@ -199,13 +215,47 @@ release is made.
 ### Fixed
 
 - Divisions through `prim_recip.emit_div_rounded` (capsule-capsule contact, `joint_state_delta`, sensor clock tick
-  times, PBD frame history, face orientation and compliance switch, `drive_dc_bus`, `drive_power_window`) now give
+  times, PBD frame history, face orientation and compliance switch, `drive_dc_bus`, `drive_power_window`, cable
+  remesh and batch-state transfer weights, cable viscoelastic `dt / relaxation_time`) now give
   float32 division's quotient bit for bit with NumPy on `"simulator"` and `"trainium"`, every sign, zero,
   subnormal, infinite and overflowing case included (a NaN's sign and payload aside); the residual correction it
   replaces was an ulp off for 12% of random quotients on trn2.
+- On `"trainium"` a step with a host stage (an actuation drive chain or PD law, a sensor term, a PGS, TGS or NoSlip
+  variant, a sleep hook) takes 11 to 46 ms after its first step on a trn2 chip (median per test file), was 1.6 to
+  1.9 s (up to 37 s for TGS variants): the stage's operators build a new kernel function on every call, and the
+  compiled program was keyed by that function object, so every step compiled and loaded the operator's program
+  again. A kernel's build key (`Kernel.build_key`) now names its function by what the trace reads (code, globals,
+  defaults, every closure value, the jit options), so a rebuilt kernel launches the program compiled for the first;
+  the same holds for the resident segments and leaves and the standalone `ns.ops` launches (every operator that
+  built per call, such as the PBD constraint operators, compiles once). A changed constant still compiles its own program; results are
+  unchanged.
+- `ops.run("pbd_tet_shear", ..., device="trainium")` compiles its kernel once per model (reference, tets, axis pairs,
+  iterations) instead of once per call: each call built a new kernel function, which the executor compiled
+  again, so a 96-tetrahedron box stepped 50 times compiled its 23,000-instruction kernel 50 times.
 - `pbd_compliance_switch` on `"trainium"` now divides with the float32 quotient: correctly rounded reciprocal,
   exact residual and one correction. The table reciprocal left the warm-start time ratio an ulp or two off, so
   the committed seed missed the step state's exact check (`ValueError: incorrect multiplier seed`).
+- `transport="material"` cables on `"trainium"` compile the material transport program once per segment count
+  instead of at every step (each call built a new kernel, and the device caches its programs by kernel).
+- The cable step on `"trainium"` takes its quotients, reciprocals and reciprocal square roots from the exact
+  engine instructions instead of the Scalar-engine table with Newton steps, which is 1 to 2 ulp off on the chip
+  even for exact quotients: segment lengths and units (`cable_bending_geometry`, used by every cable kernel that
+  normalizes), the bending inverse length, the remesh and batch-state transfer weights (correctly rounded,
+  `emit_div_rounded`) and the viscoelastic `dt / relaxation_time`. The chip's cable trajectories stay closer to the
+  simulator's; simulator results may change in the last bit.
+- A free cable on `"trainium"` binds the rows of `Sim.reset` (only when its controls are no longer those of
+  `Options`) and of a restore, `set_state`, fork or load with the current controls when that call runs, not in the
+  next step: the resident step after a reset or a restore no longer reads the bound frame back from the device or
+  writes it. Results are unchanged.
+- On `"trainium"` the quick start's camera (`camera.render()` of the page's (320, 240) camera, 16 environments)
+  stopped after 30 s with `NRT_TIMEOUT` (a 142 s launch, not a hang): the batch camera's launch drew all 128 rows
+  of the batch, and every 128-pixel tile picked its flat primitive's normal with one masked copy per primitive
+  (1,191 in the hand) and drew every flat primitive again for an overflow replay. The launch now draws only the
+  Sim's environment rows (2 packs of 8 for 16 environments), looks the normal up with one-hot products on the
+  Tensor engine, and runs the replay as a run-time branch taken only when one of the tile's frames overflowed:
+  the frame takes 5.4 s on a trn2 chip (Vector instructions per pixel 349 to 137, about 75 when no tile
+  overflows); images are unchanged. A batch whose launch would run longer than about 10 s is drawn by several
+  launches of whole packs of 8 environments (the page's camera: one launch per 8), so 128 environments render.
 - On `"trainium"` the cloth program and the cloth couplings compile again, with the same bits as the simulator:
   the cloth gather read its source as (rows, width), which neuronx-cc 2.29 refuses for more than 22 rows
   (`ISA validation failed: PoolBufferLoad`), and kernels embedded read-only constant tables, which the trn2 trace

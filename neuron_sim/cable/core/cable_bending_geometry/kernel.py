@@ -57,7 +57,7 @@ def _normalize(cx, vector, threshold, *, direction_floor=0.):
     cx.issue('copy_if', squared, one, invalid)
     cx.release(one)
     cx.release(invalid)
-    inverse = emit_rsqrt(cx, squared)
+    inverse = emit_rsqrt(cx, squared, exact=True)
     cx.issue('mul', inverse, inverse, valid)
     length = cx.binary('mul', squared, inverse)
     cx.release(squared)

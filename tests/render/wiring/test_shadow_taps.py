@@ -6,8 +6,8 @@ partition) and reads them with the lookups' taps form (no map on chip: the texel
 address between launches). Checked here, on the simulator:
 
 - the taps form of every lookup kernel gives the map form's outputs bit for bit, on the same inputs, at a map size
-  the map form holds; the band form gives the map form's depth maps bit for bit, with uneven bands and with the
-  triangles split into chunks;
+  the map form holds; the band form gives the map form's depth maps bit for bit, with uneven bands, with the
+  triangles split into chunks and with each band given only the triangles that can cover it;
 - at the default shadow_size the band maps match shadow_depth_pass's reference as its kernel test asks (coverage
   equal, depth within 16 float32 eps relative to 1 + |reference|);
 - the bytes per partition of the taps form do not depend on shadow_size, up to 2048.
@@ -164,6 +164,53 @@ def test_band_form_is_the_map_form(size, rows, group):
     model = _Model(scene.model, (band, ntri))
     with _sim_route():
         maps = shadow_taps.depth_maps(model, scene.tri, view, projection, near, far, size, lambda kernel: kernel)
+    assert (whole < 1).any() and (whole == 1).any()
+    equal(maps, whole)
+
+
+def _awkward(tri, seed=7):
+    """``tri`` with triangles the band culling must not drop wrongly: random ones about the scene, slivers (two
+    corners 1e-6 apart, or all three on a line), tiny ones, huge ones, ones through and behind the spot light."""
+    rng = np.random.default_rng(seed)
+    nenv = tri.shape[0]
+    points = tri.reshape(nenv, -1, 3)
+    centre, span = points.mean(1, keepdims=True), np.ptp(points, axis=1).max()
+    extra = [centre + span * rng.uniform(-.6, .6, (nenv, 3, 3)) for _ in range(6)]
+    base = centre + span * rng.uniform(-.4, .4, (nenv, 1, 3))
+    step = rng.normal(size=(nenv, 1, 3))
+    extra += [np.concatenate((base, base + 1e-6 * step, base + .5 * span * rng.normal(size=(nenv, 1, 3))), 1),
+              np.concatenate((base, base + .3 * step, base + .7 * step), 1),
+              base + 1e-5 * rng.normal(size=(nenv, 3, 3)),
+              centre + 1e4 * rng.normal(size=(nenv, 3, 3)),
+              np.concatenate((base, np.broadcast_to([[.3, -.2, 3.]], (nenv, 1, 3)),
+                              np.broadcast_to([[.3, -.2, 6.]], (nenv, 1, 3))), 1),
+              np.concatenate((base, base + [[0, 0, 5.]], base + [[1., 0, 5.]]), 1)]
+    return np.concatenate((tri, np.stack(extra, 1).reshape(nenv, -1, 3, 3)), 1).astype(np.float32)
+
+
+@pytest.mark.parametrize('rows', [1, 5])
+def test_culled_bands_are_the_map_form(rows):
+    """A band takes only the triangles that can cover it: with awkward triangles (slivers, tiny, huge, through and
+    behind the spot light) the maps are the map form's bit for bit, some triangles are left out of some bands and
+    the awkward ones are taken in every band."""
+    from neuron_sim.render.lighting.shadow_depth_pass import kernel as depth_pass
+    from neuron_sim.render.lighting.shadow_depth_pass.kernel import centers
+
+    scene = _scene()
+    view, projection, near, far = _depth_pass(scene, SMALL)
+    tri = _awkward(scene.tri)
+    ntri = tri.shape[1]
+    whole = depth_pass.build(ntri, 2, SMALL, SMALL).simulate(tri, view, projection, near, far,
+                                                             np.ones(tri.shape[:2], bool)).depth
+    lines = centers(SMALL, SMALL)[1]
+    bands = lines[np.minimum(np.arange(-(-SMALL // rows))[:, None] * rows + np.arange(rows), SMALL - 1)]
+    cover = shadow_taps._covers(tri, view, projection, bands[:, 0], bands[:, -1], SMALL)
+    # slivers and tiny ones in every band of both lights; through and behind the spot light in all of its
+    assert not cover[..., :scene.tri.shape[1]].all() and cover[..., -6:-3].all() and cover[:, 1, :, -2:].all()
+    band = depth_pass.build(-(-ntri // shadow_taps._SPLIT), 1, SMALL, SMALL, 1, rows=rows)
+    model = _Model(scene.model, (band, -(-ntri // shadow_taps._SPLIT)))
+    with _sim_route():
+        maps = shadow_taps.depth_maps(model, tri, view, projection, near, far, SMALL, lambda kernel: kernel)
     assert (whole < 1).any() and (whole == 1).any()
     equal(maps, whole)
 

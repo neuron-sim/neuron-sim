@@ -189,7 +189,7 @@ def emit(cx, capacity):
 
         widths = op('sub', bounds, old)
         source = op('mul', old_valid, op('greater', bounds, old))
-        inverse = emit_recip(cx, choose(source, widths, 1.))
+        inverse = emit_recip(cx, choose(source, widths, 1.), exact=True)
         clean = choose(expand(source, 7), material, 0.)
 
         def integrate(left, right):

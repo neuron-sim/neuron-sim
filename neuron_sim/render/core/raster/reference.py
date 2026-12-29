@@ -9,7 +9,7 @@ import numpy as np
 from neuron_sim.runtime.layout_render import BIN_CAPACITY, _hw
 from neuron_sim.render.core.raster.static import BINDING as BINDING
 from neuron_sim.render.core.raster.static import candidates, check_supported, pixels
-from neuron_sim.render.core.raster_setup.static import make_raster_tiles
+from neuron_sim.render.core.raster_setup.static import drawn_primitives, make_raster_tiles
 from neuron_sim.render.core.render_mesh import make_render_mesh
 from neuron_sim.render.core.raster_setup import reference as _raster_setup
 from neuron_sim.primitives.ray_extra.reference import ray_cylinder
@@ -93,6 +93,7 @@ def _render(m, d):
     check_supported(m)
     mesh = make_render_mesh(m)
     coef, mask = _raster_setup.coefficients(_raster_setup.transform(m, d))
+    mask = mask & drawn_primitives(m)
     buckets = _raster_setup.bin(coef, mask, make_raster_tiles(m))
     result = _raster_setup.record_overflow(d, buckets)
     tiles, directions = pixels(m)

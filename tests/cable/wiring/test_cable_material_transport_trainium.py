@@ -128,6 +128,26 @@ def test_trainium_unchanged_grid_steps_as_batch():
 
 
 @pytest.mark.simulator
+def test_trainium_transport_compiles_once_per_grid_size(monkeypatch):
+    """The transport launches cable_material_transport for every step that follows a step; on trainium the program
+    of each segment count compiles once and later steps reuse it. Chip day r2: a new kernel per call compiled at every
+    launch, 3.8 s a step against 4.9 ms for ``transport='batch'``."""
+    from neuron_sim.runtime import device as _device
+    from tests.support.simulated_trainium import trainium
+
+    compiled = []
+    with trainium() as runtime:
+        compile_ = _device._compile
+        monkeypatch.setattr(_device, '_compile', lambda kernel: compiled.append(kernel.segment) or compile_(kernel))
+        sim = attached('trn')
+        sim.step(2)
+        first, launched = len(compiled), runtime.operators
+        sim.step(3)
+    assert first and runtime.operators > launched, (first, runtime.operators, launched)
+    assert compiled[first:] == [], compiled[first:]
+
+
+@pytest.mark.simulator
 @pytest.mark.parametrize(('name', 'value'), [('marker', (0., 1., 2.)), ('density', (1., 2., 3.))])
 def test_trainium_refuses_a_feed_of_the_wrong_shape_at_attach(name, value):
     """The feed check of the simulator, on trainium: refused when the options are attached (two marker labels

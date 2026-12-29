@@ -139,9 +139,13 @@ ports are copied from the resident batch as the step has left them so far, `run`
 fields it writes are copied back into the resident batch before the next launch. A render host pass reads a host
 copy of the batch with the current frame's images, and its images go back into the frame for the following passes.
 In all three the operators the host code calls launch their kernels on the NeuronCore, and `sim.last_run()` marks
-the stage with `execution="host"`. This path has run with every launch in the NKI simulator
-(`tests/support/simulated_trainium.py`), not yet on a chip; the solver and sensors stages there give the
-simulator's records bit for bit. See [Actuation](topics/actuation.md#devices), [MPM](topics/mpm.md#devices),
+the stage with `execution="host"`. An operator's program is compiled and loaded on its first launch only, so after
+the first step a host stage costs its own Python, its standalone launches and the copies of its ports: a step with
+an actuation, sensor, sleep or solver-variant stage took 11 to 46 ms on a trn2 chip (median per test file; the
+first step compiles, 20 to 40 s). This path has run with every launch in the NKI simulator
+(`tests/support/simulated_trainium.py`), where the solver and sensors stages give the simulator's records bit for
+bit, and on a trn2 chip (`tests/chip/solver/test_variants_trainium.py`, `tests/chip/sensors/`,
+`tests/chip/actuation/test_on_trainium.py`). See [Actuation](topics/actuation.md#devices), [MPM](topics/mpm.md#devices),
 [Constraints](topics/constraints.md), [Sensors](topics/sensors.md) and [Rendering](guide/rendering.md).
 
 ### Coupling links on trainium

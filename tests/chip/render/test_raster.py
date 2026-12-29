@@ -28,7 +28,7 @@ from tests.render.core.test_raster_bucket_chain import EPS, MOTION, check_slots,
 from tests.render.core.test_raster_bucket_chain import WORLD as RASTER_BUCKET_OCCLUSION_CHAIN_WORLD
 from tests.render.core.test_raster import OUTPUTS, loaded, scene
 from neuron_sim.render.core.render_mesh import make_render_mesh
-from neuron_sim.render.core.raster_setup.static import make_raster_tiles
+from neuron_sim.render.core.raster_setup.static import drawn_primitives, make_raster_tiles
 from neuron_sim.render.core.raster_setup import reference as setup
 from neuron_sim.render.core.raster import reference
 from neuron_sim.render.core.raster import reference as numpy_ref
@@ -427,7 +427,7 @@ def raster_reverse_declaration_check_buckets(frame, buckets):
     assert local.dtype == np.float32 and local.shape == (*ids.shape, 12)
     tiles = make_raster_tiles(frame.model)
     coef, valid = setup.coefficients(setup.transform(frame.model, frame.data))
-    expected = setup.bin(coef, valid, tiles)
+    expected = setup.bin(coef, valid & drawn_primitives(frame.model), tiles)
     np.testing.assert_array_equal(ids, expected.indices[0])
     np.testing.assert_array_equal(overflow, expected.overflow[0])
     np.testing.assert_array_equal(overflow, 0)
@@ -864,29 +864,38 @@ def original():
 def front(original):
     _, model, data = original
     result, stats = capture_front(model, data)
-    assert stats['batch_size'] == 512
+    # The humanoid's only primitive the pixel stage draws as such is its floor plane: capsules and spheres are
+    # intersected exactly and their tessellation is not binned, so the widest setup batch holds one primitive.
+    assert stats['batch_size'] == 1
     return result
 
 
 def test_default_sources(original, front):
+    """Every bucket holds the plane alone where it reaches and none overflows; its localized source is finite."""
     _, model, _ = original
     ids, local, overflow, lengths = front
     mesh = make_render_mesh(model)
     tile = (*PIXEL[:2], 1)
-    assert overflow[tile] > 0 and lengths[tile] == ids.shape[-1]
-    slot, = np.flatnonzero(ids[tile] == mesh.ntri)
-    assert mesh.plane_geom[0] == 0
-    assert np.isfinite(local[tile][slot]).all()
-    assert ids[0, 0, 0, 13] == 3978
+    assert mesh.plane_geom[0] == 0 and mesh.ntri > BIN_CAPACITY
+    assert not overflow.any() and lengths[tile] == 1
+    assert ids[tile][0] == mesh.ntri and (ids[tile][1:] == -1).all()
+    np.testing.assert_array_equal(np.unique(ids), [-1, mesh.ntri])
+    assert np.isfinite(local[tile][0]).all()
 
 
 @pytest.mark.parametrize('field', ['index', 'source'])
 def test_wrong_source(original, front, field):
+    """A bucket naming a tessellation triangle, or holding another tile's localized plane, is caught."""
     _, model, data = original
     changed = list(front)
     port = int(field == 'source')
+    tile = (*PIXEL[:2], 1)
     changed[port] = front[port].copy()
-    changed[port][0, 0, 0, 13] = front[port][0, 0, 0, 14]
+    if field == 'index':
+        changed[port][tile][0] = make_render_mesh(model).ntri - 1
+    else:
+        changed[port][tile][0] = front[port][(*PIXEL[:2], 2)][0]
+        assert not np.array_equal(changed[port][tile][0], front[port][tile][0])
     with pytest.raises(AssertionError):
         check_outputs(model, data, changed)
 

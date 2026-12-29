@@ -302,6 +302,21 @@ is a way. The topic and guide pages give more detail.
 - On the simulator and trainium, in a model with a height field, the batch camera draws at most 16,384
   triangles in all, the terrain's triangles included (`CapacityError`). The reference device has no such
   limit.
+- On trainium the batch camera's time grows with the pixels times the scene's primitives: the quick start's
+  hand (1,191 flat triangles, 21 curved geoms) at (320, 240) takes about 0.9 s per 8 environments on a trn2
+  chip. A batch is drawn by several launches of 8 environments or more, each estimated to stay under 10 s, as
+  the Neuron runtime stops one launch after 30 s (`NRT_TIMEOUT`); a scene whose 8 environments alone take
+  longer than 30 s still stops there. The lit frame of `ns.render.Options(lighting=True)` draws a batch in one
+  launch.
+- A tile of the batch camera holds the nearest 128 triangles and planes reaching it. More set the environment's
+  `RASTER_OVERFLOW` flag, add the dropped count to its `raster_overflow` counter, and draw the tile again from
+  every primitive (slower, same image). Curved geoms (spheres, capsules, ellipsoids, cylinders) are intersected
+  exactly and do not count: their tessellation triangles are not binned.
+- Where two curved geoms (or a curved geom and a flat surface) are within float32 rounding of each other in
+  depth, as at the seam of two touching capsules, the batch camera on the simulator or trainium may show the
+  other one than the reference does: its ray intersections round differently. The test suite finds such pixels
+  with a derived float32 bound (`tests/support/raster_ambiguity.py`); the quick start's hand with the arm's
+  poses spread over 128 environments has about one in 50,000 pixels.
 - On trainium, `camera.render` writes into the published raster fields, so it replaces the lit frame of
   `ns.render.Options(lighting=True)` for that step.
 - Images show the poses of the last step or forward. After a `sim.reset`, `sim.write` or `camera.set_pose`
@@ -311,9 +326,9 @@ is a way. The topic and guide pages give more detail.
   Sim raises `ns.ops.DeviceUnavailable`. On `"cpu"`, `sim.tool("render_pose")` gives every world pose.
 - On the simulator and trainium the shadow maps (`shadow_map` other than `"ray"`), `spotlight="shadow_map"` and
   the `projector_light` term launch their kernels at any `shadow_size` (64 to 2048 checked). No partition holds a
-  whole map: the depth pass renders bands of map rows (at 256 x 256, up to 90 rows of 12 triangles per partition;
-  larger meshes are split into triangle chunks, joined by nearest depth), and the shading kernels fetch the texels
-  their pixels sample between launches. Each shading kernel launches twice per tile of pixels (`soft_shadow`
+  whole map: the depth pass renders bands of map rows, each from only the triangles that can cover it, in chunks
+  of a quarter of the scene's triangles joined by nearest depth, and the shading kernels fetch the texels their
+  pixels sample between launches. Each shading kernel launches twice per tile of pixels (`soft_shadow`
   three times), and the maps travel through the host: on trainium the shadow step with a map runs on the host
   between the resident passes. The NKI simulator is slow at this: one step of a 16 x 12 frame with a 256 map takes
   about 15 s; use small images and few lights there.
