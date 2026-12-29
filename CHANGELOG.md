@@ -195,6 +195,18 @@ release is made.
 - `pbd_compliance_switch` on `"trainium"` now divides with the float32 quotient: correctly rounded reciprocal,
   exact residual and one correction. The table reciprocal left the warm-start time ratio an ulp or two off, so
   the committed seed missed the step state's exact check (`ValueError: incorrect multiplier seed`).
+- `transport="material"` cables on `"trainium"` compile the material transport program once per segment count
+  instead of at every step (each call built a new kernel, and the device caches its programs by kernel).
+- The cable step on `"trainium"` takes its quotients, reciprocals and reciprocal square roots from the exact
+  engine instructions instead of the Scalar-engine table with Newton steps, which is 1 to 2 ulp off on the chip
+  even for exact quotients: segment lengths and units (`cable_bending_geometry`, used by every cable kernel that
+  normalizes), the bending inverse length, the remesh and batch-state transfer weights (correctly rounded,
+  `emit_div_rounded`) and the viscoelastic `dt / relaxation_time`. The chip's cable trajectories stay closer to the
+  simulator's; simulator results may change in the last bit.
+- A free cable on `"trainium"` binds the rows of `Sim.reset` (only when its controls are no longer those of
+  `Options`) and of a restore, `set_state`, fork or load with the current controls when that call runs, not in the
+  next step: the resident step after a reset or a restore no longer reads the bound frame back from the device or
+  writes it. Results are unchanged.
 - On `"trainium"` the cloth program and the cloth couplings compile again, with the same bits as the simulator:
   the cloth gather read its source as (rows, width), which neuronx-cc 2.29 refuses for more than 22 rows
   (`ISA validation failed: PoolBufferLoad`), and kernels embedded read-only constant tables, which the trn2 trace

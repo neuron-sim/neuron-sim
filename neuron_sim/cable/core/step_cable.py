@@ -216,28 +216,46 @@ class Cable:
         """Take in a restore, ``set_state``, fork or load of the rows ``rows`` ((env,) bool, or None for every row).
 
         A saved state carries each row's bound frame, its commit and the batch controls the frame was bound with,
-        not the controls this owner keeps on the host. The next :meth:`before_step` binds those rows with this
-        owner's controls, so the same restore steps alike on every device whatever point the state was saved at.
+        not the controls this owner keeps on the host. Those rows are bound with this owner's controls before their
+        next step, so the same restore steps alike on every device whatever point the state was saved at: on the
+        host path by the next :meth:`before_step`; on trainium here, with the restore (:meth:`rebind`, which reads
+        the restored frame back from the device), so the resident step that follows reads nothing back and writes
+        nothing.
         """
         nenv = self._sim._data.nenv
         rows = np.ones(nenv, bool) if rows is None else np.asarray(rows, bool).reshape(nenv)
+        if self._frames is not None:
+            self.rebind(rows)
+            return
         marked = self.__dict__.get('_restored')
         self._restored = rows.copy() if marked is None else marked | rows
 
     def reset_rows(self, ids):
         """Take in a ``Sim.reset`` of the rows ``ids`` ((n,) int). The reset puts back each row's bound frame as
         ``Options`` (or ``enable``) bound it, with the controls of that first bind; the controls are this owner's,
-        held on the host, as after a restore, so the next :meth:`before_step` binds those rows with this owner's
-        controls (:meth:`restored_rows`) on every device, and their first step after the reset uses them."""
+        held on the host, as after a restore, so those rows are bound with this owner's controls before their first
+        step after the reset, on every device: on the host path by the next :meth:`before_step`
+        (:meth:`restored_rows`); on trainium here, with the reset, and only when this owner's controls are no longer
+        those of the first bind (``Frames.seed_controls``): otherwise the reset frame already holds them. So the
+        resident step after a reset reads nothing back and writes nothing. A reset of every row leaves the bound
+        frame of every row the first one, whose target the host holds (``Frames.seed_target``)."""
         rows = np.zeros(self._sim._data.nenv, bool)
         rows[np.asarray(ids, np.intp).reshape(-1)] = True
-        self.restored_rows(rows)
+        frames = self._frames
+        if frames is None:
+            self.restored_rows(rows)
+            return
+        if not frames.seeded_controls():
+            self.rebind(rows)
+        elif rows.all():
+            frames._target = {name: value.copy() for name, value in frames.seed_target.items()}
+            self._hold()
 
     @property
     def needs_before_step(self):
         """True when :meth:`before_step` may bind before a step, so ``Sim.step`` runs one step at a time: always on
         the host path, whose step reads the previous state the frame was bound with; on trainium, whose resident
-        program reads its own last commit, after a restore (``restored_rows``), and always when the solver binds
+        program reads its own last commit (a restore or a reset binds when it happens), only when the solver binds
         every step (``binds_every_step``)."""
         return self._frames is None or self.__dict__.get('_restored') is not None or self.binds_every_step
 
@@ -261,11 +279,12 @@ class Cable:
         a restore (``restored_rows``) or a reset (``reset_rows``) every such row is bound with this owner's
         controls: a stepped row by that bind, a row bound and not yet stepped (saved so, or reset) by packing the
         controls of its bound frame again (:meth:`rebind`). On trainium the resident program goes on from its last
-        commit by itself, which equals that bind, so only a restore or a reset binds: the bound frame of every row
-        again, with this owner's controls. With
+        commit by itself, which equals that bind, and a restore or a reset bound its rows with this owner's
+        controls when it happened (:meth:`restored_rows`, :meth:`reset_rows`), so nothing binds here and the
+        resident step reads nothing back. With
         :attr:`binds_every_step` a step since the last bind is followed by ``bind`` on trainium as on the host
-        path (the rows :meth:`stepped` does not name are ``keep``); it binds the frame of every row again with this
-        owner's controls, and the restored or reset rows, which it keeps, are bound again with them first.
+        path (the rows :meth:`stepped` does not name are ``keep``, among them the reset rows, which keep the frame
+        the reset bound).
 
         Returns
         -------

@@ -113,7 +113,11 @@ def reference(target, controls, previous):
     return result
 
 
-def check(got, expected, names):
+def check(got, expected, names, propagated=None):
+    """``got`` within the cable kernel bound of ``expected``: 16 float32 eps of 1 + |value| (three rounds for tension
+    and reaction), plus ``propagated[name]`` where given, the difference a step takes in from inputs that already
+    differ (an absolute ``expected``-shaped array, see tests/cable/core/test_cable_resident_steps.py ``follow``).
+    The fixed and empty nodes, and the masked rows, are compared bit for bit."""
     assert got.keys() == expected.keys() == schema.AXES.keys()
     for name in names:
         actual, want = got[name], expected[name]
@@ -127,7 +131,10 @@ def check(got, expected, names):
         values = want[finite].astype(np.float64)
         error = np.abs(actual[finite] - values)
         rounds = ROUNDS if name in ('reaction', 'tension') else 1
-        ratio = error / (16 * np.finfo(np.float32).eps * rounds * (1 + np.abs(values)))
+        bound = 16 * np.finfo(np.float32).eps * rounds * (1 + np.abs(values))
+        if propagated is not None and name in propagated:
+            bound = bound + np.asarray(propagated[name], np.float64)[finite]
+        ratio = error / bound
         assert np.all(ratio <= 1), (name, ratio.max(), ratio.argmax())
         if name in ('position', 'velocity', 'predicted_position'):
             mask = expected['fixed'] | (expected['node_id'] < 0)

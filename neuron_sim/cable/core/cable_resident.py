@@ -214,6 +214,17 @@ class Frames:
         self._controls = {}
         self._target = None
         self.seed = self.prepare(target, **controls)
+        # what Sim.reset puts back: the seed frame, packed from this target with these controls
+        self.seed_target, self.seed_controls = self._target, deepcopy(self._controls)
+
+    def seeded_controls(self):
+        """True when the controls frames are bound with now are those of the seed frame (:attr:`seed_controls`),
+        value for value, so a row reset to the seed frame holds them."""
+        if self._controls.keys() != self.seed_controls.keys():
+            return False
+        return all(np.shape(value) == np.shape(self.seed_controls[name])
+                   and np.array_equal(np.asarray(value), np.asarray(self.seed_controls[name]))
+                   for name, value in self._controls.items())
 
     def __copy__(self):
         """A copy with its own controls and target, so preparing one never changes the other's frames."""
