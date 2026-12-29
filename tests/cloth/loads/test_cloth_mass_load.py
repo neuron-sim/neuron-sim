@@ -375,3 +375,32 @@ def test_routed_sees_the_device_launch_of_a_kept_kernel():
             sim.step()
     assert record.builds['cloth_mass_load'] == 0
     assert any(module.startswith('neuron_sim.cloth.loads.cloth_mass_load') for module in record.launches)
+
+
+@pytest.mark.simulator
+def test_a_cloth_field_read_copies_that_field_only_on_trainium():
+    """``sim.solver('cloth').read(name)`` copies only the fields it is asked for from the device: the weight term
+    reads seven cloth fields a step, and each read copied the whole declared state (on a chip about 92 ms a step
+    of host time for a 32 x 32 sheet). The values are those of a read of every field."""
+    from unittest.mock import patch
+
+    from neuron_sim.runtime import device as _device
+    from tests.api.deformables.test_trainium_materials import _cloth
+    from tests.support.simulated_trainium import trainium
+
+    with trainium():
+        sim, _ = _cloth('trainium')
+        sim.step()
+        cloth = sim.solver('cloth')
+        everything = cloth.read()
+        transfer = _device._transfer_tensor
+        with patch.object(_device, '_transfer_tensor', side_effect=transfer) as copies:
+            one = cloth.read('position')
+        assert copies.call_count == 1
+        assert one.keys() == {'position'}
+        np.testing.assert_array_equal(one['position'], everything['position'])
+        with patch.object(_device, '_transfer_tensor', side_effect=transfer) as copies:
+            two = cloth.read('velocity', 'position', env_ids=[1])
+        assert copies.call_count == 2
+        for name in two:
+            np.testing.assert_array_equal(two[name], everything[name][[1]])

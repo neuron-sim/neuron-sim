@@ -14,6 +14,8 @@ release is made.
 - On `"trainium"` a cloth with weight (the `cloth_mass_load` term, the default of `add_deformable`) builds its
   weight kernel once per mesh: it was built, and before content build keys compiled, again on every step (a
   weighted 11 x 11 sheet of 2 environments took 5.7 s a step on a chip, 32 x 32 44 s, 64 x 64 9.5 min).
+- On `"trainium"` `sim.solver("cloth").read(name)` copies only the fields named from the device, not the whole
+  cloth state; the weight term reads seven fields a step this way.
 - The cloth-rigid link (`attach=` on a cloth) on `"trainium"` is measured on a chip: sheets of 12 x 12, 32 x 32 and
   64 x 64 vertices with a seam and of 5 x 5, 21 x 21 and 63 x 63 without one step as on cpu
   (`docs/known-limits.md`).

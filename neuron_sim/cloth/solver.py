@@ -806,7 +806,7 @@ class Solver(attach.Solver):
         unknown = [name for name in names if name not in self.fields]
         if unknown:
             raise ValueError(f'cloth solver: unknown field {", ".join(unknown)}')
-        state = step_extension.read_state(self._sim, self.topic)
+        state = step_extension.read_state(self._sim, self.topic, names)
         if env_ids is None:
             return {name: state[name] for name in names}
         ids = self._sim._env_ids(env_ids)
