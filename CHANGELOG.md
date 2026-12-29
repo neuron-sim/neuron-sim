@@ -189,6 +189,9 @@ release is made.
 
 ### Fixed
 
+- The streamed MPM step (`mpm_stream_rows`) did not compile for trn2: its block loops ran inside one
+  `nl.no_reorder()` region, where neuronx-cc refuses a runtime loop. Each straight run between the loops and each
+  block is now its own ordered region; the simulator results are the same bits.
 - A calibrated camera (MJCF `sensorsize` with `focalpixel="120 60"`, for example) was drawn with one pixel pitch
   from its vertical field of view, so a `camprojection` keypoint, which uses both focal lengths as MuJoCo does,
   landed on background (a sphere's centre projected to column 94, drawn at columns 76 to 81). The raster camera

@@ -437,3 +437,35 @@ def test_subnormal_node_mass():
         assert np.isfinite(getattr(actual, name)).all(), name
     assert_array_equal(actual.free_velocity[subnormal], 0)
     assert_array_equal(actual.grid_velocity[subnormal], 0)
+
+
+@pytest.mark.simulator
+def test_ordered_regions_refuse_dynamic_control_flow(monkeypatch):
+    """The host guard of every MPM test (``tests/mpm/conftest.py``): a rolled ``fori_loop``, a ``while_loop`` or an
+    ``if_else`` on a runtime value inside ``nl.no_reorder()`` raises, as neuronx-cc refuses it ("no_reorder region
+    cannot contain dynamic loops", chip day r2); the same calls outside a region, an unrolled loop and an ``if_else``
+    on a Python bool inside one go through."""
+    from contextlib import nullcontext
+
+    import nki.language as nl
+
+    from tests.support.ordered_regions import DynamicControlFlowInOrderedRegion, refuse_dynamic_control_flow
+
+    calls = []
+    monkeypatch.setattr(nl, 'no_reorder', nullcontext)
+    monkeypatch.setattr(nl, 'fori_loop', lambda lower, upper, body, step=1, unroll=None: calls.append('for'))
+    monkeypatch.setattr(nl, 'while_loop', lambda init, body: calls.append('while'))
+    monkeypatch.setattr(nl, 'if_else', lambda cond, then, other=None: calls.append('if'))
+    with refuse_dynamic_control_flow():
+        nl.fori_loop(0, 2, print, unroll=False)
+        nl.while_loop(1, print)
+        nl.if_else(object(), print)
+        with nl.no_reorder():
+            nl.fori_loop(0, 2, print, unroll=True)
+            nl.if_else(True, print)
+            for refused in (lambda: nl.fori_loop(0, 2, print, unroll=False), lambda: nl.fori_loop(0, 2, print),
+                            lambda: nl.while_loop(1, print), lambda: nl.if_else(object(), print)):
+                with pytest.raises(DynamicControlFlowInOrderedRegion, match='inside nl.no_reorder'):
+                    refused()
+        nl.fori_loop(0, 2, print, unroll=False)
+    assert calls == ['for', 'while', 'if', 'for', 'if', 'for']

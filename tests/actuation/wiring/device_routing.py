@@ -63,6 +63,8 @@ class _Recorder:
         self.reference_calls, self.launches = 0, []
         self.files = _reference_files(name)
         self.sims, self.routes = [], []
+        # per record: the index in ``sims`` of the Sim that stepped; the test's own AssertionError that ended it early
+        self.stepped, self.ended = [], None
 
     def profile(self, frame, event, arg):
         if self.stepping and event == 'call' and frame.f_code.co_filename in self.files:
@@ -76,6 +78,7 @@ class _Recorder:
         with contextlib.suppress(KeyError, ValueError, AttributeError):
             record.update({f'actuation.{key}': value for key, value in sim.solver('actuation').read().items()})
         self.records.append(record)
+        self.stepped.append(next(index for index, made in enumerate(self.sims) if made is sim))
         run = sim.last_run()
         self.routes.append(tuple((step['segment'], step['execution']) for step in (run or {}).get('steps', ())))
 
@@ -143,19 +146,32 @@ def _chained(sim):
     return chain.declared(sim._model) is not None or pd_law.declared(sim._model) is not None
 
 
-def replay(name, test, device, steps=0, **arguments):
+def replay(name, test, device, steps=0, follow=None, **arguments):
     """Run ``test`` (``'module::function'``) with every Sim on ``device``; return the recorder of ``name``.
 
     ``steps``: afterwards step every Sim the test made with a drive chain or a PD law ``steps`` more times, in the
     order the test made them, recording each step as the test's own (``len(recorder.own)`` records are the test's).
+
+    ``follow``: the recorder of a replay of the same test on another device. When the test's own exact checks end
+    this run early (``recorder.ended``), the Sims it stepped after that point in ``follow`` are stepped here in the
+    same order, so that both runs make the same steps and their records line up one for one. On a NeuronCore the
+    test's bit-for-bit checks against the NumPy reference can stop it after its first step where the simulator runs
+    all of them (its transcendental functions round apart from the host's in the last bits), and the steps it then
+    skips are the ones its checks are there for.
     """
     recorder = _Recorder(name)
     with _patched(recorder, device):
         try:
             _function(test)(**arguments)
-        except AssertionError:
+        except AssertionError as error:
             if device == 'reference':
                 raise
+            recorder.ended = f'after {len(recorder.records)} step records: {error}'
+            if follow is not None:
+                for index in follow.stepped[len(recorder.records):follow.own]:
+                    if index >= len(recorder.sims):
+                        break
+                    recorder.sims[index].step()
         recorder.own = len(recorder.records)
         for sim in [sim for sim in recorder.sims if _chained(sim)]:
             for _ in range(steps):
@@ -202,6 +218,23 @@ def close(actual, expected, name):
                                         f'first at {np.argwhere(over)[0]}: {got[over][0]} vs {value[over][0]}')
 
 
+def worst(actual, expected):
+    """The largest ``|actual - expected| / bound(expected)`` of each real field over the records (0 where every value
+    is the same, NaN for NaN), and the number of integer entries that differ: ``{key: ratio or count}``."""
+    out = {}
+    for got_record, want_record in zip(actual, expected, strict=False):
+        for key, value in want_record.items():
+            value, got = np.asarray(value), np.asarray(got_record[key])
+            if value.dtype.kind in 'biu':
+                out[key] = out.get(key, 0) + int((got != value).sum())
+                continue
+            same = (got == value) | (np.isnan(got) & np.isnan(value))
+            with np.errstate(invalid='ignore'):
+                ratio = np.where(same, 0., np.abs(got.astype(np.float64) - value) / bound(value))
+            out[key] = max(out.get(key, 0.), float(ratio.max(initial=0.)))
+    return out
+
+
 STEPS = 2
 
 
@@ -239,21 +272,33 @@ def check_trainium(name, test, segments=None, steps=STEPS, **arguments):
     return cpu, sim, trn
 
 
+def _launches(recorder, segments):
+    from collections import Counter
+
+    return Counter(segment for segment in recorder.launches if segment in segments)
+
+
 def check_chip(name, test, segments=None, steps=STEPS, **arguments):
     """:func:`check_trainium` on a NeuronCore: the same run with every launch on the chip, its records against the
-    simulator's within :func:`bound` (the chip and the NKI simulator round alike only to the bound)."""
+    simulator's within :func:`bound` (the chip and the NKI simulator round alike only to the bound).
+
+    The test's own bit-for-bit checks against the NumPy reference may end the chip run before the simulator's
+    (``replay``'s ``follow``): the chip run then makes the simulator run's remaining steps itself, so every step the
+    simulator made is compared, integers exactly."""
     segments = set(segments or (name,))
     cpu, _ = check(name, test, segments, **arguments)
     sim = replay(name, test, 'sim', steps, **arguments)
-    trn = _on_trainium(name, test, segments, sim, steps, **arguments)
+    trn = _on_trainium(name, test, segments, sim, steps, follow=sim, **arguments)
     assert len(trn.records) == len(sim.records), (len(trn.records), len(sim.records))
     close(trn.records, sim.records, f'{name}: trainium against the simulator')
     return cpu, sim, trn
 
 
-def _on_trainium(name, test, segments, sim, steps, **arguments):
-    trn = replay(name, test, 'trn', steps, **arguments)
-    assert trn.records and trn.own == sim.own, (trn.own, sim.own)
+def _on_trainium(name, test, segments, sim, steps, follow=None, **arguments):
+    trn = replay(name, test, 'trn', steps, follow, **arguments)
+    assert trn.records and trn.own == sim.own, (trn.own, sim.own, trn.ended, sim.ended)
+    # the operator's kernel launches as often as on the simulator: one launch per step, no step merged or skipped
+    assert _launches(trn, segments) == _launches(sim, segments), (_launches(trn, segments), _launches(sim, segments))
     assert trn.reference_calls == 0, f'{name}: the trainium steps called the NumPy reference {trn.reference_calls}x'
     assert segments & set(trn.launches), f'{name}: no kernel of the operator launched; launched {set(trn.launches)}'
     hosted = {segment for route in trn.routes for segment, execution in route if execution == 'host'}
