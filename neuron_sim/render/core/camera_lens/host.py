@@ -7,9 +7,16 @@ import numpy as np
 
 from neuron_sim.render.core.camera_lens.static import Camera, Lens, Query
 from neuron_sim.runtime.device_names import canonical
+from neuron_sim.runtime.layout_render import calibrated, pinhole
 
 
 def cameras(m, lenses=None):
+    """The ``Camera`` of every camera of ``m``: a fisheye of ``lenses``, else the model's pinhole.
+
+    A pinhole without a sensor size has the focal length ``height / (2 tan(fovy / 2))`` and its axis at the image
+    centre; a calibrated one (MJCF ``sensorsize``) has the two focal lengths and the principal point of
+    ``layout_render.pinhole``, the camera the raster draws.
+    """
     lenses = {} if lenses is None else lenses
     if not isinstance(lenses, Mapping):
         raise TypeError('lenses must map camera ids to Lens')
@@ -20,6 +27,10 @@ def cameras(m, lenses=None):
             raise TypeError('expected Lens')
     if not m.ncam:
         raise ValueError('at least one camera required')
+    sensor = getattr(m, 'cam_sensorsize', None)
+    lens_table = None
+    if sensor is not None and calibrated(sensor).any():
+        lens_table = pinhole(m.cam_fovy, m.cam_resolution, m.cam_intrinsic, sensor)
     result = []
     for index in range(m.ncam):
         width, height = map(int, m.cam_resolution[index])
@@ -27,20 +38,18 @@ def cameras(m, lenses=None):
             raise ValueError('invalid cam_resolution')
         xi = float(lenses.get(index, Lens()).xi)
         if xi:
-            focal = xi * min(width, height) / 2
-        else:
-            angle = float(m.cam_fovy[index])
-            if not 0 < angle < 180:
-                raise ValueError('invalid pinhole cam_fovy')
-            focal = height / (2 * tan(radians(angle) / 2))
-        result.append(Camera(width, height, focal, xi))
-    pinholes = [index for index, camera in enumerate(result) if not camera.xi]
-    if pinholes and getattr(m, 'cam_sensorsize', None) is not None:
-        from neuron_sim.render.core.raster_setup.static import require_square
-
-        require_square('the camera lens model (path tracer, camera_lens)',
-                       *(np.asarray(field)[pinholes] for field in (m.cam_fovy, m.cam_resolution, m.cam_intrinsic,
-                                                                   m.cam_sensorsize)), ids=pinholes)
+            result.append(Camera(width, height, xi * min(width, height) / 2, xi))
+            continue
+        angle = float(m.cam_fovy[index])
+        if not 0 < angle < 180:
+            raise ValueError('invalid pinhole cam_fovy')
+        if lens_table is not None and calibrated(sensor)[index]:
+            fx, fy, cx, cy = map(float, lens_table[index])
+            if not (np.isfinite((fx, fy, cx, cy)).all() and fx > 0 and fy > 0):
+                raise ValueError('invalid calibrated camera: focal lengths must be finite and > 0')
+            result.append(Camera(width, height, fx, 0., fy, (cx - .5, cy - .5)))
+            continue
+        result.append(Camera(width, height, height / (2 * tan(radians(angle) / 2)), 0.))
     return tuple(result)
 
 

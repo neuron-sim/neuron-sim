@@ -7,8 +7,8 @@ columns 76-81. Now every device draws each camera with its two focal lengths and
 principal point. Checked here: the reviewer's scene through ``sim.camera(...).render`` on cpu, the simulator and
 trainium (launches in the NKI simulator, tests/support/simulated_trainium.py); every pixel of a scene with three
 kinds of camera against the independent frustum rays of ``test_raster.exhaustive``; the kernel's tile table; the
-queries that read the raster's cameras; MuJoCo's own renderer when an EGL context can be made; the passes that
-image by ``fovy`` alone refusing what they cannot draw.
+queries that read the raster's cameras; MuJoCo's own renderer when an EGL context can be made; the path tracer and
+screen_occlusion, which take the same calibration (they used to draw by ``fovy`` alone and refused these cameras).
 """
 
 import json
@@ -20,7 +20,7 @@ import numpy as np
 import pytest
 
 import neuron_sim as ns
-from neuron_sim import errors, ops, render
+from neuron_sim import ops, render
 from neuron_sim.render.core.batch_camera import host as batch_camera
 from neuron_sim.render.core.raster import reference as raster
 from neuron_sim.render.core.raster_setup import static as calibration
@@ -224,24 +224,119 @@ def test_shadow_cascades_enclose_a_calibrated_camera():
         assert np.isclose(half, max(top, -bottom)) or np.isclose(half * width / height, max(right, -left))
 
 
-def test_fovy_only_passes_refuse_what_they_cannot_draw():
-    """The path tracer and screen_occlusion image by fovy alone: two focal lengths or an off-centre principal point
-    are refused with the camera named; a calibrated camera with square pixels and a centred principal point is
-    drawn."""
-    sim = ns.Sim(reviewed(120, resolution='16 12'))
-    sim.forward()
-    with pytest.raises(errors.UnsupportedModelError, match='camera 0: fx, fy, cx, cy = 120, 60'):
-        sim.camera('eye').render(mode='pathtrace')
-    square = ns.Sim(reviewed(60, resolution='16 12'))
-    square.forward()
-    assert square.camera('eye').render(mode='pathtrace')['rgb'].shape == (1, 12, 16, 3)
-    occlusion = render.Options(lighting=True, terms=[ops.Use('screen_occlusion', radius=.5, bias=.02)])
-    sim = ns.Sim(reviewed(60, resolution='16 12', principal='3 0'), options=[occlusion])
-    with pytest.raises(errors.UnsupportedModelError, match='screen_occlusion .* camera 0: fx, fy, cx, cy = 60, 60, 5'):
-        sim.step()
-    square = ns.Sim(reviewed(60, resolution='16 12'), options=[occlusion])
-    square.step()
-    assert square.solver('render').read('render_occlusion')['render_occlusion'].shape == (1, 1, 12, 16)
+def outline(mask):
+    """True at pixels of ``mask`` with a 4-neighbour on the other side of the sphere's edge (geom 0)."""
+    sphere = np.pad(mask == 0, 1, mode='edge')
+    centre = sphere[1:-1, 1:-1]
+    return ((sphere[:-2, 1:-1] != centre) | (sphere[2:, 1:-1] != centre) | (sphere[1:-1, :-2] != centre)
+            | (sphere[1:-1, 2:] != centre))
+
+
+def check_path_tracer_on_the_sphere(device, principal='0 0', **scene):
+    """Path trace the reviewer's scene for ``fx`` 60 and 120: the sphere's centre, where MuJoCo's renderer draws it
+    (the camprojection pixel moved by minus the principal point), is inside the path-traced sphere and is its
+    middle, the path-traced and raster spheres have the same middle, and the two images differ only on the
+    raster sphere's outline (the path tracer's first sample is jittered inside the pixel). Returns the
+    path-traced segmentation per ``fx``."""
+    shift = np.array(principal.split(), float)
+    masks = {}
+    for fx in (60, 120):
+        sim = ns.Sim(reviewed(fx, principal=principal, **scene), device=device)
+        sim.forward()
+        u, v = np.asarray(sim.sensor('pixel')[0], np.float64) - shift
+        raster = sim.camera('eye').render(rgb=False, segmentation=True)['segmentation'][0]
+        traced = sim.camera('eye').render(mode='pathtrace', rgb=False, segmentation=True)['segmentation'][0]
+        assert traced[int(v), int(u)] == 0, (fx, u, v)      # before: refused (UnsupportedModelError)
+        np.testing.assert_allclose(sphere_centre(traced), (u, v), atol=.5)
+        np.testing.assert_allclose(sphere_centre(traced), sphere_centre(raster), atol=.5)
+        differ = traced != raster
+        assert np.count_nonzero(differ) <= np.count_nonzero(outline(raster)) // 2
+        assert not np.any(differ & ~outline(raster)), (fx, np.argwhere(differ & ~outline(raster)))
+        masks[fx] = traced
+    return masks
+
+
+@pytest.mark.parametrize('principal', ['0 0', '10 5'])
+def test_path_tracer_draws_the_calibrated_camera(principal):
+    """The path tracer (``mode="pathtrace"``, its rays from ``camera_lens``) draws a calibrated camera where the
+    raster does, on the full 128 x 96 image, with and without a principal point."""
+    check_path_tracer_on_the_sphere('cpu', principal)
+
+
+@pytest.mark.simulator
+@pytest.mark.parametrize('principal', ['0 0', '3 2'])
+def test_path_tracer_draws_the_calibrated_camera_on_the_simulator(principal):
+    """The same with the path tracer's kernels, on 32 x 24 pixels."""
+    check_path_tracer_on_the_sphere('simulator', principal, resolution='32 24', x=.1)
+
+
+OCCLUSION = render.Options(lighting=True, terms=[ops.Use('screen_occlusion', radius=.5, bias=.02)])
+
+
+def occlusion_scene(focal='30 15', principal='4 -3'):
+    """A tilted plane with a sphere resting on it before a calibrated camera (fx, fy 30, 15; principal (4, -3))."""
+    return f"""<mujoco><worldbody><light pos="0 0 3" dir="0 0 -1"/>
+      <camera name="eye" resolution="32 24" sensorsize=".032 .024" focalpixel="{focal}"
+              principalpixel="{principal}"/>
+      <geom type="plane" pos="0 0 -3" size="0 0 .1" euler="0 40 20"/>
+      <geom type="sphere" pos=".3 .2 -2.9" size=".3"/>
+    </worldbody></mujoco>"""
+
+
+def occluded(device, xml=None):
+    sim = ns.Sim(occlusion_scene() if xml is None else xml, device=device, options=[OCCLUSION])
+    sim.step()
+    images = sim.read('raster_depth', 'raster_normal', 'raster_geomid', 'cam_xmat')
+    return images, sim.solver('render').read('render_occlusion')['render_occlusion'], sim._model
+
+
+@pytest.mark.parametrize('device', DEVICES)
+def test_screen_occlusion_rebuilds_the_calibrated_view(device):
+    """screen_occlusion rebuilds each pixel's view position with the camera's two focal lengths and principal
+    point: the tilted plane occludes nothing of itself away from the sphere, the sphere occludes the plane next to
+    it. Rebuilt from ``fovy`` alone (what it did before it refused such a camera) the flat plane occluded itself
+    far from the sphere. The image is the reference's with the camera's (fx, fy, cx, cy) (exactly on cpu, within
+    the kernel's tolerance on the simulator)."""
+    from scipy.ndimage import binary_dilation
+
+    images, actual, model = occluded(device)
+    geomid = images['raster_geomid'][0, 0]
+    plane, near = geomid == 0, binary_dilation(geomid == 1, np.ones((17, 17)))
+    assert 0 < np.count_nonzero(geomid == 1) and np.count_nonzero(plane & ~near) > 300
+    lens = tuple(calibration.pinhole(model.cam_fovy, model.cam_resolution, model.cam_intrinsic,
+                                     model.cam_sensorsize)[0])
+    np.testing.assert_allclose(lens, (30, 15, 12, 15), rtol=1e-6)
+    arguments = images['raster_depth'], images['raster_normal'], model.cam_fovy, images['cam_xmat']
+    expected = ops.reference('screen_occlusion')(*arguments, radius=.5, bias=.02, lens=[lens])
+    if device == 'cpu':
+        np.testing.assert_array_equal(actual, expected.filtered)
+    else:
+        np.testing.assert_array_equal(actual == 0, expected.filtered == 0)
+        ratio = abs(actual - expected.filtered) / ((1 + abs(expected.filtered)) * 16 * np.finfo(np.float32).eps)
+        assert ratio.max() <= 1
+    raw = expected.raw[0, 0]
+    assert not raw[plane & ~near].any() and raw[plane & near].any()
+    assert not actual[0, 0][plane & ~near].any() and actual[0, 0][plane & near].any()
+    fovy = ops.reference('screen_occlusion')(*arguments, radius=.5, bias=.02).raw[0, 0]
+    assert np.count_nonzero(fovy[plane & ~near]) > 100
+
+
+@pytest.mark.simulator
+def test_path_tracer_and_occlusion_on_trainium():
+    """On trainium (launches in the NKI simulator, tests/support/simulated_trainium.py) the path tracer and
+    screen_occlusion draw the calibrated cameras bit for bit as the simulator."""
+    from tests.support.simulated_trainium import trainium
+
+    with trainium():
+        traced = check_path_tracer_on_the_sphere('trainium', '3 2', resolution='32 24', x=.1)
+        images, occlusion, _ = occluded('trainium')
+    expected = check_path_tracer_on_the_sphere('simulator', '3 2', resolution='32 24', x=.1)
+    for fx in (60, 120):
+        np.testing.assert_array_equal(traced[fx], expected[fx])
+    expected_images, expected_occlusion, _ = occluded('simulator')
+    for name, values in images.items():
+        np.testing.assert_array_equal(values, expected_images[name])
+    np.testing.assert_array_equal(occlusion, expected_occlusion)
 
 
 MUJOCO_RENDER = r"""

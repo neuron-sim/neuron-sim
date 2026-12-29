@@ -119,9 +119,10 @@ def camera(scene, pixel, valid, u, cam_xpos, cam_xmat, *, lenses=None, jitter=No
     cam_xpos  (nenv, ncam, 3) camera positions; cam_xmat (nenv, ncam, 3, 3) or (nenv, ncam, 9) rotations.
     lenses    ``{camera id: Lens}`` overriding the scene's lenses; jitter overrides the scene's jitter.
 
-    The pinhole and fisheye formulas of ``render.core.camera_lens``: the sample must lie on the sensor (and inside
-    the image circle of a fisheye) and the camera pose and the ray must be finite. A lane is ``alive`` when it is
-    valid, names a camera of the model and its ray exists. Returns, in the pose dtype:
+    The pinhole and fisheye formulas of ``render.core.camera_lens`` (a calibrated pinhole with its two focal
+    lengths and principal point): the sample must lie on the sensor (and inside the image circle of a fisheye) and
+    the camera pose and the ray must be finite. A lane is ``alive`` when it is valid, names a camera of the model
+    and its ray exists. Returns, in the pose dtype:
 
         origin, direction  (nenv, nray, 3) the camera position and the unit world ray direction.
         alive, delta       (nenv, nray) bool; delta equals alive (a camera ray counts as a delta event).
@@ -150,12 +151,12 @@ def camera(scene, pixel, valid, u, cam_xpos, cam_xmat, *, lenses=None, jitter=No
             continue
         size = np.array([lens.width, lens.height], dtype)
         ok = chosen & np.all((sample >= -0.5) & (sample <= size - 0.5), axis=-1)
-        delta = sample - (size - 1) / 2
+        delta = sample - np.array(lens.principal, dtype)
         if lens.xi:
             radial = np.sum(delta * delta, axis=-1)
             limit = (min(lens.width, lens.height) / 2) ** 2
             ok &= radial <= limit
-        uv = np.where(ok[..., None], delta, 0) / dtype.type(lens.focal)
+        uv = np.where(ok[..., None], delta, 0) / np.array(lens.focals, dtype)
         uv[..., 1] = -uv[..., 1]
         radius = np.sum(uv * uv, axis=-1)
         if lens.xi:

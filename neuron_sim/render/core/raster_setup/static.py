@@ -16,29 +16,6 @@ class RasterTiles(NamedTuple):
     centers: np.ndarray
 
 
-def require_square(feature, cam_fovy, cam_resolution, cam_intrinsic, cam_sensorsize, ids=None):
-    """Raise ``UnsupportedModelError`` for a camera that ``feature``, which images by ``fovy`` alone, would misplace.
-
-    That is a calibrated camera whose two focal lengths differ (relative 1e-5) or whose principal point is off
-    the image centre (1e-3 pixels); the message names the cameras (``ids``, default their positions in the
-    arrays) and their ``(fx, fy, cx, cy)``.
-    """
-    lens = pinhole(cam_fovy, cam_resolution, cam_intrinsic, cam_sensorsize)
-    resolution = np.asarray(cam_resolution, np.float64).reshape(-1, 2)
-    square = np.abs(lens[:, 0] - lens[:, 1]) <= 1e-5 * np.maximum(lens[:, 0], lens[:, 1])
-    centred = np.all(np.abs(lens[:, 2:] - resolution / 2) <= 1e-3, axis=-1)
-    bad = np.flatnonzero(~(square & centred))
-    ids = np.arange(len(lens)) if ids is None else np.asarray(ids)
-    if len(bad):
-        from neuron_sim.errors import UnsupportedModelError
-
-        cameras = '; '.join(f'camera {ids[cam]}: fx, fy, cx, cy = '
-                            f'{", ".join(f"{value:.6g}" for value in lens[cam])}' for cam in bad)
-        raise UnsupportedModelError(f'{feature} images every camera with square pixels and the principal point at '
-                                    f'the image centre (from fovy); {cameras}. The raster camera (camera.render(), '
-                                    f'the batch camera) supports these calibrations')
-
-
 def ray_pitch(m):
     """(ncam,2) camera-space ray step per pixel (column, row) at unit depth and (ncam,2) optical (column, row).
 

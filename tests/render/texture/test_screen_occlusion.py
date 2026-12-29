@@ -237,9 +237,11 @@ _OFFSETS = (
 )
 
 
-def _reference(depth, world, angle, rotation, radius, bias):
+def _reference(depth, world, angle, rotation, radius, bias, lens=None):
+    """Pixel by pixel in float64; ``lens`` a calibrated camera's (fx, fy, cx, cy), else square pixels from fovy."""
     height, width = depth.shape
     focal = height / (2 * math.tan(math.radians(angle) / 2))
+    fx, fy, cx, cy = (focal, focal, width / 2, height / 2) if lens is None else lens
     raw = np.zeros_like(depth)
     filtered = np.zeros_like(depth)
     count = np.zeros(depth.shape, np.int32)
@@ -247,7 +249,7 @@ def _reference(depth, world, angle, rotation, radius, bias):
 
     def point(row, col):
         axial = depth[row, col]
-        return np.array([(2*col+1-width)*axial/(2*focal), (height-2*row-1)*axial/(2*focal), -axial])
+        return np.array([(col + .5 - cx) * axial / fx, (cy - row - .5) * axial / fy, -axial])
 
     for row, col in np.ndindex(depth.shape):
         if not 0 < depth[row, col] < math.inf or not np.isfinite(world[row, col]).all():
@@ -267,8 +269,8 @@ def _reference(depth, world, angle, rotation, radius, bias):
             right, up, backward = origin + frame @ offset * radius
             if backward >= 0:
                 continue
-            dest_col = math.floor(width / 2 - focal * right / backward)
-            dest_row = math.floor(height / 2 + focal * up / backward)
+            dest_col = math.floor(cx - fx * right / backward)
+            dest_row = math.floor(cy + fy * up / backward)
             if not (0 <= dest_row < height and 0 <= dest_col < width):
                 continue
             surface = depth[dest_row, dest_col]
@@ -294,10 +296,10 @@ def _reference(depth, world, angle, rotation, radius, bias):
     return raw, filtered, count
 
 
-def _check(scene, radius=1., bias=.01):
+def _check(scene, radius=1., bias=.01, lens=None):
     dtype = scene[0].dtype
     depth, world, fovy, rotation = (array.astype(np.float64) for array in scene)
-    result = screen_occlusion(*scene, radius=radius, bias=bias)
+    result = screen_occlusion(*scene, radius=radius, bias=bias, lens=lens)
     assert result.raw.dtype == result.filtered.dtype == dtype
     assert result.valid_count.dtype == np.int32
     for array, original in zip(scene, (depth, world, fovy, rotation), strict=True):
@@ -306,7 +308,7 @@ def _check(scene, radius=1., bias=.01):
     for env, camera in np.ndindex(depth.shape[:2]):
         view = (env, camera)
         expected = _reference(depth[view], world[view], fovy[camera], rotation[view],
-                              float(dtype.type(radius)), float(dtype.type(bias)))
+                              float(dtype.type(radius)), float(dtype.type(bias)), None if lens is None else lens[camera])
         np.testing.assert_array_equal(result.valid_count[view], expected[2])
         for index, actual in enumerate(result[:2]):
             reference = expected[index]
@@ -419,3 +421,69 @@ def test_independent_views(dtype, nenv):
         np.testing.assert_array_equal(original[:-1], changed[:-1])
         np.testing.assert_array_equal(original[-1, 0], changed[-1, 0])
         assert not changed[-1, 1].any()
+
+
+# Calibrated cameras: two focal lengths and a principal point (``lens``, as layout_render.pinhole gives them)
+
+LENS = (None, (6.5, 3.75, 2.25, 2.75))
+
+
+@pytest.mark.parametrize('nenv', [3, 129])
+def test_calibrated_views(dtype, nenv):
+    """A fovy camera next to a calibrated one (fx 6.5, fy 3.75, axis at (2.25, 2.75) of a 5 x 4 image) against the
+    pixel-by-pixel reference; the fovy camera's images are those of the call without ``lens``, bit for bit, and the
+    calibrated camera's differ from what its fovy alone gives."""
+    scene = _scene(dtype, 4, 5, nenv, (41., 68.))
+    depth, normal, _, rotation = scene
+    rng = np.random.default_rng(48)
+    depth[:] = rng.uniform(1.4, 2.2, depth.shape)
+    normal[:] = rng.normal(size=normal.shape)
+    rotation[:] = np.linalg.qr(rng.normal(size=rotation.shape))[0]
+    result = _check(scene, radius=1.13, bias=.023, lens=LENS)
+    assert result.raw[:, 1].any() and result.valid_count[:, 1].any()
+    plain = screen_occlusion(*scene, radius=1.13, bias=.023)
+    for calibrated, square in zip(result, plain, strict=True):
+        np.testing.assert_array_equal(calibrated[:, 0], square[:, 0])
+        assert np.any(calibrated[:, 1] != square[:, 1])
+    np.testing.assert_array_equal(screen_occlusion(*scene, radius=1.13, bias=.023, lens=(None, None)).raw, plain.raw)
+
+
+def test_calibrated_plane(dtype):
+    """A flat wall seen by an off-centre calibrated camera occludes nothing; read with the fovy pitch instead of
+    the camera's (its rows and columns scaled apart), the same depths make a curved surface that occludes."""
+    height, width = 11, 17
+    lens = (9., 22., 6.5, 3.25)
+    rows, cols = np.indices((height, width))
+    right, up = (cols + .5 - lens[2]) / lens[0], (lens[3] - rows - .5) / lens[1]
+    normal = np.array([.3, -.4, .866])
+    normal /= np.linalg.norm(normal)
+    depth = 3 / (normal[2] - normal[0] * right - normal[1] * up)      # n . (d right, d up, -d) = -3
+    scene = (depth[None, None].astype(dtype), np.broadcast_to(normal, (1, 1, height, width, 3)).astype(dtype),
+             np.array([50.], dtype), np.eye(3, dtype=dtype)[None, None])
+    flat = _check(scene, radius=.8, bias=.01, lens=(lens,))
+    assert flat.valid_count.any() and not flat.raw.any()
+    assert screen_occlusion(*scene, radius=.8, bias=.01).raw.any()
+
+
+@pytest.mark.parametrize('lens', [((1., 2., 3.),), ((0., 1., 2., 3.),), ((np.inf, 1., 2., 3.),),
+                                  ((1., 1., np.nan, 3.),), (None, None), 'lens'])
+def test_invalid_lens(lens):
+    with pytest.raises(ValueError):
+        screen_occlusion(*_scene(np.float32), lens=lens)
+
+
+def test_kernel_calibrated_views(run):
+    """The kernel with a calibrated camera (constants of its build) next to a fovy camera."""
+    inputs = scene(129)
+    depth, normal, _, rotation = inputs
+    rng = np.random.default_rng(149)
+    depth[:] = rng.uniform(1.4, 2.2, depth.shape)
+    normal[:] = rng.normal(size=normal.shape)
+    rotation[:] = np.linalg.qr(rng.normal(size=rotation.shape))[0]
+    lens = (None, (8.5, 4.75, 3.25, 4.5))
+    plain = run(inputs)
+    calibrated = run(inputs, lens=lens)
+    assert calibrated.raw[:, 1].any()
+    for left, right in zip(plain, calibrated, strict=True):
+        assert_array_equal(left[:, 0], right[:, 0])
+        assert np.any(left[:, 1] != right[:, 1])

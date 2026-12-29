@@ -61,9 +61,8 @@ resolution=None)`:
   `principal`) is drawn as MuJoCo's renderer draws it, on every device: two focal lengths, and the image moved
   by minus the principal point. A `camprojection` sensor (here as in MuJoCo) uses the two focal lengths with the
   principal point at the image centre, so its pixel lands on the drawn point when the principal point is zero.
-  The path tracer (`mode="pathtrace"`, `camera_lens`) and `screen_occlusion` draw a camera by its `fovy` alone:
-  they refuse a calibrated camera with two different focal lengths or a principal point off the centre
-  (`UnsupportedModelError`, naming the camera).
+  The path tracer (`mode="pathtrace"`, its rays from `camera_lens`, and its temporal reprojection) and
+  `screen_occlusion` take the same calibration on every device, so they draw the camera where the raster does.
 
 Lights for a scene: `scene.add_light(name=None, *, pos=(0, 0, 3), direction=(0, 0, -1), type="directional",
 diffuse=(0.7, 0.7, 0.7), specular=(0.3, 0.3, 0.3), castshadow=True)`. `type` is `"directional"`, `"point"` or
@@ -311,8 +310,11 @@ ns.write_png("room.png", images["srgb"][0, 0])      # environment 0, camera 0
 
 `PathTrace` is frozen and hashable. Invalid values raise `ValueError` (`TypeError` for a wrong type).
 
-A camera lens is a `Lens`: `Lens("pinhole")` or `Lens("fisheye", xi)` with `xi` in [0.5, 1]. `ns.render` does
-not export it today. Import it from the module that defines it; this is the only way for now:
+A camera lens is a `Lens`: `Lens("pinhole")` or `Lens("fisheye", xi)` with `xi` in [0.5, 1]. A pinhole is the
+model's camera: square pixels from `fovy` with the axis at the image centre, or a calibrated camera's two focal
+lengths and principal point. A fisheye has the focal length `xi * min(width, height) / 2` pixels and its axis at
+the image centre, whatever the camera's calibration. `ns.render` does not export `Lens` today. Import it from the
+module that defines it; this is the only way for now:
 
 ```python
 import neuron_sim as ns

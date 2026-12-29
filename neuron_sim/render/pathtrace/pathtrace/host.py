@@ -443,8 +443,10 @@ def _image(name, value, shape, dtype):
 
 
 def _focal(m, settings):
-    """Pinhole focal lengths in pixels per camera, None for a lens camera (``reproject`` takes these)."""
-    return tuple(None if camera.xi else camera.focal for camera in cameras(m, dict(settings.lenses) or None))
+    """Per camera what ``reproject`` takes: None for a lens camera, the focal length in pixels of a fovy pinhole,
+    ``(fx, fy, column, row)`` of a calibrated one."""
+    return tuple(None if camera.xi else camera.focal if camera.centre is None else (*camera.focals, *camera.centre)
+                 for camera in cameras(m, dict(settings.lenses) or None))
 
 
 def _previous(history, image):

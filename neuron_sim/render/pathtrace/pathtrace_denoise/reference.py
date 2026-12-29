@@ -251,7 +251,7 @@ def temporal(color, history, count, accept, max_frames):
 
 
 def _focal(focal, ncam):
-    """The per-camera focal lengths as a tuple of floats (> 0, finite) or None (lens cameras)."""
+    """Per camera None (a lens camera), a focal length (> 0, finite) or a checked ``(fx, fy, column, row)``."""
     if isinstance(focal, (str, bytes)) or not hasattr(focal, '__len__'):
         raise TypeError(f'reproject: focal must be a sequence of {ncam} numbers or None, got {type(focal).__name__}')
     if len(focal) != ncam:
@@ -260,6 +260,14 @@ def _focal(focal, ncam):
     for value in focal:
         if value is None:
             values.append(None)
+            continue
+        if not isinstance(value, (str, bytes)) and hasattr(value, '__len__'):
+            if len(value) != 4:
+                raise ValueError(f'reproject: a calibrated camera is (fx, fy, column, row), got {len(value)} values')
+            lens = tuple(_real(item, 'focal', 'reproject') for item in value)
+            if not (all(isfinite(item) for item in lens) and lens[0] > 0 and lens[1] > 0):
+                raise ValueError(f'reproject: focal lengths must be finite and > 0 and the axis finite, got {lens}')
+            values.append(lens)
             continue
         value = _real(value, 'focal', 'reproject')
         if not (isfinite(value) and value > 0):
@@ -320,10 +328,13 @@ def _identity(depth, segmentation, previous_depth, previous_segmentation, tolera
 
 def _project(depth, segmentation, previous_depth, previous_segmentation, xpos, xmat, previous_xpos, previous_xmat,
              focal, tolerance):
-    """Pinhole reprojection of one camera's hit pixels ``(n, H, W)``; returns flat indices, -1 rejected."""
+    """Pinhole reprojection of one camera's hit pixels ``(n, H, W)``; returns flat indices, -1 rejected.
+
+    ``focal`` is a focal length (square pixels, axis at the image centre) or ``(fx, fy, column, row)``."""
     height, width = depth.shape[-2:]
-    u = (np.arange(width) - (width - 1) / 2.) / focal
-    v = -(np.arange(height) - (height - 1) / 2.) / focal
+    fx, fy, centre_x, centre_y = (focal, focal, (width - 1) / 2., (height - 1) / 2.) if np.ndim(focal) == 0 else focal
+    u = (np.arange(width) - centre_x) / fx
+    v = -(np.arange(height) - centre_y) / fy
     hit = depth >= 0
     z = np.where(hit, depth, 0.)
     local = np.stack(np.broadcast_arrays(u[None, None, :] * z, v[None, :, None] * z, -z), axis=-1)
@@ -333,8 +344,8 @@ def _project(depth, segmentation, previous_depth, previous_segmentation, xpos, x
     front = expected > 0
     with np.errstate(divide='ignore', invalid='ignore', over='ignore'):
         safe = np.where(front, expected, 1.)
-        col = np.rint(seen[..., 0] * focal / safe + (width - 1) / 2.)
-        row = np.rint(-seen[..., 1] * focal / safe + (height - 1) / 2.)
+        col = np.rint(seen[..., 0] * fx / safe + centre_x)
+        row = np.rint(-seen[..., 1] * fy / safe + centre_y)
         inside = hit & front & (col >= 0) & (col <= width - 1) & (row >= 0) & (row <= height - 1)
     col = np.where(inside, col, 0).astype(np.int64)
     row = np.where(inside, row, 0).astype(np.int64)
@@ -351,14 +362,15 @@ def reproject(depth, segmentation, previous, cam_xpos, cam_xmat, focal, *, toler
     depth ``(n, ncam, H, W)`` float32 or float64 (axial distance, negative = no hit), segmentation ``(n, ncam,
     H, W)`` integer geom ids (-1 misses). previous: a mapping with the previous frame's ``depth``,
     ``segmentation``, ``cam_xpos (n, ncam, 3)`` and ``cam_xmat (n, ncam, 3, 3)``. cam_xpos, cam_xmat: this
-    frame's camera poses. focal: ``ncam`` pinhole focal lengths in pixels (``H / (2 tan(fovy / 2))``), None for
-    a lens camera. tolerance: relative depth tolerance > 0.
+    frame's camera poses. focal: per camera the pinhole focal length in pixels (``H / (2 tan(fovy / 2))``), or
+    for a calibrated camera ``(fx, fy, column, row)``: its two focal lengths and the pixel-centre coordinates of
+    its optical axis (``camera_lens.Camera``); None for a lens camera. tolerance: relative depth tolerance > 0.
 
     Returns flat indices into the previous ``(H, W)`` image, -1 where the history is rejected. A camera whose
     pose did not change maps every pixel to itself, accepted when the geom id is the same and, on hits, the
     depth agrees within ``tolerance``. A moved pinhole camera projects each hit pixel's world point into the
-    previous camera (camera looking along -z of ``cam_xmat``, pixel centres at ``(W - 1) / 2``, ``(H - 1) /
-    2``, rounded to the nearest pixel) and accepts it when it lands inside the image on the same geom id and
+    previous camera (camera looking along -z of ``cam_xmat``, optical axis at the pixel centre ``(W - 1) / 2``,
+    ``(H - 1) / 2`` or the calibrated camera's, rounded to the nearest pixel) and accepts it when it lands inside the image on the same geom id and
     ``|z_previous - z_expected| <= tolerance * z_expected``; its misses are rejected. A moved lens camera
     rejects all its pixels. Host math in float64 on every device.
     """
