@@ -172,7 +172,7 @@ def build(m: TextureSpec, G=1) -> _conv.Kernel:
         nisa.dma_copy(dst=slots[2], src=uv)
         nisa.dma_copy(dst=slots[3], src=valid)
         if has_bytes:
-            nisa.dma_copy(dst=slots[6], src=nl.shared_constant(table))
+            nisa.dma_copy(dst=slots[6], src=_conv.shared_constant(table))
         _execute(slots, ops)
         rgb = nl.ndarray(shapes[4], nl.float32, buffer=nl.shared_hbm)
         sampled = nl.ndarray(shapes[5], nl.int32, buffer=nl.shared_hbm)

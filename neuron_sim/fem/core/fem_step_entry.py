@@ -7,6 +7,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.runtime import conv as _conv
 from neuron_sim.ops.operator import Operator
 from neuron_sim.fem.core.fem_green_strain import kernel as fem_green_strain
 from neuron_sim.fem.core.fem_mass_load import kernel as fem_mass_load
@@ -299,7 +300,7 @@ def _build(model, group, binding):
         for index, source in enumerate(args):
             nisa.dma_copy(dst=slots[index], src=source)
         for index in range(len(constants)):
-            nisa.dma_copy(dst=slots[len(args) + index], src=nl.shared_constant(constants[index]))
+            nisa.dma_copy(dst=slots[len(args) + index], src=_conv.shared_constant(constants[index]))
         return _execute(slots, ops, shapes, dtypes, order, binding.writes)
 
     @nki.jit

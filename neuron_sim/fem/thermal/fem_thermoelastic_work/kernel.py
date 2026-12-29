@@ -8,6 +8,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.runtime import conv as _conv
 from neuron_sim.runtime.conv import Context, Kernel, execute_ops
 from neuron_sim.primitives.vector_math.kernel import _release, emit_dot3, emit_mat_mat, emit_mat_t
 from neuron_sim.fem.core.fem_deformation_gradient import _reference
@@ -194,8 +195,8 @@ def build(reference, tets, G=1):
         fields = (current, velocity, temperature, reference_temperature, alpha, lame_lambda, lame_mu, heat_capacity, dt)
         for index, field in enumerate(fields):
             nisa.dma_copy(dst=slots[index], src=field)
-        nisa.dma_copy(dst=slots[9], src=nl.shared_constant(positions))
-        nisa.dma_copy(dst=slots[10], src=nl.shared_constant(constants))
+        nisa.dma_copy(dst=slots[9], src=_conv.shared_constant(positions))
+        nisa.dma_copy(dst=slots[10], src=_conv.shared_constant(constants))
         execute_ops(slots, ops)
         results = []
         for index in outputs:

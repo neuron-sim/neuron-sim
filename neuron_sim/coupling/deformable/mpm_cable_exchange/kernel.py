@@ -460,7 +460,7 @@ def _build_transfer(model, G, endpoints):
         slots = [nl.ndarray(shape, types[num], buffer=nl.sbuf) for num, shape in enumerate(shapes)]
         for num, source in enumerate(inputs):
             nisa.dma_copy(dst=slots[num], src=source)
-        nisa.dma_copy(dst=slots[slot], src=nl.shared_constant(constant))
+        nisa.dma_copy(dst=slots[slot], src=_conv.shared_constant(constant))
         mpm_cloth_exchange._execute(slots, ops)
         results = []
         for num in outputs:

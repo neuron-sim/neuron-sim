@@ -204,7 +204,7 @@ def build(m=None, G=1, *, nparticle, ninlet, period, history_width, curves):
         for num in range(len(reads)):
             nisa.dma_copy(dst=slots[num], src=args[num])
         for num, value in enumerate(constants):
-            nisa.dma_copy(dst=slots[len(reads) + num], src=nl.shared_constant(value))
+            nisa.dma_copy(dst=slots[len(reads) + num], src=_conv.shared_constant(value))
         _execute(slots, ops)
         results = tuple(nl.ndarray(shapes[num], dtypes[num], buffer=nl.shared_hbm) for num in targets)
         for num, target in enumerate(targets):

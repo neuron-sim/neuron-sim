@@ -34,7 +34,7 @@ def _project(cx, source, indices, matrix, components, outputs):
 def execute_ops(slots, ops):
     for op, dst, left, right in ops:
         if op == 'ps_matrix':
-            nisa.dma_copy(dst=slots[dst][:left.shape[0], 0, 0, :], src=nl.shared_constant(left))
+            nisa.dma_copy(dst=slots[dst][:left.shape[0], 0, 0, :], src=_conv.shared_constant(left))
         elif op == 'ps_project':
             source, first, end, col, _ = left
             fixed, moving = right

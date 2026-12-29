@@ -8,6 +8,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.runtime import conv as _conv
 from neuron_sim.ops.operator import Operator
 from neuron_sim.runtime.conv import Context, Kernel, execute_ops
 from neuron_sim.primitives.vector_math.kernel import _release, emit_cross, emit_dot3, emit_mat_mat, emit_mat_t
@@ -110,7 +111,7 @@ def build(reference, tets, G=1):
     def kernel(current):
         slots = [nl.ndarray(shape, dtype=nl.float32, buffer=nl.sbuf) for shape in shapes]
         nisa.dma_copy(dst=slots[0], src=current)
-        nisa.dma_copy(dst=slots[1], src=nl.shared_constant(constants))
+        nisa.dma_copy(dst=slots[1], src=_conv.shared_constant(constants))
         execute_ops(slots, ops)
         results = []
         for index in outputs:

@@ -184,9 +184,9 @@ def _build(model, group):
             nisa.dma_copy(dst=tiles[index], src=args[index])
         for index, value in constants_dma:
             if value.ndim == 4:
-                nisa.dma_copy(dst=tiles[index], src=nl.shared_constant(value))
+                nisa.dma_copy(dst=tiles[index], src=_conv.shared_constant(value))
             else:
-                nisa.dma_copy(dst=tiles[index][:value.shape[0], 0, 0, :], src=nl.shared_constant(value))
+                nisa.dma_copy(dst=tiles[index][:value.shape[0], 0, 0, :], src=_conv.shared_constant(value))
         execute_ops(tiles, ops)
         results = []
         for index in output_slots:

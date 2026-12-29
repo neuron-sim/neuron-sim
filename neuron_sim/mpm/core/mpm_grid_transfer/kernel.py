@@ -255,7 +255,7 @@ def _build(m, G):
         slots = [nl.ndarray(shape, types[index], buffer=nl.sbuf) for index, shape in enumerate(shapes)]
         for index, source in enumerate((mass, momentum, source_valid, target_valid, position, particle_valid, to_fine)):
             nisa.dma_copy(dst=slots[index], src=source)
-        nisa.dma_copy(dst=slots[inputs], src=nl.shared_constant(table))
+        nisa.dma_copy(dst=slots[inputs], src=_conv.shared_constant(table))
         _execute(slots, ops)
         outputs = []
         for index in results:

@@ -193,7 +193,7 @@ def _build(model, group):
         for index in range(len(inputs)):
             nisa.dma_copy(dst=slots[index], src=fields[index].reshape(shapes[index]))
         if damped:
-            nisa.dma_copy(dst=slots[const_index], src=nl.shared_constant(offsets))
+            nisa.dma_copy(dst=slots[const_index], src=conv.shared_constant(offsets))
         execute_blocks(slots, blocks)
         results = []
         for output, index in enumerate(destinations):

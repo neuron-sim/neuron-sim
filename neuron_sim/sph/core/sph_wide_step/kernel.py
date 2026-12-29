@@ -250,7 +250,7 @@ class _Emit:
         """DMA a host float32 array of ``dst``'s shape into ``dst``."""
         self._count('DMA')
         if self.device:
-            nisa.dma_copy(dst=dst, src=nl.shared_constant(np.ascontiguousarray(array, np.float32)))
+            nisa.dma_copy(dst=dst, src=_conv.shared_constant(np.ascontiguousarray(array, np.float32)))
 
     def loop(self, count, body):
         """``body(index)`` for ``index`` in ``0 .. count - 1`` as a runtime loop; counted ``count`` times."""

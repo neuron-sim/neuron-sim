@@ -126,7 +126,7 @@ def _build(model, group):
         slots = [nl.ndarray(shapes[index], dtypes[index], buffer=nl.sbuf) for index in range(len(shapes))]
         nisa.dma_copy(dst=slots[0], src=length)
         nisa.dma_copy(dst=slots[1], src=jac)
-        nisa.dma_copy(dst=slots[coeff_slot], src=nl.shared_constant(values))
+        nisa.dma_copy(dst=slots[coeff_slot], src=_conv.shared_constant(values))
         _convex.execute_ops(slots, ops)
         if row_jac is not None:
             fields = (row_jac, pos, margin, loss, active, imp, weight, ref, impedance)

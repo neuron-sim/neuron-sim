@@ -250,12 +250,13 @@ is a way. The topic and guide pages give more detail.
   the tables of a large sheet in device memory, read a block at a time. Flat sheets of up to 64 x 64 vertices
   (4,096 vertices, 7,938 triangles) are checked, with and without weight; 128 x 128 builds. A larger sheet costs
   more instructions per step: about 0.13 million per launch batch for 64 x 64, 1.6 million for 128 x 128. A
-  cloth with a step variant runs the host step on the simulator and has no such limit there. Cloth on trainium
-  is checked on the NKI simulator only; the chip tests have not run yet.
+  cloth with a step variant runs the host step on the simulator and has no such limit there. On a chip
+  (2026-12-29) the cloth wiring cases and the cloth operator tests ran on trainium; the 64 x 64 sheet is checked
+  on the NKI simulator only so far.
 - The cloth restore kernel (`cloth_batch_state.restore` on the simulator and trainium) is one kernel for sheets
   of up to 21 x 21 vertices. A larger sheet runs as a sequence of leaf kernels (about 30 launches per batch)
   that keep its tables in device memory; 64 x 64 gives the reference's bits on the NKI simulator (about ten
-  minutes there). The chip test has not run yet.
+  minutes there) and on a chip (2026-12-29, about thirteen minutes with the compiles).
 - Cables run in float32 only. A cable takes new positions and velocities only as a new frame target of its
   solver; the handle's `set_positions` and `set_velocities` raise.
 - The cable step variants (`ns.cable.Options` `axial`, `node_step`, `chain`, `bending` and `reel` other than their

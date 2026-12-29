@@ -9,6 +9,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.runtime import conv as _conv
 from neuron_sim.primitives.prim_recip import emit_recip
 from neuron_sim.primitives.vector_math.kernel import _join, _release, _scale, emit_cross, emit_dot3
 from neuron_sim.runtime.conv import (
@@ -242,8 +243,8 @@ def build(reference, tets, points, candidates, G=1):
         nisa.dma_copy(dst=slots[0], src=position)
         nisa.dma_copy(dst=slots[1], src=velocity)
         nisa.dma_copy(dst=slots[2], src=surface_force)
-        nisa.dma_copy(dst=slots[3], src=nl.shared_constant(constants))
-        nisa.dma_copy(dst=slots[4], src=nl.shared_constant(indices))
+        nisa.dma_copy(dst=slots[3], src=_conv.shared_constant(constants))
+        nisa.dma_copy(dst=slots[4], src=_conv.shared_constant(indices))
         execute_ops(slots, ops)
         results = []
         for index in outputs:

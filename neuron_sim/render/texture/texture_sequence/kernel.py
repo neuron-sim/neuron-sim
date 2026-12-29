@@ -304,7 +304,7 @@ def build(m: TextureSpec, G=1) -> _conv.Kernel:
         for index in range(7):
             nisa.dma_copy(dst=slots[index], src=inputs[index])
         if has_bytes:
-            nisa.dma_copy(dst=slots[13], src=nl.shared_constant(table))
+            nisa.dma_copy(dst=slots[13], src=_conv.shared_constant(table))
         _execute(slots, ops)
         outputs = [nl.ndarray(shapes[index], dtypes[index], buffer=nl.shared_hbm) for index in range(7, 13)]
         for index in range(6):

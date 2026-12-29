@@ -210,7 +210,7 @@ def _wide_nodal(mesh):
         slots = [nl.ndarray(shape, dtype=dtypes[index], buffer=nl.sbuf) for index, shape in enumerate(shapes)]
         for index in range(count):
             nisa.dma_copy(dst=slots[index], src=args[index])
-        nisa.dma_copy(dst=slots[count], src=nl.shared_constant(table))
+        nisa.dma_copy(dst=slots[count], src=_conv.shared_constant(table))
         exchange.execute_ops(slots, ops)
         results = []
         for slot in outputs:

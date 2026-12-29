@@ -232,7 +232,7 @@ def execute_ops(slots, ops):
             nisa.tensor_tensor(dst=_view(slots, dest), data1=_view(slots, left), data2=_view(slots, right),
                                op=operation, engine=nisa.vector_engine)
         elif op == 'table':
-            nisa.dma_copy(dst=slots[dest][:left, 0, 0, :], src=nl.shared_constant(right))
+            nisa.dma_copy(dst=slots[dest][:left, 0, 0, :], src=_conv.shared_constant(right))
         elif op == 'onehot':
             ids, hot = dest
             nisa.iota(dst=slots[ids][:, 0, 0, :], pattern=[[1, slots[ids].shape[-1]]],

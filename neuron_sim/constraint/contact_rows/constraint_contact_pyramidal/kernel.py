@@ -15,7 +15,7 @@ from neuron_sim.constraint.contact_rows.constraint_contact_pyramidal.static impo
 def execute_ops(slots, ops):
     for op, dest, left, right in ops:
         if op == 'coeff':
-            nisa.dma_copy(dst=slots[dest], src=nl.shared_constant(left))
+            nisa.dma_copy(dst=slots[dest], src=_conv.shared_constant(left))
         elif op == 'repeat_rows':
             nisa.tensor_copy(dst=_efc_jac._view(slots, dest), src=_efc_jac._view(slots, left),
                              engine=nisa.vector_engine)

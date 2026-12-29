@@ -140,7 +140,7 @@ def build(nv, onset, stiffness, cubic, compression, rebound, G=1):
         for index, source in enumerate((moment, qvel, length, command, enabled)):
             nisa.dma_copy(dst=slots[index], src=source)
         for index in range(len(values)):
-            nisa.dma_copy(dst=slots[ninputs + index], src=nl.shared_constant(values[index]))
+            nisa.dma_copy(dst=slots[ninputs + index], src=_conv.shared_constant(values[index]))
         _conv.execute_ops(slots, ops)
         results = []
         for index in outputs:

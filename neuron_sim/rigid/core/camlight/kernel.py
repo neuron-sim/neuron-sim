@@ -128,7 +128,7 @@ def _build(model, group):
         for index, field in enumerate((xpos, xquat, xmat, subtree_com)):
             nisa.dma_copy(dst=slots[index], src=field.reshape(shapes[index]))
         for index in range(len(values)):
-            nisa.dma_copy(dst=slots[constant_slots[index]], src=nl.shared_constant(values[index]))
+            nisa.dma_copy(dst=slots[constant_slots[index]], src=conv.shared_constant(values[index]))
         conv.execute_ops(slots, ops)
         results = []
         for output in range(len(destinations)):

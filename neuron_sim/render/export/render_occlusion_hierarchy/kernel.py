@@ -310,7 +310,7 @@ def _build(spec, group):
         for num in range(6):
             nisa.dma_copy(dst=slots[num], src=args[num])
         for num in range(3):
-            nisa.dma_copy(dst=slots[12 + num], src=nl.shared_constant(values[num]))
+            nisa.dma_copy(dst=slots[12 + num], src=_conv.shared_constant(values[num]))
         _execute(slots, ops)
         outputs = tuple(nl.ndarray(shapes[num], dtypes[num], buffer=nl.shared_hbm) for num in range(6, 12))
         for num in range(6):

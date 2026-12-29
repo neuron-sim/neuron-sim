@@ -247,7 +247,7 @@ def contact_kernel(model, binding, cx, inputs, outputs, start, count, bound, exe
                 source = source[:, :, contact_start:contact_start + count, :]
             nisa.dma_copy(dst=buffers[index], src=source)
         if constants is not None:
-            nisa.dma_copy(dst=buffers[constants.slot], src=nl.shared_constant(values))
+            nisa.dma_copy(dst=buffers[constants.slot], src=_conv.shared_constant(values))
         execute(buffers, parameter_ops if split else (*parameter_ops, *ops))
         results = []
         for index in range(split, len(targets)):

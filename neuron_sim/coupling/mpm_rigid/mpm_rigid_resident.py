@@ -184,7 +184,7 @@ def _transfer(binding, dims, specs, emit=None):
         for index in range(count):
             nisa.dma_copy(dst=slots[index], src=sources[index])
         for slot, values in tables:
-            nisa.dma_copy(dst=slots[slot], src=nl.shared_constant(values))
+            nisa.dma_copy(dst=slots[slot], src=_conv.shared_constant(values))
         _execute(slots, ops)
         results = []
         for slot in outputs:

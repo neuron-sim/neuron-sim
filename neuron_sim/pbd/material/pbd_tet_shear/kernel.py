@@ -241,7 +241,7 @@ def build(m, G=1):
         inputs = (timestep, position, velocity, acceleration, inv_mass, compliance, valid, constraint_valid)
         for index, source in enumerate(inputs):
             nisa.dma_copy(dst=slots[index], src=source)
-        nisa.dma_copy(dst=slots[slot], src=nl.shared_constant(constants))
+        nisa.dma_copy(dst=slots[slot], src=conv.shared_constant(constants))
         conv.execute_ops(slots, ops)
         results = []
         for index in outputs:

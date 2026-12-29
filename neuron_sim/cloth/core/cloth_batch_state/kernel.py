@@ -494,7 +494,7 @@ def _hbm_tensors(entries, args, G=1):
             tensors.append(nl.ndarray((128, G, rows, width), nl.int32 if integer else nl.float32,
                                       buffer=nl.shared_hbm))
         else:
-            tensors.append(nl.shared_constant(np.ascontiguousarray(entry[1].reshape(1, 1, -1, 1))))
+            tensors.append(_conv.shared_constant(entry[1].reshape(1, 1, -1, 1)))
     return tensors
 
 
@@ -504,6 +504,20 @@ def _flat_view(tensor, first, size):
     shape = tuple(tensor.shape)
     view = tensor.reshape((shape[0], shape[1], int(np.prod(shape[2:]))))[:, :, first:first + size]
     return view.broadcast(0, 128) if shape[0] == 1 else view
+
+
+def _gather_source(slot):
+    """A whole (P, G, rows, width) slot as (P, G, 1, rows x width), read a group at a time as ``[:, group, 0, :]``:
+    the same elements in the same flat order, so a gather by flat element number reads the same values.
+
+    neuronx-cc 2.29 loads the source of ``nisa.nc_n_gather`` into the GpSimd pool buffer with one PoolBufferLoad
+    per 512 elements; for a source with two free axes (rows, width) it emits the access pattern
+    ``[rows x width, rows]`` instead, and its ISA check (``valid_pool_buffer_load_element_count``: at most 512
+    elements a load) refuses it once rows x width x rows exceeds 512 (24 rows of one column already do). A
+    source with one free axis is split into loads of at most 512 elements and compiles at every size. The NKI
+    simulator accepts both."""
+    shape = tuple(slot.shape)
+    return slot.reshape((shape[0], shape[1], 1, shape[2] * shape[3]))
 
 
 def _execute_ops(slots, ops, tensors=()):
@@ -521,15 +535,16 @@ def _execute_ops(slots, ops, tensors=()):
             source = _conv._view(slots, left)
             nisa.tensor_copy(dst=slots[dest[0]].reshape(source.shape), src=source, engine=nisa.vector_engine)
         elif kind == 'gather':
-            # _gather: whole rows of the source slot, read by flat element number within each partition
+            # _gather: whole rows of the source slot, read by flat element number within each partition. The
+            # source goes in as one free axis (``_gather_source``): a (rows, width) source does not compile.
             dst, index = _conv._view(slots, dest), _conv._view(slots, right)
+            data = _gather_source(slots[left[0]])
             for group in range(dst.shape[1]):
-                nisa.nc_n_gather(dst=dst[:, group], data=slots[left[0]][:, group], indices=index[:, group])
+                nisa.nc_n_gather(dst=dst[:, group], data=data[:, group, 0, :], indices=index[:, group])
         elif kind == 'constant':
             # _constant: the same vector in every partition and group, from one copy in the kernel's constants
             dst = _conv._view(slots, dest)
-            source = nl.shared_constant(np.ascontiguousarray(np.broadcast_to(left.reshape(1, 1, -1, 1),
-                                                                             (1, *dst.shape[1:]))))
+            source = _conv.shared_constant(np.broadcast_to(left.reshape(1, 1, -1, 1), (1, *dst.shape[1:])))
             nisa.dma_copy(dst=dst, src=source.broadcast(0, dst.shape[0]))
         elif kind == 'find8':
             # _inverse: the first position of each of eight wanted values in a column

@@ -281,8 +281,8 @@ def build(timestep, reference, tets, directions, iterations, G=1):
                   valid, constraint_valid)
         for index, field in enumerate(inputs):
             nisa.dma_copy(dst=slots[index], src=field)
-        nisa.dma_copy(dst=slots[rest_slot], src=nl.shared_constant(rest))
-        nisa.dma_copy(dst=slots[axes_slot], src=nl.shared_constant(axes))
+        nisa.dma_copy(dst=slots[rest_slot], src=conv.shared_constant(rest))
+        nisa.dma_copy(dst=slots[axes_slot], src=conv.shared_constant(axes))
         conv.execute_ops(slots, ops)
         result = [nl.ndarray(shapes[index], dtype=dtypes[index], buffer=nl.shared_hbm) for index in outputs]
         for index, slot in enumerate(outputs):

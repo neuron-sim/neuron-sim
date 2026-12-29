@@ -167,7 +167,7 @@ def _build(model, group):
             for number, index in sources:
                 nisa.dma_copy(dst=slots[index], src=args[number].reshape(shapes[index]))
             for index, value in coefficients:
-                nisa.dma_copy(dst=slots[index], src=nl.shared_constant(value))
+                nisa.dma_copy(dst=slots[index], src=conv.shared_constant(value))
             for index, shape in aliases:
                 slots[index] = slots[index].reshape(shape)
             if has_paths:

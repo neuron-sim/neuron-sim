@@ -215,9 +215,9 @@ def build(m, G=1):
         for index in range(7):
             nisa.dma_copy(dst=slots[index], src=inputs[index])
         if has_map:
-            nisa.dma_copy(dst=slots[12], src=nl.shared_constant(table))
+            nisa.dma_copy(dst=slots[12], src=_conv.shared_constant(table))
         if has_bytes:
-            nisa.dma_copy(dst=slots[13], src=nl.shared_constant(codes))
+            nisa.dma_copy(dst=slots[13], src=_conv.shared_constant(codes))
         mip._execute(slots, ops)
         outputs = [nl.ndarray(shapes[index], dtypes[index], buffer=nl.shared_hbm) for index in range(7, 12)]
         for index in range(5):

@@ -444,7 +444,7 @@ def _build(model, group):
         for index in range(len(inputs)):
             nisa.dma_copy(dst=slots[index], src=args[index])
         if coefficients is not None:
-            nisa.dma_copy(dst=slots[len(inputs)], src=nl.shared_constant(coefficients))
+            nisa.dma_copy(dst=slots[len(inputs)], src=_conv.shared_constant(coefficients))
         execute_ops(slots, ops)
         result = nl.ndarray(shapes[output], nl.float32, buffer=nl.shared_hbm)
         nisa.dma_copy(dst=result, src=slots[output])

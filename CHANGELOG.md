@@ -201,6 +201,11 @@ release is made.
   `Options`) and of a restore, `set_state`, fork or load with the current controls when that call runs, not in the
   next step: the resident step after a reset or a restore no longer reads the bound frame back from the device or
   writes it. Results are unchanged.
+- On `"trainium"` the cloth program and the cloth couplings compile again, with the same bits as the simulator:
+  the cloth gather read its source as (rows, width), which neuronx-cc 2.29 refuses for more than 22 rows
+  (`ISA validation failed: PoolBufferLoad`), and kernels embedded read-only constant tables, which the trn2 trace
+  of NKI 0.8.1 refuses (`TypeError: shared_constant(): incompatible function arguments`); every kernel now embeds
+  its constants as a writable copy.
 - The streamed MPM step (`mpm_stream_rows`) did not compile for trn2: its block loops ran inside one
   `nl.no_reorder()` region, where neuronx-cc refuses a runtime loop. Each straight run between the loops and each
   block is now its own ordered region; the simulator results are the same bits.
@@ -217,6 +222,12 @@ release is made.
   step with `ValueError: zip() argument 2 is shorter than argument 1`: the raster kernel they launch from the host
   takes 11 inputs and names 7. A kernel launched on its own on the device now takes its inputs in order, as on the
   simulator; `input_names` that miss or add inputs are refused with both lists.
+- `sensors.Options(sensor_clock_randomization=...)`: the tick times (`sensor_clock_last_local`,
+  `sensor_clock_last_sim`) on `"simulator"` and `"trainium"` are now bit for bit the reference's. The kernel
+  divided with a reciprocal product (on Trainium2 the 1 to 2 ulp table reciprocal), and `last_sim`'s subtraction
+  from the step's end doubles an ulp: on chip day r2 the simulator read 0.00049810146 where the chip and the
+  reference read 0.00049810135. It now divides correctly rounded (exact residuals and a midpoint test), the same on
+  every device.
 - A calibrated camera (MJCF `sensorsize` with `focalpixel="120 60"`, for example) was drawn with one pixel pitch
   from its vertical field of view, so a `camprojection` keypoint, which uses both focal lengths as MuJoCo does,
   landed on background (a sphere's centre projected to column 94, drawn at columns 76 to 81). The raster camera

@@ -67,16 +67,16 @@ def _surfaces(model):
             light_xdir, geom_xpos = geom_xpos, None
         dense = [nl.ndarray((128, rows, channels), dtype, buffer=nl.shared_hbm)
                  for channels, dtype in ((1, nl.float32), (1, nl.int32), (3, nl.float32))]
-        zero = nl.shared_constant(blank)
+        zero = _conv.shared_constant(blank)
         def render_camera(camera):
-            coords, pixel, xy, ones = [nl.shared_constant(table) for table in tables[camera]]
+            coords, pixel, xy, ones = [_conv.shared_constant(table) for table in tables[camera]]
 
             def render(batch):
                 start = batch * frames
                 packed = []
                 for index, source in enumerate((geom_xpos, geom_xmat, cam_xpos, cam_xmat, light_xdir)):
                     if source is None:
-                        packed.append(nl.shared_constant(padding[index]))
+                        packed.append(_conv.shared_constant(padding[index]))
                     else:
                         shape = shapes[8 if index == 4 else index]
                         dest = nl.ndarray(shape, nl.float32, buffer=nl.shared_hbm)

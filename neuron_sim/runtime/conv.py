@@ -205,6 +205,23 @@ def for_levels_up(model):
     return reversed(body_levels(model))
 
 
+def constant_array(values):
+    """``values`` as a new C-contiguous array that owns its writable bytes (same dtype, shape and bits).
+
+    The trn2 tracer of NKI 0.8.1 hands a kernel constant to its IR builder as a writable buffer and refuses a
+    read-only one with a ``TypeError`` (``shared_constant(): incompatible function arguments``) that names the
+    MLIR types instead; the NKI simulator copies any array. A broadcast view (``np.broadcast_to``), a frozen
+    model table or a contiguous view of one is read-only, and ``np.ascontiguousarray`` returns such an array
+    unchanged."""
+    return np.array(values, copy=True, order="C")
+
+
+def shared_constant(values):
+    """``nl.shared_constant`` of a copy of ``values`` (``constant_array``): the one way kernels embed a constant
+    table, on the simulator and on the chip alike."""
+    return nl.shared_constant(constant_array(values))
+
+
 def _view(slots, ref):
     index, first, end, col, stop = ref
     return slots[index][:, :, first:end, col:stop]

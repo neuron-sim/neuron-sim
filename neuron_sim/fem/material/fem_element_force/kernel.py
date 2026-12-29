@@ -7,6 +7,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.runtime import conv as _conv
 from neuron_sim.runtime.conv import Context, Kernel, execute_ops
 from neuron_sim.primitives.vector_math.kernel import emit_mat_vec
 from neuron_sim.fem.core.fem_deformation_gradient import _reference
@@ -82,7 +83,7 @@ def build(reference, tets, G=1):
         slots = [nl.ndarray(shape, dtype=dtypes[index], buffer=nl.sbuf) for index, shape in enumerate(shapes)]
         nisa.dma_copy(dst=slots[0], src=first_piola)
         nisa.dma_copy(dst=slots[1], src=valid)
-        nisa.dma_copy(dst=slots[2], src=nl.shared_constant(constants))
+        nisa.dma_copy(dst=slots[2], src=_conv.shared_constant(constants))
         execute_ops(slots, ops)
         result = nl.ndarray(shapes[output], dtype=nl.float32, buffer=nl.shared_hbm)
         nisa.dma_copy(dst=result, src=slots[output])

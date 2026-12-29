@@ -8,6 +8,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.runtime import conv as _conv
 from neuron_sim.fem.material.fem_element_force import kernel as fem_element_force
 from neuron_sim.fem.material import fem_piola_transform
 from neuron_sim.runtime.conv import Context, Kernel, execute_ops, scatter_add_static
@@ -221,7 +222,7 @@ def build(reference, tets, G=1):
     def kernel(current, velocity, bulk, shear, conversion, nodal_capacity, temperature, dt, valid):
         slots = [nl.ndarray(shape, dtype=dtypes[index], buffer=nl.sbuf) for index, shape in enumerate(shapes)]
         for index, field in enumerate((current, velocity, bulk, shear, conversion, nodal_capacity, temperature, dt,
-                                       valid, nl.shared_constant(constants))):
+                                       valid, _conv.shared_constant(constants))):
             nisa.dma_copy(dst=slots[index], src=field)
         execute_ops(slots, ops)
         results = []
