@@ -167,10 +167,13 @@ runs the NKI kernels in the NKI simulator and `"trainium"` on a NeuronCore. See 
   records, a model with gravity compensation or fluid forces is refused on `"trainium"` as above.
 - `resident_mocap_sequence` (mocap playback, one sample per step) runs on `"simulator"` only; other devices
   raise `NotImplementedError`.
-- `inverse` evaluates the constraint reaction at the requested acceleration on `"cpu"` and `"simulator"`.
-  On `"trainium"` it computes the same terms from the device state; it needs continuous dynamics without
-  constraint rows or tendon armature, and raises `NotImplementedError` naming the reason otherwise (a joint
-  limit, contact, equality or friction loss in the model is such a row, active or not). It also needs one core and
+- `inverse` evaluates the constraint reaction at the requested acceleration on every device. On `"trainium"` it
+  computes the same terms from the device state: with constraint rows (a joint limit, contact, equality or
+  friction loss in the model) it first runs the passes of the forward pass the rows come from (kinematics, the
+  centre-of-mass pass, tendons, `crb`, collision, contact material, constraint assembly and its row
+  extensions, `com_vel`, `passive`, `rne`; not the factorization, actuation or solver) on the resident state,
+  into storage of the query's own, so no tensor of the Sim is written. It needs continuous dynamics without
+  tendon armature, and raises `NotImplementedError` naming the reason otherwise. It also needs one core and
   envs_per_partition 1: a sharded or packed Sim raises `ns.errors.UnsupportedSettingError` (also a
   `NotImplementedError`). `dynamics_query` runs on every device (on trainium: one core, envs_per_partition 1).
 

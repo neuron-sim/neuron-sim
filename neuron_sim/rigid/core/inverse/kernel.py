@@ -10,6 +10,7 @@ import nki.language as nl
 from neuron_sim.runtime import layout
 from neuron_sim.runtime import conv
 from neuron_sim.rigid.integrators.integrate_implicit import kernel as implicit
+from neuron_sim.primitives.matvec import emit_jv
 from neuron_sim.primitives.vector_math.kernel import emit_mul_m
 from neuron_sim.rigid.core.solve_m.kernel import emit_solve
 from neuron_sim.rigid.core.factor_m.static import diagonal_addresses
@@ -70,12 +71,25 @@ def _free_product(cx, block, lookup, scaled, step, force):
 
 def _constraint_force(cx, model, acceleration):
     """The constraint reaction at ``acceleration``, as the reference's ``constraint_force``: the solver
-    objective's update of the forward pass's rows, a caller-owned tile. Needs ``constrained(model)``."""
+    objective's update of the forward pass's rows, a caller-owned tile. Needs ``constrained(model)``.
+
+    The same instructions as the solver's ``emit_init_context``, without what does not enter the force
+    (``objective=False``: cost, Gauss term, ``M qacc``, Newton cone Hessian), so neither ``M`` nor the smooth
+    acceleration and force are read. ``acceleration``, ``efc_aref`` and ``contact_friction`` are released as
+    soon as they are dead, before the update's working set is allocated.
+    """
     fields = cx.fields
-    rows = dict(fields, qacc=acceleration)
-    context = objective.emit_init_context(cx, model, rows)
+    jaref = emit_jv(cx, fields['efc_J'], acceleration)
+    if jaref.shape[0]:
+        cx.issue('sub', jaref, jaref, fields['efc_aref'])
+    cx.release(acceleration)
+    cx.release(fields['efc_aref'])
+    fri = objective.emit_cone_friction(cx, model, fields)
+    if 'contact_friction' in fields:
+        cx.release(fields['contact_friction'])
+    context = objective.emit_update_constraint(cx, model, fields, jaref, None, fri, objective=False)
     force = context.pop('qfrc_constraint')
-    for tile in context.values():
+    for tile in (jaref, fri, *context.values()):
         cx.release(tile)
     return force
 
@@ -84,7 +98,9 @@ def emit(cx, model, constants=()):
     """qfrc_inverse = qfrc_bias + M qacc' - qfrc_passive - qfrc_constraint, qacc' the continuous acceleration.
 
     With constraint rows, qfrc_constraint is the reaction at qacc' (``_constraint_force``), evaluated after the
-    other terms are summed so that their tiles are free; without rows it is the prepared field.
+    other terms are summed so that their tiles are free: every input but the rows and qacc' is released first
+    (``M``, the factor, the bias and passive forces, ``qacc`` once converted); without rows it is the prepared
+    field.
     """
     mode = _mode(model)
     if not model.nv:
@@ -130,20 +146,28 @@ def emit(cx, model, constants=()):
     cx.issue('sub', result, result, fields['qfrc_passive'])
     if rows:
         # The summed inputs are dead from here: their SBUF goes to the constraint rows' working set.
-        cx.release(fields['qfrc_bias'])
-        cx.release(fields['qfrc_passive'])
+        for name, tile in fields.items():
+            if name not in (*CONSTRAINT_READS, 'qfrc_inverse') and (name != 'qacc' or converted is not None):
+                cx.release(tile)
         reaction = _constraint_force(cx, model, acceleration if converted is None else converted)
         cx.issue('sub', result, result, reaction)
         cx.release(reaction)
     else:
         cx.issue('sub', result, result, fields['qfrc_constraint'])
-    if converted is not None:
-        cx.release(converted)
+        if converted is not None:
+            cx.release(converted)
+
+
+# Bytes per partition the matrix-vector products of the constraint reaction leave free (``matvec._product`` sizes
+# its scratch block to the room left): with many rows at G > 1 the products would otherwise fill SBUF to within
+# one block of the limit. Blocks only split rows, so the result is the same.
+_RESERVE = 16 * 1024
 
 
 def _build(model, group):
     mode = _mode(model)
     cx = conv.Context(group)
+    cx.reserve = _RESERVE
     specs = layout.table(model)
     needed = set(BINDING.reads[:5])
     sizes = {}
@@ -153,8 +177,9 @@ def _build(model, group):
         needed.update(CONSTRAINT_READS)
         rows = make_constraint_layout(model).nefc_max
         sizes.update(dict.fromkeys(('efc_aref', 'efc_D', 'efc_active', 'efc_frictionloss'), (rows, 1)))
-        sizes.update(efc_J=(rows, model.nv), contact_friction=(len(make_contact_layout(model).contact_dim), 5),
-                     qacc_smooth=(model.nv, 1), qfrc_smooth=(model.nv, 1))
+        sizes.update(efc_J=(rows, model.nv), contact_friction=(len(make_contact_layout(model).contact_dim), 5))
+        # Only the force is evaluated (``_constraint_force``): the solver's Gauss term reads these, the force does not.
+        needed.difference_update(('qacc_smooth', 'qfrc_smooth'))
         if mode == 'euler':
             needed.update(('qLD', 'qLDiagInv'))
     if mode == 'implicitfast' and model.nv:

@@ -66,8 +66,9 @@ def _friction(cx, residual, mass, loss, enabled, state, extra, penalty):
     outside = op('sub', enabled, state)
     sign_loss = scratch.select(op('lt', residual, 0.), loss, op('neg', loss))
     cx.issue('copy', extra, scratch.select(outside, sign_loss, 0.))
-    linear_cost = op('mul', loss, op('sub', magnitude, op('scale', bound, 0.5)))
-    cx.issue('copy', penalty, scratch.select(outside, linear_cost, 0.))
+    if penalty is not None:
+        linear_cost = op('mul', loss, op('sub', magnitude, op('scale', bound, 0.5)))
+        cx.issue('copy', penalty, scratch.select(outside, linear_cost, 0.))
     scratch.close()
 
 
@@ -123,7 +124,8 @@ def _cones(cx, model, fields, jar, fri, state, extra, penalty, dm, velocity, hes
         weight = dm.rows(start, count)
         cx.issue('mul', weight, gather(fields['efc_D'], 0), scratch.keep(prim_recip.emit_recip(cx, safe)))
         delta = scratch.select(middle, op('mul', mu, op('sub', normal_residual, length)), 0.)
-        scatter(penalty, 0, op('mul', op('scale', weight, 0.5), op('mul', delta, delta)))
+        if penalty is not None:
+            scatter(penalty, 0, op('mul', op('scale', weight, 0.5), op('mul', delta, delta)))
         radial = op('mul', op('mul', op('neg', weight), delta), mu)
         units = [None] + [scratch.select(middle, op('mul', scaled.cols(axis), invnorm), 0.)
                           for axis in range(1, width)]
@@ -133,7 +135,7 @@ def _cones(cx, model, fields, jar, fri, state, extra, penalty, dm, velocity, hes
                                                coefficients.cols(axis))
             scatter(extra, axis, scratch.select(mask, force, 0.))
             scatter(state, axis, op('mul', mask, bottom))
-        if model.opt.solver == SolverType.NEWTON:
+        if hessian is not None:
             ratio = op('mul', scratch.select(middle, op('mul', mu, normal), 0.), invnorm)
             curve = op('sub', mu2, ratio)
             factor = scratch.select(middle, weight, 0.)
@@ -165,14 +167,23 @@ def _sum(cx, vector):
     return total
 
 
-def emit_update_constraint(cx, model, fields, jaref, ma, fri):
-    """Reevaluate resident residual and inertia product; no HBM or renewed J·qacc."""
+def emit_update_constraint(cx, model, fields, jaref, ma, fri, *, objective=True):
+    """Reevaluate resident residual and inertia product; no HBM or renewed J·qacc.
+
+    ``objective=False`` emits only the constraint force (``efc_force``, ``active``, ``qfrc_constraint``, and the
+    cone scratch ``dm`` and ``u``): no penalty, cost, Gauss term or Newton cone Hessian, so ``ma`` and the
+    ``qacc``, ``qacc_smooth`` and ``qfrc_smooth`` fields are not read. The force comes from the same
+    instructions as with them.
+    """
     layout = make_constraint_layout(model)
     rows = layout.nefc_max
     count = len(cone_rows(model).slots)
     dm, velocity = cx.temp(count, 1), cx.temp(count, 6)
-    hessian = cx.temp(count, 36) if count and model.opt.solver == SolverType.NEWTON else cx.temp(1, 1)
-    cx.issue('fill', hessian, hessian, 0.)
+    hessian = newton = None
+    if objective:
+        hessian = cx.temp(count, 36) if count and model.opt.solver == SolverType.NEWTON else cx.temp(1, 1)
+        cx.issue('fill', hessian, hessian, 0.)
+        newton = hessian if count and model.opt.solver == SolverType.NEWTON else None
     enabled, mass = fields['efc_active'], fields['efc_D']
     force, active = cx.temp(rows, 1), cx.temp(rows, 1, nl.int32)
     scratch = _Scratch(cx)
@@ -181,25 +192,29 @@ def emit_update_constraint(cx, model, fields, jaref, ma, fri):
         state = scratch.op('lt', jar, 0.)
         if layout.ne:
             cx.issue('copy', state.rows(0, layout.ne), enabled.rows(0, layout.ne))
-        extra, penalty = (scratch.op('fill', jar, 0.) for _ in range(2))
+        extra = scratch.op('fill', jar, 0.)
+        penalty = scratch.op('fill', jar, 0.) if objective else None
         if layout.nf:
             def loss_slice(tile):
-                return tile.rows(layout.ne, layout.nf)
+                return None if tile is None else tile.rows(layout.ne, layout.nf)
             _friction(cx, *(loss_slice(tile) for tile in (jar, mass, fields['efc_frictionloss'], enabled,
                                                           state, extra, penalty)))
-        _cones(cx, model, fields, jar, fri, state, extra, penalty, dm, velocity, hessian)
+        _cones(cx, model, fields, jar, fri, state, extra, penalty, dm, velocity, newton)
         cx.issue('copy', active, state)
         quadratic = scratch.select(state, jar, 0.)
         cx.issue('mul', force, mass, quadratic)
-        cx.issue('scale', quadratic, quadratic, 0.5)
-        cx.issue('mul', quadratic, quadratic, force)
-        cx.issue('add', penalty, penalty, quadratic)
+        if objective:
+            cx.issue('scale', quadratic, quadratic, 0.5)
+            cx.issue('mul', quadratic, quadratic, force)
+            cx.issue('add', penalty, penalty, quadratic)
         cx.issue('sub', force, extra, force)
-        cost = _sum(cx, penalty)
+        cost = _sum(cx, penalty) if objective else None
     else:
-        cost = _sum(cx, force)
+        cost = _sum(cx, force) if objective else None
     scratch.close()
     qfrc = _matvec.emit_jtf(cx, fields['efc_J'], force)
+    if not objective:
+        return dict(efc_force=force, active=active, qfrc_constraint=qfrc, dm=dm, u=velocity)
     scratch = _Scratch(cx)
     diff = scratch.op('sub', ma, fields['qfrc_smooth'])
     change = scratch.op('sub', fields['qacc'], fields['qacc_smooth'])
@@ -211,11 +226,9 @@ def emit_update_constraint(cx, model, fields, jaref, ma, fri):
                 dm=dm, u=velocity, h=hessian)
 
 
-def emit_init_context(cx, model, fields):
-    jar = _matvec.emit_jv(cx, fields['efc_J'], fields['qacc'])
-    if jar.shape[0]:
-        cx.issue('sub', jar, jar, fields['efc_aref'])
-    ma = _dense_mass.emit_mass_product(cx, model, fields, fields['qacc'])
+def emit_cone_friction(cx, model, fields):
+    """The cone coefficients ``fri`` (one row per contact cone: mu over sqrt(impratio), then the friction
+    coefficients) from ``fields['contact_friction']``, a caller-owned tile."""
     fri = cx.temp(len(cone_rows(model).slots), 6)
     for start, count, _, slot, width in _groups(model):
         packed = fri.rows(start, count)
@@ -223,6 +236,19 @@ def emit_init_context(cx, model, fields):
         cx.issue('fill', packed, packed, 0.)
         cx.issue('scale', packed.cols(0), friction.cols(0), 1. / sqrt(model.opt.impratio))
         cx.issue('copy', packed.cols(1, width - 1), friction.cols(0, width - 1))
+    return fri
+
+
+def emit_init_context(cx, model, fields, *, objective=True):
+    """The solver context at ``fields['qacc']``; ``objective=False`` as in :func:`emit_update_constraint`, without
+    ``Ma`` (``M`` is not read)."""
+    jar = _matvec.emit_jv(cx, fields['efc_J'], fields['qacc'])
+    if jar.shape[0]:
+        cx.issue('sub', jar, jar, fields['efc_aref'])
+    ma = _dense_mass.emit_mass_product(cx, model, fields, fields['qacc']) if objective else None
+    fri = emit_cone_friction(cx, model, fields)
+    if not objective:
+        return dict(Jaref=jar, fri=fri, **emit_update_constraint(cx, model, fields, jar, ma, fri, objective=False))
     return dict(Jaref=jar, Ma=ma, fri=fri, **emit_update_constraint(cx, model, fields, jar, ma, fri))
 
 

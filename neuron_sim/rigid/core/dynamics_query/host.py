@@ -187,10 +187,16 @@ def dynamics_query(sim, body_ids, points, *, env_ids=None) -> DynamicsQuery:
 
 
 def inverse_dynamics(sim, qacc):
-    """Return continuous qfrc_inverse at the current unconstrained Trainium state.
+    """Return continuous qfrc_inverse at the current Trainium state.
 
     When the step uses per-environment body records (``ns.rigid.Options(body_override=...)`` or randomized
     body mass, centre of mass or inertia), the forces come from each environment's own records, as in the step.
+
+    A model with constraint rows (joint limits, contacts, equalities, friction loss) gets the reaction of the rows
+    at the requested acceleration, as on the cpu and simulator devices and MuJoCo's ``mj_inverse``: the passes of
+    the forward pass that the rows and the smooth forces come from (:func:`_reaction_steps`: collision, contact
+    material, constraint assembly and its row extensions, as the step runs them) run on the resident state, with
+    every field they write in storage of the query's own, so no published tensor of the Sim is written.
 
     Parameters
     ----------
@@ -207,9 +213,8 @@ def inverse_dynamics(sim, qacc):
     Raises
     ------
     NotImplementedError
-        The Sim is not on trainium, or the model has tendon armature, constraint rows (joint limits, contacts,
-        equalities, friction loss) or ``INVDISCRETE``; the message names which. The cpu and simulator devices
-        evaluate the constraint reaction at the requested acceleration.
+        The Sim is not on trainium, or the model has tendon armature or ``INVDISCRETE``; the message names which.
+        The cpu and simulator devices evaluate those.
     UnsupportedSettingError
         The state is split across cores (``ns.shards``) or packed several environments per partition
         (``ns.envs_per_partition``); also a NotImplementedError.
@@ -224,7 +229,7 @@ def inverse_dynamics(sim, qacc):
     """
     from neuron_sim.runtime import launcher, plan
     from neuron_sim.runtime import device as _device
-    from neuron_sim.sim import Sim
+    from neuron_sim.rigid.core.inverse.static import constrained
     from neuron_sim.types import EnableBit
 
     data = sim._data
@@ -233,19 +238,41 @@ def inverse_dynamics(sim, qacc):
     _single_partition(data)
     model = sim._model
     reasons = [reason for reason, present in (
-        ('constraint rows (joint limits, contacts, equalities or friction loss), whose reaction depends on '
-         'the requested acceleration', plan._constraint_slots(model, missing_solve=False)[1]),
         ('tendon armature', np.any(model.tendon_armature)),
         ('INVDISCRETE', model.opt.enableflags & EnableBit.INVDISCRETE)) if present]
     if reasons:
-        raise NotImplementedError(f'inverse dynamics on trainium needs continuous dynamics without constraint rows '
-                                  f'or tendon armature; this model has {", ".join(reasons)}')
+        raise NotImplementedError(f'inverse dynamics on trainium needs continuous dynamics without tendon armature; '
+                                  f'this model has {", ".join(reasons)}')
     if not isinstance(qacc, np.ndarray) or qacc.dtype != data.dtype:
         raise TypeError('qacc must be a float32 array')
     if qacc.shape != (data.nenv, model.nv):
         raise ValueError('expected qacc[nenv,nv]')
     if not qacc.size:
         return np.empty_like(qacc)
+    view = _reaction_view(model, data) if constrained(model) else _smooth_view(model, data)
+    _write_rows(view, 'qacc', qacc)
+    launcher.set_recorder(data.recorder)
+    if constrained(model):
+        _run_reaction_steps(model, view)
+    else:
+        zero = plan.Step('zero', 'qfrc_constraint', 'acceleration', 'constraints')
+        records = body_records(model)
+        centre = 'com_pos' if records is None else records[0]
+        # Tendon springs and dampers enter qfrc_passive from the tendon lengths and velocities, as in the step:
+        # the tendon pass after the centre of mass, and the velocity pass (with the actuator moments it reads).
+        tendons = ('tendon',) if model.ntendon else ()
+        velocity = (*(('transmission',) if model.nu else ()), 'velocity') if model.ntendon else ()
+        for stage in ('kinematics', centre, *tendons, 'crb', *velocity, 'com_vel', 'rne', 'passive', zero):
+            launcher.run_segment(model, view, stage, device='trn')
+    launcher.run_segment(model, view, 'inverse', device='trn')
+    return _device.read(view, 'qfrc_inverse', np.arange(data.nenv), data.recorder)
+
+
+def _smooth_view(model, data):
+    """The query's own batch for a model without constraint rows: the state (and body records) of ``data``, every
+    other field its own, allocated on the first query and reused."""
+    from neuron_sim.runtime import device as _device
+
     key = (__name__, 'inverse')
     if key not in data.spare:
         tensors = {name: [None] * len(slots) for name, slots in data.tensors.items()}
@@ -254,20 +281,108 @@ def inverse_dynamics(sim, qacc):
     records = body_records(model)
     for name in (*STATE, *(() if records is None else records[1])):
         view.tensors[name] = data.tensors[name]
-    buffers = Sim._buffers(data.recorder)
-    for batch, start in enumerate(range(0, data.nenv, _device._ROWS)):
-        rows = qacc[start:start + _device._ROWS]
-        packed = np.zeros((_device._ROWS, model.nv), data.dtype)
+    return view
+
+
+def _write_rows(view, name, values):
+    """Write ``values`` (one row per environment) into the query's own tensors of ``name``, batch by batch."""
+    from neuron_sim.runtime import device as _device
+    from neuron_sim.sim import Sim
+
+    buffers = Sim._buffers(view.recorder)
+    slots = view.tensors[name]
+    for batch, start in enumerate(range(0, view.nenv, _device._ROWS)):
+        rows = values[start:start + _device._ROWS]
+        packed = np.zeros((_device._ROWS, *values.shape[1:]), values.dtype)
         packed[:len(rows)] = rows
-        slots = view.tensors['qacc']
-        slots[batch] = buffers.write(array=packed, name='qacc', tensor=slots[batch])
-    launcher.set_recorder(data.recorder)
-    zero = plan.Step('zero', 'qfrc_constraint', 'acceleration', 'constraints')
-    centre = 'com_pos' if records is None else records[0]
-    # Tendon springs and dampers enter qfrc_passive from the tendon lengths and velocities, as in the step:
-    # the tendon pass after the centre of mass, and the velocity pass (with the actuator moments it reads).
-    tendons = ('tendon',) if model.ntendon else ()
-    velocity = (*(('transmission',) if model.nu else ()), 'velocity') if model.ntendon else ()
-    for stage in ('kinematics', centre, *tendons, 'crb', *velocity, 'com_vel', 'rne', 'passive', zero, 'inverse'):
-        launcher.run_segment(model, view, stage, device='trn')
-    return _device.read(view, 'qfrc_inverse', np.arange(data.nenv), data.recorder)
+        slots[batch] = buffers.write(array=packed, name=name, tensor=slots[batch])
+
+
+def _step_ports(step):
+    """``(reads, writes)``: the batch fields plan step ``step`` (a segment, an extension or a movement) reads and
+    writes."""
+    from neuron_sim.runtime import launcher, plan
+
+    if step.kind == 'segment':
+        try:
+            binding = launcher._import(step.name, 'static').BINDING
+        except launcher.MissingSegment:
+            binding = launcher._import(step.name, 'kernel').BINDING
+        return binding.reads, binding.writes
+    if step.kind == 'extension':
+        binding = step.extension.binding
+        return (tuple(plan.batch_field(step.extension, port) for port in binding.reads),
+                tuple(plan.batch_field(step.extension, port) for port in binding.writes))
+    destination, _, source = step.name.partition('<-')
+    return ((source.strip(),) if source else ()), (destination.strip(),)
+
+
+def _reaction_steps(model):
+    """The steps of ``model``'s forward pass that the trainium inverse with constraint rows runs, in plan order.
+
+    The position and velocity stages of the step plan, pruned to the steps whose outputs the inverse kernel reads
+    (``M``, ``qfrc_bias``, ``qfrc_passive``, the constraint rows and the contact friction), directly or through a
+    later kept step: kinematics, the centre-of-mass pass the step uses, tendons, ``crb``, collision, contact
+    material and constraint assembly with their extensions, ``com_vel``, ``rne`` and ``passive``. The camera and
+    light pass, the factorization, sensors, actuation and the smooth acceleration do not enter the inverse and
+    are left out; ``qacc`` is the requested acceleration.
+    """
+    from neuron_sim.runtime import plan
+    from neuron_sim.rigid.core.inverse import kernel as inverse
+
+    def build():
+        schedule = plan.build_plan(model)
+        steps = [step for step in schedule.steps
+                 if step.stage in ('position', 'velocity') and step.group not in ('pre_step', 'coupling')]
+        needed = set(inverse.build(model).input_names) - {'qacc'}
+        kept = []
+        for step in reversed(steps):
+            reads, writes = _step_ports(step)
+            if needed.intersection(writes):
+                kept.append(step)
+                needed = needed.difference(writes).union(reads)
+        return tuple(reversed(kept))
+
+    return model.cache((__name__, 'reaction steps'), build)
+
+
+def _reaction_view(model, data):
+    """The resident batch ``data`` with every field :func:`_reaction_steps` and the inverse write held in storage
+    of the query's own (``data.spare``), allocated on the first query and reused; the fields they only read are
+    the Sim's own tensors, read in place. The launches swap and allocate in the query's own spare and workspace
+    storage too, so no tensor of the Sim is written.
+
+    A field a step reads before any step writes it and also writes (the contact overflow flags and counters,
+    which collision adds to) starts from the Sim's initial value, or zero, in the query's storage and then keeps
+    what earlier queries added: those counters are the query's own, never published, and nothing the inverse
+    reads depends on them.
+    """
+    from neuron_sim.runtime import launcher
+
+    data = launcher.bind_batch(model, data)
+    store = data.spare.setdefault((__name__, 'reaction'), dict(tensors={}, spare={}, workspaces={}))
+    written = {'qacc', 'qfrc_inverse'}
+    for step in _reaction_steps(model):
+        written.update(_step_ports(step)[1])
+    tensors = store['tensors']
+    for name in written:
+        tensors.setdefault(name, [None] * len(data.tensors[name]))
+    zeros = {name: np.zeros((), data.fields[name][1]) for name in written if name not in data.initial}
+    return data.replace(tensors={**data.tensors, **tensors}, spare=store['spare'], workspaces=store['workspaces'],
+                        written=set(data.written), initial={**data.initial, **zeros})
+
+
+def _run_reaction_steps(model, view):
+    """Run :func:`_reaction_steps` on ``view`` as the trainium step runs them (a forward: extensions commit their
+    forward outputs)."""
+    from neuron_sim.runtime import launcher
+
+    steps, resident = launcher._resident_steps(model, view, list(_reaction_steps(model)))
+    frame = {}
+    for index, step in enumerate(steps):
+        if resident.get(index) is launcher._HOST_STAGE:
+            launcher._run_host_stage(model, view, step, True)
+        elif step.kind == 'extension':
+            launcher._run_extension(model, view, step, frame, True, resident[index])
+        else:
+            launcher.run_segment(model, view, step.name if step.kind == 'segment' else step, device='trn')

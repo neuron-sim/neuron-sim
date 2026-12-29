@@ -16,6 +16,16 @@ release is made.
   `max_episode_steps` count decisions. It takes `reset_policy=` (any `ns.reset` policy), used on explicit and
   automatic resets. `info` holds `bad_state` (reset and step) and `bad_ctrl` (step): the diverged rows and the rows
   whose controls the step set to zero (NaN, infinite or above 1e10 after clamping, MuJoCo's `mjWARN_BADCTRL`).
+- On `"trainium"` `sim.query("inverse")` now answers a model with constraint rows (joint limits, contacts,
+  equalities, friction loss; was refused with `NotImplementedError`) with the rows' reaction at the requested
+  acceleration, as `"cpu"` and `"simulator"` do. The passes of the forward pass the rows come from (collision,
+  contact material, constraint assembly and its row extensions, with the smooth passes; not the factorization,
+  actuation or solver) run on the resident state into storage of the query's own, so no tensor of the Sim is
+  written. The `inverse` kernel evaluates only the reaction (no solver cost, Gauss term or cone Hessian), frees
+  its other inputs first and keeps 16 KiB of SBUF out of its product blocks: per partition at four environments
+  per partition the 211-row `constraints` model takes 196,576 bytes (was 212,896 of 212,984), and instructions
+  per launch about halve (`humanoid` 1,824 to 919). Bit for bit with the simulator on trainium code whose
+  launches run in the NKI simulator; `tests/chip/rigid/test_inverse_constraint_rows.py` has not run on a chip yet.
 - The cloth program of `"simulator"` and `"trainium"` runs fewer instructions per step for a large sheet, with the
   same bits: 0.13 million for 64 x 64 (was 0.65 million) and 1.6 million for 128 x 128 (was 3.1 million). The
   faces and history leaves read and sum the corners and hinge ends of a block as runs of rows (corner-major
@@ -509,9 +519,8 @@ release is made.
   acceleration: -25 N, which accelerates it at 23.75 m/s^2; MuJoCo's `mj_inverse` gives -500 N). The `inverse`
   operator now evaluates the forward pass's constraint rows at the requested (continuous) acceleration, as
   `mj_inverse` does, on `"cpu"` and `"simulator"` (the kernel reads the constraint rows and runs the solver's
-  constraint update); applying the result gives the requested acceleration back. `"trainium"` keeps refusing
-  a model with constraint rows, now with a message that names the reason. The trainium refusal is checked by
-  `tests/rigid/wiring/test_inverse.py`, which has not run on a chip yet.
+  constraint update); applying the result gives the requested acceleration back. `"trainium"` evaluates it as
+  well (see Changed).
 - `sim.set_state`, `sim.restore` and `ns.load` accepted a state saved from a Sim with other term constants (two
   sliders pushed by opposite `disturbance_event` forces had equal snapshots, and the target then moved the other
   way), although restoring needs the same attached Options. A saved state now records each term (topic, name,

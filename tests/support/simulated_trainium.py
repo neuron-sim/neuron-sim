@@ -46,6 +46,10 @@ class Tensor:
     def numpy(self):
         return self.values.copy()
 
+    def write_from_numpy(self, array):
+        """Overwrite the whole tensor, as the runtime's ``NrtpyTensor.write_from_numpy`` does."""
+        self.values[...] = np.asarray(array).reshape(self.values.shape)
+
 
 def simulate(kernel, args):
     """One launch of ``kernel`` on the arrays ``args`` in the NKI simulator."""
