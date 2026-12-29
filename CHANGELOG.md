@@ -24,6 +24,12 @@ release is made.
   gives each band of map rows only the triangles that can cover it, in chunks of a quarter of them, and returns
   only the depths. On the chip, two environments: 45 ms a step with 256-texel maps (was 180 ms under the same
   load) and 94 ms with 1024-texel maps (was 258 ms; the first step compiles in 112 s, was 383 s).
+- The raster bins only the primitives it draws as triangles or planes: the tessellation triangles of curved
+  geoms (spheres, capsules, ellipsoids, cylinders), which the pixel stage intersects exactly, no longer take a
+  tile's bucket slots. `raster_overflow` (`overflow_count`) and `RASTER_OVERFLOW` now count only those
+  primitives, on every device and with `clip`; a scene of curved geoms alone never overflows. Images are
+  unchanged. The quick start's frame runs 37 Vector instructions per pixel when no branch is taken, from 48, and
+  takes 0.89 s per 8 environments at (320, 240) on a trn2 chip, from 2.35 s.
 - `ns.GymBatch` takes `decimation=K` (default 1): one `step` writes the action once and makes `sim.step(K)`, so
   `ns.substeps(K)` can run the whole control interval as one device program; rewards, `elapsed_steps` and
   `max_episode_steps` count decisions. It takes `reset_policy=` (any `ns.reset` policy), used on explicit and

@@ -9,7 +9,7 @@ import pytest
 
 from neuron_sim.runtime import loader
 from tests.support import fixtures as testing
-from neuron_sim.render.core.raster_setup.static import make_raster_tiles
+from neuron_sim.render.core.raster_setup.static import drawn_primitives, make_raster_tiles
 from neuron_sim.render.core.raster_setup import reference as numpy_ref
 from tests.render.core.test_raster_setup import execute
 
@@ -53,7 +53,7 @@ def inputs(packet, count):
 def expected(model, data):
     tiles = make_raster_tiles(model)
     coef, valid = numpy_ref.coefficients(numpy_ref.transform(model, data))
-    bins = numpy_ref.bin(coef, valid, tiles)
+    bins = numpy_ref.bin(coef, valid & drawn_primitives(model), tiles)
     ids = bins.indices[:, 0]
     frame, tile, slot = np.nonzero(ids >= 0)
     rows = coef[frame, 0, ids[frame, tile, slot]]

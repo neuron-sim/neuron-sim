@@ -27,7 +27,7 @@ import pytest
 from tests.support import fixtures as testing
 from neuron_sim.runtime import loader
 from neuron_sim.runtime.layout_render import BIN_CAPACITY
-from neuron_sim.render.core.raster_setup.static import make_raster_tiles
+from neuron_sim.render.core.raster_setup.static import drawn_primitives, make_raster_tiles
 from neuron_sim.render.core.raster_setup import reference as numpy_ref
 from neuron_sim.render.core.raster_setup import reference as setup
 from neuron_sim.render.core.render_mesh import make_render_mesh
@@ -188,7 +188,7 @@ def check(model, data, result):
     from tests.support import kernel_contract_checks as _testing
     tiles = make_raster_tiles(model)
     coef, valid = numpy_ref.coefficients(numpy_ref.transform(model, data))
-    bins = numpy_ref.bin(coef, valid, tiles)
+    bins = numpy_ref.bin(coef, valid & drawn_primitives(model), tiles)
     live = bins.indices >= 0
     lengths = live.sum(axis=-1, dtype=np.int32)
     for name, expected in [('indices', bins.indices), ('overflow', bins.overflow), ('lengths', lengths)]:
@@ -362,7 +362,7 @@ def camera_buckets_launch(model, kernel, state, data):
 def camera_buckets_check(model, data, result):
     tiles = make_raster_tiles(model)
     coef, valid = numpy_ref.coefficients(numpy_ref.transform(model, data))
-    bins = numpy_ref.bin(coef, valid, tiles)
+    bins = numpy_ref.bin(coef, valid & drawn_primitives(model), tiles)
     live = bins.indices >= 0
     lengths = live.sum(axis=-1, dtype=np.int32)
     ids = result['indices']
@@ -1148,7 +1148,7 @@ def camera_depth_order_check_buckets(model, data, buckets):
     ids, local, overflow, lengths = buckets
     tiles = make_raster_tiles(model)
     coef, valid = setup.coefficients(setup.transform(model, data))
-    expected = setup.bin(coef, valid, tiles)
+    expected = setup.bin(coef, valid & drawn_primitives(model), tiles)
     np.testing.assert_array_equal(ids, expected.indices, strict=True, err_msg='bucket order')
     np.testing.assert_array_equal(overflow, expected.overflow, strict=True)
     np.testing.assert_array_equal(lengths, (ids >= 0).sum(-1, dtype=np.int32), strict=True)
@@ -1383,7 +1383,7 @@ def camera_rebind_run():
                 snapshot = {name: value.copy() for name, value in frame.fields.items()}
             frames.append(frame)
         coef, valid = setup.coefficients(setup.transform(model, source))
-        bins = setup.bin(coef, valid, make_raster_tiles(model))
+        bins = setup.bin(coef, valid & drawn_primitives(model), make_raster_tiles(model))
         groups[label] = SimpleNamespace(label=label, model=model, data=source, frames=frames, snapshot=snapshot,
                                         coef=coef[0], bins=bins, expected=camera_rebind_reference.run(model, source),
                                         counter=image.kernel.counter)

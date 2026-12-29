@@ -50,12 +50,54 @@ def launch(view, segment='raster'):
                                           for event in record['launches']])
 
 
+def _icosphere(level):
+    """Unit icosphere: 20 * 4**level triangles."""
+    t = (1 + 5 ** .5) / 2
+    points = [(-1, t, 0), (1, t, 0), (-1, -t, 0), (1, -t, 0), (0, -1, t), (0, 1, t), (0, -1, -t), (0, 1, -t),
+              (t, 0, -1), (t, 0, 1), (-t, 0, -1), (-t, 0, 1)]
+    faces = [(0, 11, 5), (0, 5, 1), (0, 1, 7), (0, 7, 10), (0, 10, 11), (1, 5, 9), (5, 11, 4), (11, 10, 2),
+             (10, 7, 6), (7, 1, 8), (3, 9, 4), (3, 4, 2), (3, 2, 6), (3, 6, 8), (3, 8, 9), (4, 9, 5), (2, 4, 11),
+             (6, 2, 10), (8, 6, 7), (9, 8, 1)]
+    points = [np.array(point, float) / np.linalg.norm(point) for point in points]
+    for _ in range(level):
+        middle, finer = {}, []
+
+        def split(a, b, middle=middle):
+            if (key := (min(a, b), max(a, b))) not in middle:
+                point = points[a] + points[b]
+                points.append(point / np.linalg.norm(point))
+                middle[key] = len(points) - 1
+            return middle[key]
+
+        for a, b, c in faces:
+            ab, bc, ca = split(a, b), split(b, c), split(c, a)
+            finer += [(a, ab, ca), (b, bc, ab), (c, ca, bc), (ab, bc, ca)]
+        faces = finer
+    return np.array(points), np.array(faces)
+
+
+def humanoid_with_ball():
+    """The humanoid with a 5,120-triangle mesh ball beside it (geom 1). Its capsules and spheres are intersected
+    exactly and not binned, so the ball's triangles are what overflow a tile's bucket of 128."""
+    import mujoco
+    from tests.support import fixtures as testing
+
+    spec = mujoco.MjSpec.from_file(testing.model_path('humanoid'))
+    points, faces = _icosphere(4)
+    mesh = spec.add_mesh()
+    mesh.name, mesh.uservert, mesh.userface = 'ball', (points * .25).ravel().tolist(), faces.ravel().tolist()
+    ball = spec.worldbody.add_geom()
+    ball.type, ball.meshname, ball.pos = mujoco.mjtGeom.mjGEOM_MESH, 'ball', [0., -.6, 1.]
+    return spec.compile()
+
+
 @pytest.mark.parametrize('side', [64, 256])
 def test_humanoid(side):
+    """The resident windows with overflowing tiles: the replay draws them again from every flat primitive."""
     from tests.support import kernel_contract_checks as _testing
     from neuron_sim.render.core.raster import kernel as raster
 
-    full, poses = fixture('humanoid', (side, side), 1)
+    full, poses = fixture(humanoid_with_ball(), (side, side), 1)
     arrays = {key: value[:1] if key.startswith('cam_') else value for key, value in full.arrays.items()}
     model = replace(full, sizes=dict(full.sizes, ncam=1), arrays=arrays)
     fields = {name: getattr(poses, name)[:, :1] if name.startswith('cam_') else getattr(poses, name)
@@ -72,6 +114,7 @@ def test_humanoid(side):
     leaf = raster.build(model)
     assert len(leaf.tiles.indices) == side**2 // 128 > leaf.window_tiles
     assert actual['overflow_count'][0, leaf.counter] > 0
+    assert (actual['raster_geomid'] == 1).sum() > side ** 2 // 64
 
 
 def test_partial_window():

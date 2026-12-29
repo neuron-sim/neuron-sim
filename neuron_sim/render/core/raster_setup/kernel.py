@@ -11,7 +11,7 @@ from neuron_sim.runtime.layout_render import BIN_CAPACITY, _hw
 from neuron_sim.contact.core.contact_compact import kernel as _contact_compact
 from neuron_sim.runtime import conv as _conv
 from neuron_sim.primitives.vector_math import kernel as _math
-from neuron_sim.render.core.raster_setup.static import make_raster_tiles, ray_pitch
+from neuron_sim.render.core.raster_setup.static import drawn_primitives, make_raster_tiles, ray_pitch
 from neuron_sim.render.core.render_mesh import make_render_mesh
 from neuron_sim.types import Binding
 
@@ -223,14 +223,27 @@ def _alloc(cx, rows, width, dtype=nl.float32, fill=0):
     return tile
 
 
+def _segments(first, rows):
+    """``(row, primitive, count)`` runs of consecutive primitive indices in a batch of ``rows``."""
+    if np.ndim(first) == 0:
+        yield 0, int(first), rows
+        return
+    prims = np.asarray(first)
+    breaks = np.flatnonzero(np.diff(prims) != 1) + 1
+    for start, stop in zip((0, *breaks), (*breaks, len(prims)), strict=True):
+        yield int(start), int(prims[start]), int(stop - start)
+
+
 def _state(cx):
     return _State(_alloc(cx, BIN_CAPACITY, 1, fill=-np.inf), _alloc(cx, BIN_CAPACITY, 1, nl.int32, -1),
                   _alloc(cx, BIN_CAPACITY, 12), _alloc(cx, 1, 1, nl.int32))
 
 
-def _merge(cx, state, keep, key, coef, first):
+def _merge(cx, state, keep, key, coef, first, seen=None):
+    """Merge a batch into the bucket: its primitives are ``first, first + 1, ...`` or, for an array ``first``,
+    those indices; ``seen`` primitives (``first`` when omitted) were merged before."""
     rows = keep.shape[0]
-    used = min(BIN_CAPACITY, first)
+    used = min(BIN_CAPACITY, first if seen is None else seen)
     width = max(8, used + rows)
     scores = _alloc(cx, width, 1, fill=-np.inf)
     payload = _alloc(cx, width, 12)
@@ -240,8 +253,9 @@ def _merge(cx, state, keep, key, coef, first):
             cx.issue('copy', dst.rows(0, used), src.rows(0, used))
     cx.issue('copy_if', scores.rows(used, rows), key, keep)
     cx.issue('copy', payload.rows(used, rows), coef)
-    cx.ops.append(('ids', ids.rows(used, rows).ref(), first, None))
-    cx.instructions['Vector'] += cx.G
+    for row, start, count in _segments(first, rows):
+        cx.ops.append(('ids', ids.rows(used + row, count).ref(), start, None))
+        cx.instructions['Vector'] += cx.G
     count = cx.temp(1, 1, nl.int32)
     cx.ops.append(('count', count.ref(), keep.ref(), None))
     cx.instructions['Vector'] += cx.G
@@ -480,7 +494,8 @@ def _deliver(cx, states, coordinates, start, width, consume, consume_camera):
 def _segment(cx, fields, start, size, width, batches, consume, consume_camera=None):
     coordinates = fields['coordinates']
     states = [_state(cx) for _ in range(size)]
-    for first, geom, table in batches:
+    seen = 0
+    for prims, geom, table in batches:
         if table is not None:
             vertices = _vertices(cx, fields, geom, table)
             coef, valid = emit_coefficients(cx, vertices)
@@ -492,25 +507,36 @@ def _segment(cx, fields, start, size, width, batches, consume, consume_camera=No
             left, top, right, bottom = (tile.cols(axis) for axis in range(4))
             corners = ((left, top), (right, top), (right, bottom), (left, bottom))
             keep, key = emit_tile(cx, coef, valid, corners, (tile.cols(4), tile.cols(5)))
-            _merge(cx, state, keep, key, coef, first)
+            _merge(cx, state, keep, key, coef, prims, seen)
             cx.release(keep)
             cx.release(key)
         cx.release(coef)
         cx.release(valid)
+        seen += len(geom)
     _deliver(cx, states, coordinates, start, width, consume, consume_camera)
 
 
-def _batches(mesh, size):
-    for base, geoms, triangles in ((0, mesh.tri_geom, True), (mesh.ntri, mesh.plane_geom, False)):
-        for start in range(0, len(geoms), size):
-            geom = geoms[start:start+size]
+def _batches(mesh, size, drawn=None):
+    """Batches ``(prims, geoms, table)`` of at most ``size`` primitives in order, over the primitives the pixel
+    stage draws (``drawn``, all when None): triangles (``table`` holds their local vertices), then planes. A
+    batch may join several runs of consecutive primitives; ``prims`` holds their indices."""
+    count = mesh.ntri + len(mesh.plane_geom)
+    drawn = np.ones(count, bool) if drawn is None else np.asarray(drawn)
+    for begin, end, triangles in ((0, mesh.ntri, True), (mesh.ntri, count, False)):
+        chosen = begin + np.flatnonzero(drawn[begin:end])
+        for start in range(0, len(chosen), size):
+            prims = chosen[start:start+size].astype(np.int32)
+            prims.setflags(write=False)
             table = None
             if triangles:
-                local = mesh.tri_vert[start:start+size].astype(np.float32, copy=False)
+                geom = mesh.tri_geom[prims]
+                local = mesh.tri_vert[prims].astype(np.float32, copy=False)
                 table = []
                 for first in range(0, len(geom), 512//9):
                     table.append((first, local[first:first+512//9].reshape(1, -1).copy()))
-            yield base + start, geom, table
+            else:
+                geom = mesh.plane_geom[prims - mesh.ntri]
+            yield prims, geom, table
 
 
 def emit(cx, model, fields, consume, *, max_batch=512, max_segment=32, consume_camera=None):
@@ -533,10 +559,11 @@ def emit(cx, model, fields, consume, *, max_batch=512, max_segment=32, consume_c
     ntiles = fields['coordinates'].shape[0]
     if not 0 < ntiles <= tiles.centers.shape[1]:
         raise ValueError('invalid coordinate window')
-    batch = min(max_batch, 512, max(1, mesh.ntri, len(mesh.plane_geom)))
+    drawn = drawn_primitives(model)
+    batch = min(max_batch, 512, max(1, int(drawn[:mesh.ntri].sum()), len(mesh.plane_geom)))
     size = min(max_segment, ntiles)
     while True:
-        batches = tuple(_batches(mesh, batch))
+        batches = tuple(_batches(mesh, batch, drawn))
         if isinstance(cx, ResidentContext):
             trial = cx.trial()
         else:
