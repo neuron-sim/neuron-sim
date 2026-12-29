@@ -196,7 +196,8 @@ release is made.
   Sim's environment rows (2 packs of 8 for 16 environments), looks the normal up with one-hot products on the
   Tensor engine, and runs the replay as a run-time branch taken only when one of the tile's frames overflowed:
   the frame takes 5.4 s on a trn2 chip (Vector instructions per pixel 349 to 137, about 75 when no tile
-  overflows); images are unchanged. Large batches can still exceed the limit (known limits, Rendering).
+  overflows); images are unchanged. A batch whose launch would run longer than about 10 s is drawn by several
+  launches of whole packs of 8 environments (the page's camera: one launch per 8), so 128 environments render.
 - The streamed MPM step (`mpm_stream_rows`) did not compile for trn2: its block loops ran inside one
   `nl.no_reorder()` region, where neuronx-cc refuses a runtime loop. Each straight run between the loops and each
   block is now its own ordered region; the simulator results are the same bits.

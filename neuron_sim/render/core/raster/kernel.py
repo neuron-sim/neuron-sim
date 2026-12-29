@@ -407,11 +407,12 @@ def build(m, G=1):
     return m.cache((__name__, G), plan)
 
 
-def build_resident(model, counters, rows=128):
-    """The resident raster of a 128-row batch whose first ``rows`` rows are environments."""
+def build_resident(model, counters, rows=128, split=False):
+    """The resident raster of a 128-row batch whose first ``rows`` rows are environments (``split``: in launches
+    that each stay inside the runtime's execution limit, ``raster_device.build``)."""
     from neuron_sim.render.core import raster_device as _raster_device
 
-    return _raster_device.build(model, build(model), counters, rows)
+    return _raster_device.build(model, build(model), counters, rows, split)
 
 
 def sbuf_bytes(m):

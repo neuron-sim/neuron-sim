@@ -22,11 +22,25 @@ OPERATOR = Operator(
 )
 
 
-def build(model, leaf, counters, rows=128):
+# One launch must finish well inside the Neuron runtime's 30 s execution limit (NRT_TIMEOUT). On a trn2 chip
+# (r2, 2026-12-29) the resident raster ran 0.21 to 0.37 us per instruction it counts; 0.5 us bounds that.
+LAUNCH_SECONDS = 10.0
+SECONDS_PER_INSTRUCTION = 0.5e-6
+PART = 'raster_part'
+
+
+def build(model, leaf, counters, rows=128, split=False):
     """One executable for a 128-row batch that draws its first ``rows`` rows (whole packs of ``leaf.frames``).
 
     The batch's other rows are padding: their images are not drawn and their flags and counters are copied
     through. A Sim of fewer than 128 environments passes its size, so it pays for its own rows only.
+
+    With ``split``, a batch whose packs would take longer than ``LAUNCH_SECONDS`` (estimated from the counted
+    instructions) is drawn by several launches of the same executable: its first input, ``raster_part``
+    (one int32 per row, all equal), is the first pack a launch draws, and ``kernel.parts`` lists the first pack
+    of each launch (the last one starts early enough to end at the last pack; a pack drawn twice is drawn
+    the same). Every launch writes only its packs' rows and the padding rows, so the launches of a batch
+    together write every row once more or less, never a different value.
     """
     if type(rows) is not int or not 0 < rows <= 128:
         raise ValueError(f'rows must be an int in 1..128, got {rows!r}')
@@ -41,32 +55,39 @@ def build(model, leaf, counters, rows=128):
     padding = tuple(np.zeros(shapes[index], np.float32) for index in (0, 1, 2, 3, 8))
     ports = (('cam_xpos', cameras, 3), ('cam_xmat', cameras, 9), ('geom_xpos', model.ngeom, 3),
              ('geom_xmat', model.ngeom, 9), ('light_xdir', model.nlight, 3))
-    names = ('flags', 'overflow_count', *(name for name, count, _ in ports if count))
-    inputs = ((128, 1), (128, counters), *((128, count, size) for _, count, size in ports if count))
-    types = (np.int32, np.int32) + (np.float32,) * (len(names) - 2)
+    passes = min(-(-rows // frames), 128 // frames)
+    per_pass = cameras * sum(leaf.instructions.values())
+    count = passes
+    if split:
+        count = max(1, min(passes, int(LAUNCH_SECONDS / (SECONDS_PER_INSTRUCTION * per_pass))))
+    parts = tuple(min(index * count, passes - count) for index in range(-(-passes // count)))
+    names = ((PART,) if len(parts) > 1 else ()) + ('flags', 'overflow_count',
+                                                   *(name for name, number, _ in ports if number))
+    inputs = (((128, 1),) if len(parts) > 1 else ()) + (
+        (128, 1), (128, counters), *((128, number, size) for _, number, size in ports if number))
+    present = sum(bool(number) for _, number, _ in ports)
+    types = (np.int32,) * (len(names) - present) + (np.float32,) * present
     rectangles = tuple((tile, int(leaf.tiles.indices[tile, 0]), int(mask[:, 0].sum()), int(mask[0].sum()))
                        for tile, mask in enumerate(leaf.tiles.valid.reshape(-1, TILE_ROWS, TILE_COLS)))
     tiles = len(rectangles)
     pixels = cameras * height * width
-    passes = min(-(-rows // frames), 128 // frames)
-    partial = passes < 128 // frames
+    drawn = passes * frames
 
-    @nki.jit
-    def kernel(flags, counts, cam_pos, cam_mat, geom_pos=None, geom_mat=None, light=None):
+    def body(first, flags, counts, cam_pos, cam_mat, geom_pos, geom_mat, light):
         if not model.ngeom:
             light, geom_pos = geom_pos, None
         dense = [nl.ndarray((128, pixels, channels), dtype, buffer=nl.shared_hbm)
                  for channels, dtype in ((1, nl.float32), (1, nl.int32), (3, nl.float32), (3, nl.float32))]
         out_flags = nl.ndarray(flags.shape, nl.int32, buffer=nl.shared_hbm)
         out_counts = nl.ndarray(counts.shape, nl.int32, buffer=nl.shared_hbm)
-        if partial:
-            nisa.dma_copy(dst=out_flags, src=flags)
-            nisa.dma_copy(dst=out_counts, src=counts)
-        else:
-            if column:
-                nisa.dma_copy(dst=out_counts[:, :column], src=counts[:, :column])
-            if column + 1 < counters:
-                nisa.dma_copy(dst=out_counts[:, column+1:], src=counts[:, column+1:])
+        # Rows no pack draws keep their flags and counters; the other counters pass through on every row.
+        if drawn < 128:
+            nisa.dma_copy(dst=out_flags[drawn:], src=flags[drawn:])
+            nisa.dma_copy(dst=out_counts[drawn:, column:column+1], src=counts[drawn:, column:column+1])
+        if column:
+            nisa.dma_copy(dst=out_counts[:, :column], src=counts[:, :column])
+        if column + 1 < counters:
+            nisa.dma_copy(dst=out_counts[:, column+1:], src=counts[:, column+1:])
         constants = [nl.shared_constant(value) for value in tables]
 
         def render(batch):
@@ -124,13 +145,30 @@ def build(model, leaf, counters, rows=128):
                 view = dest.ap([[dest.shape[1], frames], [1, 1]], offset=offset, scalar_offset=start, indirect_dim=0)
                 nisa.dma_copy(dst=view, src=source.reshape(view.shape))
 
-        nl.fori_loop(0, passes, render, unroll=False)
+        if first is None:
+            nl.fori_loop(0, count, render, unroll=False)
+        else:
+            # Every row of the launch's raster_part holds its first pack; the scalar is read from partition 32
+            # as the kernels' other run-time scalars are.
+            held = nl.ndarray((128, 1), nl.int32, buffer=nl.sbuf)
+            nisa.dma_copy(dst=held, src=first)
+            base = nisa.scalar_load(held[32:33, :1])
+            nl.fori_loop(0, count, lambda batch: render(base + batch), unroll=False)
         return (*dense, out_flags, out_counts)
 
+    if len(parts) > 1:
+        @nki.jit
+        def kernel(raster_part, flags, counts, cam_pos, cam_mat, geom_pos=None, geom_mat=None, light=None):
+            return body(raster_part, flags, counts, cam_pos, cam_mat, geom_pos, geom_mat, light)
+    else:
+        @nki.jit
+        def kernel(flags, counts, cam_pos, cam_mat, geom_pos=None, geom_mat=None, light=None):
+            return body(None, flags, counts, cam_pos, cam_mat, geom_pos, geom_mat, light)
+
     instructions = dict(leaf.instructions)
-    instructions['DMA'] += (len(names) + 4 * tiles + 8 +
-                            (2 if partial else int(column > 0) + int(column + 1 < counters)))
+    instructions['DMA'] += (len(names) + 4 * tiles + 8 + 2 * int(drawn < 128) + int(len(parts) > 1) +
+                            int(column > 0) + int(column + 1 < counters))
     result = _conv.Kernel(leaf.segment, leaf.reads, leaf.writes, 1, instructions, leaf.sbuf_peak, kernel,
                           inputs, types, input_names=names)
-    result.passes = passes
+    result.passes, result.parts = passes, parts
     return result

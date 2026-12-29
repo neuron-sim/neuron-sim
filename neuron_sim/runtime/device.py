@@ -674,6 +674,20 @@ def _ray_launch(model, data, module, launches, transfers):
         _launch(model, data, module.build_resident(model, width), launches, transfers)
 
 
+_PART = 'raster_part'
+
+
+def _part_tensor(storage, first, core):
+    """The device tensor holding ``first`` (the first pack of one launch of a split leaf), made once per core.
+    A launch parameter, not Sim state: it is written without a transfer record."""
+    key = (_PART, first, core)
+    if key not in storage:
+        runtime, _ = _runtime()
+        storage[key] = runtime.NrtpyTensor.from_numpy(np.full((_ROWS, 1), first, np.int32), _PART,
+                                                      core_id=core or _CORE)
+    return storage[key]
+
+
 def _live_rows(data):
     """Environment rows of the fullest 128-row batch of the Sim ``data`` belongs to (all its shards share one
     build, so a shard counts the whole Sim)."""
@@ -694,6 +708,11 @@ def _resident_launch(program, data, launches, transfers):
     if not batches:
         return
     inputs = program.specs.keys() - program.slots.keys()
+    # A leaf split into several launches per batch (kernel.parts, the batch camera) reads the first pack of
+    # each launch from a port the launcher fills; it is no field of the Sim.
+    given = {step.inputs[port]: port for step in program.steps if len(getattr(step.kernel, 'parts', ())) > 1
+             for port in step.inputs if port == _PART}
+    inputs -= given.keys()
     handles = set()
     for name in inputs | program.commits.keys():
         spec = program.specs[program.commits.get(name, name)]
@@ -737,17 +756,22 @@ def _resident_launch(program, data, launches, transfers):
         executable, sources, targets = call
         executable = _on_core(step.model, executable, data.core)
         kernel = step.kernel
+        parts = getattr(kernel, 'parts', ())
+        split = [_part_tensor(storage, first, data.core) for first in parts] if len(parts) > 1 else [None]
         for batch, start in enumerate(batches):
-            reads = {key: tensors[step.inputs[port]][batch].tensor_ref for key, port in sources.items()}
-            writes = {key: tensors[step.outputs[port]][batch].tensor_ref for key, port in targets.items()}
-            started = perf_counter()
-            session.execute(executable.model_ref, reads, writes)
-            elapsed = perf_counter() - started
-            nenv = min(envs, data.nenv - start)
-            launches.append(dict(kernel=kernel.segment, executed='chip', path=step.path, batch=batch,
-                                 build_id=id(executable), nenv=nenv, seconds=elapsed,
-                                 instructions=dict(kernel.instructions), sbuf_peak=kernel.sbuf_peak))
-            launches.allocations.append(dict(kernel=kernel.segment, nenv=nenv, sbuf_allocated=call.sbuf_allocated))
+            for part in split:
+                reads = {key: (part if port == _PART and part is not None else
+                               tensors[step.inputs[port]][batch]).tensor_ref for key, port in sources.items()}
+                writes = {key: tensors[step.outputs[port]][batch].tensor_ref for key, port in targets.items()}
+                started = perf_counter()
+                session.execute(executable.model_ref, reads, writes)
+                elapsed = perf_counter() - started
+                nenv = min(envs, data.nenv - start)
+                launches.append(dict(kernel=kernel.segment, executed='chip', path=step.path, batch=batch,
+                                     build_id=id(executable), nenv=nenv, seconds=elapsed,
+                                     instructions=dict(kernel.instructions), sbuf_peak=kernel.sbuf_peak))
+                launches.allocations.append(dict(kernel=kernel.segment, nenv=nenv,
+                                                 sbuf_allocated=call.sbuf_allocated))
     for name, value in program.commits.items():
         slot = program.slots[value]
         data.tensors[name], storage[slot] = storage[slot], data.tensors[name]

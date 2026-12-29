@@ -59,6 +59,17 @@ def test_quick_start_frame_cost():
     with pytest.raises(ValueError):
         raster_device.build(model, leaf, counters, 0)
 
+    # 128 environments: the batch is drawn by launches that each stay inside LAUNCH_SECONDS at
+    # SECONDS_PER_INSTRUCTION, above the 0.22 to 0.37 us per counted instruction measured on the chip.
+    passes = 128 // leaf.frames
+    split = raster_device.build(model, leaf, counters, 128, split=True)
+    per_pack = sum(leaf.instructions.values()) * raster_device.SECONDS_PER_INSTRUCTION
+    count = passes - split.parts[-1]
+    assert len(split.parts) > 1 and split.input_names[0] == raster_device.PART
+    assert count * per_pack <= raster_device.LAUNCH_SECONDS < 30.0
+    assert split.parts[0] == 0 and all(0 < b - a <= count for a, b in zip(split.parts[:-1], split.parts[1:], strict=True))
+    assert raster_device.build(model, leaf, counters, 128).parts == (0,)
+
 
 def _ops(model, leaf):
     """The emitted pixel-stage instructions of the raster leaf of ``model``, branches kept as branches."""
@@ -138,3 +149,54 @@ def test_resident_batch_draws_only_its_rows():
     np.testing.assert_array_equal(np.asarray(outputs[4])[nenv:], flags[nenv:])
     np.testing.assert_array_equal(np.asarray(outputs[5])[:nenv], expected.overflow_count)
     np.testing.assert_array_equal(np.asarray(outputs[5])[nenv:], counts[nenv:])
+
+
+def test_split_batch_draws_each_pack_once_per_launch(monkeypatch):
+    """A batch split into launches, simulated: each launch draws its own packs (from its raster_part) like the
+    reference, the packs of two launches overlap identically, and padding rows pass through every launch."""
+    from neuron_sim.render.core import raster_device
+    from neuron_sim.render.core.raster import kernel as raster
+    from neuron_sim.runtime import executor
+    from neuron_sim.runtime.layout import _counter_count
+
+    nenv = 24
+    sim = hand((16, 8), pos=(0.5, 0.1, 0.4), lookat=(0.25, 0.0, 0.25), nenv=nenv)
+    sim.forward()
+    model = sim._model.cast(np.float32)
+    poses = sim.read('geom_xpos', 'geom_xmat', 'cam_xpos', 'cam_xmat', 'light_xdir')
+    counters = _counter_count(model)
+    leaf = raster.build(model)
+    per_pack = model.ncam * sum(leaf.instructions.values()) * raster_device.SECONDS_PER_INSTRUCTION
+    monkeypatch.setattr(raster_device, 'LAUNCH_SECONDS', 2.5 * per_pack)
+    kernel = raster_device.build(model, leaf, counters, nenv, split=True)
+    frames = leaf.frames
+    assert (kernel.passes, kernel.parts) == (3, (0, 1))
+
+    def rows(name):
+        value = poses[name].astype(np.float32)
+        value = value.reshape(nenv, value.shape[1], -1)
+        return np.concatenate((value, np.zeros((128 - nenv, *value.shape[1:]), np.float32)))
+
+    flags = np.zeros((128, 1), np.int32)
+    flags[nenv:] = 5
+    counts = np.tile(np.arange(counters, dtype=np.int32), (128, 1))
+    counts[nenv:] += 100
+    args = [flags, counts, *(rows(name) for name in ('cam_xpos', 'cam_xmat', 'geom_xpos', 'geom_xmat'))]
+    if model.nlight:
+        args.append(rows('light_xdir'))
+    data = loader.make_data(model, nenv, np.float32).replace(
+        **{k: v.astype(np.float32) for k, v in poses.items()}, flags=flags[:nenv, 0].copy(),
+        overflow_count=counts[:nenv].copy())
+    expected = launcher.run_segment(model, data, 'raster', device='reference')
+    reference = {name: getattr(expected, name) for name in IMAGES}
+    for first in kernel.parts:
+        outputs = executor.launch(kernel, np.full((128, 1), first, np.int32), *args)
+        live = slice(first * frames, (first + 2) * frames)
+        drawn = {name: np.asarray(value)[live].reshape(reference[name][live].shape)
+                 for name, value in zip(IMAGES, outputs[:4], strict=True)}
+        testing.assert_fields(drawn, {name: value[live] for name, value in reference.items()}, "raster",
+                              dtype=np.float32)
+        np.testing.assert_array_equal(np.asarray(outputs[4])[live, 0], expected.flags[live])
+        np.testing.assert_array_equal(np.asarray(outputs[5])[live], expected.overflow_count[live])
+        np.testing.assert_array_equal(np.asarray(outputs[4])[nenv:], flags[nenv:])
+        np.testing.assert_array_equal(np.asarray(outputs[5])[nenv:], counts[nenv:])
