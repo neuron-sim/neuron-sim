@@ -235,7 +235,8 @@ release is made.
   defaults, every closure value, the jit options), so a rebuilt kernel launches the program compiled for the first;
   the same holds for the resident segments and leaves and the standalone `ns.ops` launches (every operator that
   built per call, such as the PBD constraint operators, compiles once). A changed constant still compiles its own program; results are
-  unchanged.
+  unchanged. The key carries its hash and equal functions share one key object, so a launch does not walk it (a
+  bare content tuple, rehashed on every launch, cost the fused trn2 bench about 11% at G2).
 - `ops.run("pbd_tet_shear", ..., device="trainium")` compiles its kernel once per model (reference, tets, axis pairs,
   iterations) instead of once per call: each call built a new kernel function, which the executor compiled
   again, so a 96-tetrahedron box stepped 50 times compiled its 23,000-instruction kernel 50 times.
