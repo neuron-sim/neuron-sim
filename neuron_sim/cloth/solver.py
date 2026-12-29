@@ -693,14 +693,18 @@ def _wired_step(material, binding):
 
 def _resident_step(material):
     """The ``build_resident`` of the cloth step that takes ``cloth_applied_force`` (a load term, no step variant):
-    the resident cloth program of ``material`` with that field (``cloth_resident.build(..., applied=True)``)."""
+    the resident cloth program of ``material`` with that field (``cloth_resident.build(..., applied=True)``); with
+    ``rows`` (the environments of a Sim of fewer than 128) its leaves move and gather only those partitions
+    (``cloth_batch_state.live_rows``), with the same bits."""
 
-    def build_resident(model, G=1):
+    def build_resident(model, G=1, rows=None):
         # the kernel modules need the kernel toolchain, which only the device step loads
         from neuron_sim.cloth.core import cloth_resident
         from neuron_sim.cloth.core.cloth_batch_state import kernel as cloth_batch_state
 
-        return cloth_resident.public_plan(cloth_resident.build(cloth_batch_state.Bound(material), G, applied=True))
+        with cloth_batch_state.live_rows(rows):
+            return cloth_resident.public_plan(cloth_resident.build(cloth_batch_state.Bound(material), G,
+                                                                   applied=True))
 
     return build_resident
 

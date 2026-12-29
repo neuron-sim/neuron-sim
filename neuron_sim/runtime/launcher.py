@@ -905,10 +905,14 @@ def resident_scope(model, binding):
 
 
 def _program(model, data, binding, builder, required=None):
-    from neuron_sim.runtime import resident_plan as resident
+    from neuron_sim.runtime import device as _device, resident_plan as resident
+
+    # A builder that takes ``rows`` builds for a batch's environment rows only (as ``device._dispatch`` does for a
+    # step segment): a Sim of fewer than 128 environments does not pay for the padding rows.
+    live = {'rows': _device._live_rows(data)} if 'rows' in signature(builder).parameters else {}
 
     def build():
-        root = builder(model) if required is not None else builder(model, G=1)
+        root = builder(model, **live) if required is not None else builder(model, G=1, **live)
         if not isinstance(root, resident.Plan):
             raise TypeError(f'{binding.segment}: build_resident must return a resident Plan')
         _check_ports(data, binding, root.inputs, root.outputs, required)
@@ -921,7 +925,7 @@ def _program(model, data, binding, builder, required=None):
                 resident._check(name, program.specs[program.commits[name]], expected)
         return program
 
-    return model.cache((__name__, binding, builder, required), build)
+    return model.cache((__name__, binding, builder, required, *live.values()), build)
 
 
 def _splice(shape, dtype, width, pieces):

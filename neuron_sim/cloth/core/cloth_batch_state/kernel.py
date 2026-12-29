@@ -1,5 +1,7 @@
 """Transactional material-space restore and dynamic endpoint adapters for cloth."""
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from functools import partial
 from types import SimpleNamespace
@@ -115,10 +117,46 @@ class Table:
         return replace(self, rows=self.rows * self.width, width=1)
 
 
+# The environment rows (partitions) a kernel built inside ``live_rows(rows)`` moves to and from HBM: None for all 128.
+_LIVE = ContextVar('cloth_live_rows', default=None)
+
+
+class _Live:
+    """The ``('live', rows)`` entry of ``cx.hbm`` inside a kernel's trace (``_hbm_tensors``): its loads, stores,
+    constants and gathers touch partitions 0 .. rows - 1 only."""
+
+    def __init__(self, rows):
+        self.rows = rows
+
+
+@contextmanager
+def live_rows(rows):
+    """Kernels built in the block that keep tables in HBM or gather (every kernel that registers an HBM tensor,
+    ``_hbm``) move and gather only the first ``rows`` partitions: the environments of a Sim of fewer than 128.
+
+    Each environment is one partition and every cloth operation is partition-local, so the rows below ``rows``
+    get the same bits as in a kernel of all 128; the partitions above are padding, which the device never reads
+    back (their tiles and outputs are left as they are). The DMA streaming of the tables in HBM and the GpSimd
+    gathers cost in proportion to the partitions they touch: a 64 x 64 sheet of 2 environments streams its
+    tables for 2 partitions, not 128. ``rows`` None or 128 builds the kernels of all partitions, unchanged."""
+    if rows is not None and (type(rows) is not int or not 0 < rows <= 128):
+        raise ValueError(f'rows must be an int in 1..128, got {rows!r}')
+    token = _LIVE.set(None if rows in (None, 128) else rows)
+    try:
+        yield
+    finally:
+        _LIVE.reset(token)
+
+
 def _hbm(cx, entry):
     """Register an HBM tensor of the kernel: ``('input', index)``, ``('output', rows, width, integer)`` or
-    ``('constant', values)``; returns its number in ``cx.hbm``."""
-    tensors = vars(cx).setdefault('hbm', [])
+    ``('constant', values)``; returns its number in ``cx.hbm``. Inside ``live_rows`` the first entry is
+    ``('live', rows)``."""
+    tensors = vars(cx).get('hbm')
+    if tensors is None:
+        tensors = cx.hbm = []
+        if _LIVE.get() is not None:
+            tensors.append(('live', _LIVE.get()))
     tensors.append(entry)
     return len(tensors) - 1
 
@@ -493,17 +531,26 @@ def _hbm_tensors(entries, args, G=1):
             _, rows, width, integer = entry
             tensors.append(nl.ndarray((128, G, rows, width), nl.int32 if integer else nl.float32,
                                       buffer=nl.shared_hbm))
+        elif entry[0] == 'live':
+            tensors.append(_Live(entry[1]))
         else:
             tensors.append(_conv.shared_constant(entry[1].reshape(1, 1, -1, 1)))
     return tensors
 
 
-def _flat_view(tensor, first, size):
-    """Elements ``first`` to ``first + size - 1`` of each environment of an HBM tensor, broadcast to every
-    partition when the tensor has one (a kernel constant)."""
+def _flat_view(tensor, first, size, rows=128):
+    """Elements ``first`` to ``first + size - 1`` of each of the first ``rows`` environments of an HBM tensor,
+    broadcast to those partitions when the tensor has one (a kernel constant)."""
     shape = tuple(tensor.shape)
     view = tensor.reshape((shape[0], shape[1], int(np.prod(shape[2:]))))[:, :, first:first + size]
-    return view.broadcast(0, 128) if shape[0] == 1 else view
+    if shape[0] == 1:
+        return view.broadcast(0, rows)
+    return view if rows == 128 else view[:rows]
+
+
+def _partitions(view, rows):
+    """The first ``rows`` partitions of an SBUF view (all of them when ``rows`` is 128)."""
+    return view if rows == 128 else view[:rows]
 
 
 def _gather_source(slot):
@@ -523,27 +570,33 @@ def _gather_source(slot):
 def _execute_ops(slots, ops, tensors=()):
     """Lower the cloth ops; ``tensors`` are the kernel's HBM tensors (``_hbm_tensors``) that loads and stores
     address."""
+    # the live partitions of a kernel built inside ``live_rows``: loads, stores, constants and gathers touch only
+    # those; every other operation is partition-local and runs on all 128 as before
+    rows = next((tensor.rows for tensor in tensors if isinstance(tensor, _Live)), 128)
     for instruction in ops:
         kind, dest, left, right = instruction
         if kind == 'load':
             # _load: a run of one environment's elements of an HBM tensor into a whole tile
-            nisa.dma_copy(dst=_conv._view(slots, dest), src=_flat_view(tensors[left[0]], *left[1:]))
+            nisa.dma_copy(dst=_partitions(_conv._view(slots, dest), rows),
+                          src=_flat_view(tensors[left[0]], *left[1:], rows))
         elif kind == 'store':
             # _store: a whole tile into a run of one environment's elements of a kernel output
-            nisa.dma_copy(dst=_flat_view(tensors[dest[0]], *dest[1:]), src=_conv._view(slots, left))
+            nisa.dma_copy(dst=_flat_view(tensors[dest[0]], *dest[1:], rows),
+                          src=_partitions(_conv._view(slots, left), rows))
         elif kind == 'reshape':
             source = _conv._view(slots, left)
             nisa.tensor_copy(dst=slots[dest[0]].reshape(source.shape), src=source, engine=nisa.vector_engine)
         elif kind == 'gather':
             # _gather: whole rows of the source slot, read by flat element number within each partition. The
             # source goes in as one free axis (``_gather_source``): a (rows, width) source does not compile.
-            dst, index = _conv._view(slots, dest), _conv._view(slots, right)
-            data = _gather_source(slots[left[0]])
+            # Inside ``live_rows`` only the live partitions gather: a padding partition's indices may be anything.
+            dst, index = (_partitions(_conv._view(slots, ref), rows) for ref in (dest, right))
+            data = _partitions(_gather_source(slots[left[0]]), rows)
             for group in range(dst.shape[1]):
                 nisa.nc_n_gather(dst=dst[:, group], data=data[:, group, 0, :], indices=index[:, group])
         elif kind == 'constant':
             # _constant: the same vector in every partition and group, from one copy in the kernel's constants
-            dst = _conv._view(slots, dest)
+            dst = _partitions(_conv._view(slots, dest), rows)
             source = _conv.shared_constant(np.broadcast_to(left.reshape(1, 1, -1, 1), (1, *dst.shape[1:])))
             nisa.dma_copy(dst=dst, src=source.broadcast(0, dst.shape[0]))
         elif kind == 'find8':
