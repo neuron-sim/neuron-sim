@@ -82,7 +82,8 @@ def measured_transition(batch, event, record):
     else:
         step = sim.step
 
-        def measured():
+        def measured(n=1):
+            assert n == 1, n  # measure() below steps once
             record['action'] = transfers(sim)
             with patch.object(sim, 'step', step):
                 record['physics'] = measure(sim, batch.nenv, ('actuation', 'integrate_euler'))
