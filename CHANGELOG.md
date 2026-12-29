@@ -11,6 +11,13 @@ release is made.
 
 ### Changed
 
+- The cloth-rigid link (`attach=` on a cloth) on `"trainium"` is measured on a chip: sheets of 12 x 12, 32 x 32 and
+  64 x 64 vertices with a seam and of 5 x 5, 21 x 21 and 63 x 63 without one step as on cpu
+  (`docs/known-limits.md`).
+- On `"trainium"` the batch camera skips, per 128-pixel tile, each batch of up to 8 curved geoms (spheres,
+  capsules, ellipsoids, cylinders) when no ray of the tile passes within a geom's bounding sphere: a run-time
+  branch around the batch's intersection and shading. The quick start's frame runs 48 Vector instructions per
+  pixel when no branch is taken, from 61; images are unchanged.
 - `ns.GymBatch` takes `decimation=K` (default 1): one `step` writes the action once and makes `sim.step(K)`, so
   `ns.substeps(K)` can run the whole control interval as one device program; rewards, `elapsed_steps` and
   `max_episode_steps` count decisions. It takes `reset_policy=` (any `ns.reset` policy), used on explicit and
@@ -189,6 +196,24 @@ release is made.
 
 ### Fixed
 
+- `ops.run("pbd_tet_shear", ..., device="trainium")` compiles its kernel once per model (reference, tets, axis pairs,
+  iterations) instead of once per call: each call built a new kernel function, which the executor compiled
+  again, so a 96-tetrahedron box stepped 50 times compiled its 23,000-instruction kernel 50 times.
+- `pbd_compliance_switch` on `"trainium"` now divides with the float32 quotient: correctly rounded reciprocal,
+  exact residual and one correction. The table reciprocal left the warm-start time ratio an ulp or two off, so
+  the committed seed missed the step state's exact check (`ValueError: incorrect multiplier seed`).
+- `transport="material"` cables on `"trainium"` compile the material transport program once per segment count
+  instead of at every step (each call built a new kernel, and the device caches its programs by kernel).
+- The cable step on `"trainium"` takes its quotients, reciprocals and reciprocal square roots from the exact
+  engine instructions instead of the Scalar-engine table with Newton steps, which is 1 to 2 ulp off on the chip
+  even for exact quotients: segment lengths and units (`cable_bending_geometry`, used by every cable kernel that
+  normalizes), the bending inverse length, the remesh and batch-state transfer weights (correctly rounded,
+  `emit_div_rounded`) and the viscoelastic `dt / relaxation_time`. The chip's cable trajectories stay closer to the
+  simulator's; simulator results may change in the last bit.
+- A free cable on `"trainium"` binds the rows of `Sim.reset` (only when its controls are no longer those of
+  `Options`) and of a restore, `set_state`, fork or load with the current controls when that call runs, not in the
+  next step: the resident step after a reset or a restore no longer reads the bound frame back from the device or
+  writes it. Results are unchanged.
 - On `"trainium"` the quick start's camera (`camera.render()` of the page's (320, 240) camera, 16 environments)
   stopped after 30 s with `NRT_TIMEOUT` (a 142 s launch, not a hang): the batch camera's launch drew all 128 rows
   of the batch, and every 128-pixel tile picked its flat primitive's normal with one masked copy per primitive

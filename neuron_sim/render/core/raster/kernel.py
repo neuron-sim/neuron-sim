@@ -20,9 +20,31 @@ from neuron_sim.render.core.render_mesh import make_render_mesh
 from neuron_sim.types import GeomType
 
 
-def _curve(cx, model, fields, world, kind, ids, depth, winner, normal):
+def _curve(cx, model, fields, world, kind, ids, depth, winner, normal, branch=False):
     work = _ray_extra._Math(cx)
     ids = [int(index) for index in ids]
+    if branch:
+        # With ``branch`` (the raster's pixel stage) the batch is a run-time branch, skipped when no ray of the
+        # tile passes within a geom's bounding sphere (geom_rbound), which is most tiles: a curved geom covers
+        # few of them. The test only skips: (delta.d)^2 >= (|delta|^2 - r^2)|d|^2 with a margin of 1.1 r^2 and
+        # 2^-16 |delta|^2, far above the rounding of these products, and no test of the ray's direction.
+        flag = work.keep(cx.temp(1, 1, nl.int32))
+        lanes = work.keep(cx.temp(1, len(ids)))
+        near = work.keep(cx.temp(1, len(ids)))
+        axes = [world.cols(axis) for axis in range(3)]
+        squared = work.dot(axes, axes)
+        for col, geom in enumerate(ids):
+            item = _ray_extra._Math(cx)
+            delta = item.op('sub', fields['cam_xpos'], fields['geom_xpos'].rows(geom, 1))
+            parts = [delta.cols(axis) for axis in range(3)]
+            along = item.dot(parts, axes)
+            reach = item.op('mul', along, along)
+            radius = float(model.geom_rbound[geom])
+            distance = item.op('offset', item.op('scale', item.dot(parts, parts), 1 - 2**-16), -1.1 * radius**2)
+            limit = item.op('mul', distance, squared)
+            cx.issue('copy', near.cols(col), item.op('le', item.op('greater', limit, reach), 0.))
+            item.finish()
+        start, counts = len(cx.ops), dict(cx.instructions)
     origin, direction = ray._local(work, ids, fields['geom_xpos'], fields['geom_xmat'], fields['cam_xpos'], world)
     shift = ray._shift(work, origin, direction, model.geom_rbound[ids])
     module = _ray_extra if kind == GeomType.CYLINDER else _ray_prim
@@ -73,7 +95,26 @@ def _curve(cx, model, fields, world, kind, ids, depth, winner, normal):
         for tile in (unit, length, face):
             cx.release(tile)
         item.finish()
+    if branch:
+        _when(cx, start, counts, flag, near, lanes)
     work.finish()
+
+
+def _when(cx, start, counts, flag, source, lanes=None):
+    """Make the instructions emitted since ``start`` a run-time branch, taken when ``source`` has a nonzero
+    element: one partition of it (``source`` is the same on every partition), or with ``lanes`` (a tile of
+    ``source``'s width) any partition. The instruction counts keep the body, which bounds the work; what it
+    added is also kept in ``cx.branched``, the work a tile skips when the branch is not taken."""
+    branched = cx.__dict__.setdefault('branched', {})
+    for engine, value in cx.instructions.items():
+        branched[engine] = branched.get(engine, 0) + value - counts.get(engine, 0)
+    body = tuple(cx.ops[start:])
+    if lanes is None:
+        cx.ops[start:] = [('when', flag.ref(), source.ref(), body)]
+    else:
+        cx.ops[start:] = [('when_any', flag.ref(), (source.ref(), lanes.ref()), body)]
+        cx.instructions['GpSimd'] += 1
+    cx.instructions['Vector'] += 1
 
 
 def _outer(cx, left, right, count):
@@ -225,7 +266,7 @@ def _pixel_tile(cx, model, fields, segment, offset, constants):
             # it runs as a run-time branch, taken when one of the tile's frames overflowed (rarely). The
             # instruction counts keep it: they bound the work.
             flag = work.keep(cx.temp(1, 1, nl.int32))
-            body = len(cx.ops)
+            body, counts = len(cx.ops), dict(cx.instructions)
             for first, stop, geom, start_rank in runs:
                 for start in range(first, stop, BIN_CAPACITY):
                     size = min(stop - start, BIN_CAPACITY)
@@ -251,8 +292,7 @@ def _pixel_tile(cx, model, fields, segment, offset, constants):
                     packet.finish()
                     cx.release(camera)
                     cx.release(valid)
-            cx.ops[body:] = [('when', flag.ref(), replay.ref(), tuple(cx.ops[body:]))]
-            cx.instructions['Vector'] += 1
+            _when(cx, body, counts, flag, replay)
     hit = work.op('lt', rank, 2**24)
     depth = work.select(hit, work.op('recip_exact', work.select(hit, best, 1.)), -1.)
     winner = work.const(depth, -1)
@@ -294,7 +334,7 @@ def _pixel_tile(cx, model, fields, segment, offset, constants):
     world = work.keep(_math.emit_mat_vec(cx, fields['cam_xmat'], pixel))
     for kind, group in curves:
         for start in range(0, len(group), 8):
-            _curve(cx, model, fields, world, kind, group[start:start+8], depth, winner, normal)
+            _curve(cx, model, fields, world, kind, group[start:start+8], depth, winner, normal, branch=True)
     light = work.op('neg', fields['light']) if model.nlight else work.keep(cx.temp(1, 3))
     if not model.nlight:
         for axis in range(3):
@@ -422,7 +462,7 @@ def sbuf_bytes(m):
 def _flat_ops(ops):
     """The instructions of ``ops`` with each run-time branch's body in place of the branch."""
     for instruction in ops:
-        if instruction[0] == 'when':
+        if instruction[0] in ('when', 'when_any'):
             yield from _flat_ops(instruction[3])
         else:
             yield instruction
@@ -538,7 +578,7 @@ def _build(model, group, pack, segment, *, buckets_only=False):
             # branches are ordered regions of their own, and each branch body orders its own runs.
             straight = []
             for instruction in (*stream, None):
-                if instruction is not None and instruction[0] != 'when':
+                if instruction is not None and instruction[0] not in ('when', 'when_any'):
                     straight.append(instruction)
                     continue
                 if straight:
@@ -547,11 +587,17 @@ def _build(model, group, pack, segment, *, buckets_only=False):
                             step(item)
                     straight = []
                 if instruction is not None:
-                    _, dst, left, right = instruction
-                    # The body (the overflow replay) runs only when the reduced flag is nonzero. Every
-                    # partition holds the same values, so one partition is reduced.
-                    flag, source = _conv._view(slots, dst), _conv._view(slots, left)
-                    nisa.tensor_reduce(dst=flag[32:33, :1, :, :], data=source[32:33], axis=(1, 2, 3), op=nl.max,
+                    kind, dst, left, right = instruction
+                    # The body runs only when the reduced flag is nonzero. A 'when' source holds the same values
+                    # on every partition (the overflow replay), so one partition is reduced; a 'when_any'
+                    # source (a curve batch's hits) is first reduced across the partitions.
+                    flag = _conv._view(slots, dst)
+                    if kind == 'when':
+                        source = _conv._view(slots, left)[32:33]
+                    else:
+                        source = _conv._view(slots, left[1])[:1]
+                        nisa.tensor_partition_reduce(dst=source, data=_conv._view(slots, left[0]), op=nl.max)
+                    nisa.tensor_reduce(dst=flag[32:33, :1, :, :], data=source, axis=(1, 2, 3), op=nl.max,
                                        engine=nisa.vector_engine)
                     nl.if_else(nisa.scalar_load(flag[32:33, :1, :, :]), lambda body=right: run(body))
 
@@ -663,8 +709,9 @@ def _build(model, group, pack, segment, *, buckets_only=False):
         repeats = total // count
         inputs = tuple((*shape[:2], shape[2] * repeats, shape[3]) if 4 <= index <= 6 else shape
                        for index, shape in enumerate(inputs))
-        for engine in cx.instructions:
-            cx.instructions[engine] *= repeats
+        for counts in (cx.instructions, cx.__dict__.get('branched', {})):
+            for engine in counts:
+                counts[engine] *= repeats
         cx.instructions['DMA'] += 2
     else:
         @nki.jit
@@ -679,4 +726,5 @@ def _build(model, group, pack, segment, *, buckets_only=False):
     result.counter = counter_index('raster_overflow')
     result.frames = frames
     result.window_tiles = count
+    result.branched = dict(cx.__dict__.get('branched', {}))
     return result

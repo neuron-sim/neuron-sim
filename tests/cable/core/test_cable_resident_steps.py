@@ -17,6 +17,9 @@ program reads its last commit as the next step's previous state, and on the simu
 frame from the last commit first (``Solver.before_step``), what ``write()`` with no change does.
 """
 
+from contextlib import contextmanager, nullcontext
+from unittest import mock
+
 import numpy as np
 import pytest
 
@@ -43,9 +46,10 @@ def options(frame, count=COUNT, terms=()):
     return ns.cable.Options(target, cases.MATERIALS, controls, terms=terms)
 
 
-def trajectory(device, frame, steps=STEPS, bind=True, terms=()):
+def trajectory(device, frame, steps=STEPS, bind=True, terms=(), after=None):
     """The committed cable snapshot after each of ``steps`` steps on ``device``, and the Sim's time after each;
-    with ``bind`` the next frame is bound after every step. ``terms`` are the cable ``Options.terms``."""
+    with ``bind`` the next frame is bound after every step. ``terms`` are the cable ``Options.terms``; ``after``
+    (optional) is called with the Sim after each step is recorded, before the bind (``follow``)."""
     from neuron_sim.sim import Sim
 
     sim = Sim(XML, COUNT, device)
@@ -56,6 +60,8 @@ def trajectory(device, frame, steps=STEPS, bind=True, terms=()):
         sim.step()
         snapshots.append(handle.committed())
         times.append(sim.read('time')['time'].copy())
+        if after is not None:
+            after(sim)
         if bind:
             handle.write()
     return snapshots, times
@@ -67,6 +73,111 @@ def check(actual, expected):
     for step, (got, want) in enumerate(zip(actual[0], expected[0], strict=True)):
         try:
             cases.check(got, want, tuple(schema.AXES))
+        except AssertionError as error:
+            raise AssertionError(f'step {step + 1}: {error}') from error
+    for got, want in zip(actual[1], expected[1], strict=True):
+        np.testing.assert_array_equal(got, want)
+
+
+def _host_copy(tensors):
+    return [None if tensor is None else tensor.numpy() for tensor in tensors]
+
+
+@contextmanager
+def _launch_inputs(records):
+    """Within the block every resident program launch of device "trainium" first appends the host copy of each of
+    its input tensors (``{name: [batch arrays]}``) to ``records``."""
+    from neuron_sim.runtime import device as _device
+
+    original = _device._resident_launch
+
+    def launch(program, data, launches, transfers):
+        names = sorted(program.specs.keys() - program.slots.keys())
+        records.append({name: _host_copy(data.tensors[name]) for name in names})
+        return original(program, data, launches, transfers)
+
+    with mock.patch.object(_device, '_resident_launch', launch):
+        yield records
+
+
+def _resident_state(sim):
+    """The host copy of every tensor of the resident batch of a trainium Sim."""
+    return {name: _host_copy(tensors) for name, tensors in sim._data.tensors.items()}
+
+
+def _load(sim, state):
+    """Write ``state`` (:func:`_resident_state` of another Sim built alike) into the resident batch of ``sim``."""
+    assert sim._data.tensors.keys() == state.keys()
+    for name, values in state.items():
+        for tensor, value in zip(sim._data.tensors[name], values, strict=True):
+            assert (tensor is None) == (value is None), name
+            if tensor is not None:
+                tensor.write_from_numpy(value)
+
+
+def follow(run, device=None):
+    """Run ``run`` (``run(device, after)``: a schedule that calls ``after(sim)`` after each step, returning
+    ``(snapshots, times)``) on device "trainium" and again on the in-memory trainium of
+    tests/support/simulated_trainium.py (the trainium code, its launches in the NKI simulator), which is the
+    simulator's cable step bit for bit (``test_bound_steps_as_on_the_simulator``). The second run follows the first:
+    after each step the whole resident batch of the first is written into it, before anything else the schedule
+    does (a bind, a write, a reset, a save, a restore). So each of its steps is the simulator's step from the state
+    the first run had reached, and goes through the same host path from there.
+
+    ``device`` is a context manager factory the first run is made in (default: none, a NeuronCore).
+
+    Returns ``(actual, stepped, launched, replayed)``: the records of both runs and, for each resident launch of
+    each, the host copy of its inputs (:func:`check_followed`)."""
+    from tests.support.simulated_trainium import trainium
+
+    states, launched, replayed = [], [], []
+    with (device or nullcontext)(), _launch_inputs(launched):
+        actual = run('trn', lambda sim: states.append(_resident_state(sim)))
+    pending = iter(states)
+    with trainium(), _launch_inputs(replayed):
+        stepped = run('trn', lambda sim: _load(sim, next(pending)))
+    return actual, stepped, launched, replayed
+
+
+def check_followed(actual, stepped, launched, replayed, expected):
+    """The chip check of the cable over many steps, with a bound that carries the float32 error of earlier steps.
+
+    The cable step is a constraint solve over a long timestep (dt = 0.75): a difference in the state a step starts
+    from reaches its outputs scaled by the step's own response, and a coordinate the step moves by a lot and leaves
+    near 0 keeps the rounding of the large values it cancelled (row 3 of the reset schedule: 0.14, then -0.0004,
+    then -0.38). So the 16 eps (1 + |value|) of one kernel step holds for one step from the same inputs, and two
+    devices whose roundings differ part by more as the steps go on: a chip whose reciprocal is one ulp off the
+    NKI simulator stays within 0.1 of the kernel bound step for step and parts from the simulator's trajectory by
+    1.05 of it at the sixth step of the reset schedule and 1.45 at the twentieth of frame 0
+    (tests/cable/test_solver_reset_controls.py ``chip_like``). The difference after step n is split as
+    ``x_dev(n) - x_sim(n) = [K_dev(s_dev) - K_sim(s_dev)] + [K_sim(s_dev) - K_sim(s_sim)]``, ``s`` the state each
+    device stepped from:
+
+    1. Every resident launch of the device has the inputs of the followed run (``stepped``, :func:`follow`) bit for
+       bit: the state the device reached, with the frames, controls and resets the host gave it. A launch that
+       read a stale row, an old control or a reset that did not land differs here.
+    2. ``K_dev(s_dev) - K_sim(s_dev)``: every step of the device is the followed run's step (the simulator's step
+       from the same state) within the kernel bound, 16 eps (1 + |value|) (``cases.check``).
+    3. Every step of the device is the simulator's (``expected``) within the kernel bound plus
+       ``|K_sim(s_dev) - K_sim(s_sim)|``, the simulator's step from the device's state minus the simulator's own:
+       the difference the step propagates from the earlier steps, computed, not assumed. The times are equal.
+    """
+    assert len(launched) == len(replayed) > 0
+    for index, (got, want) in enumerate(zip(launched, replayed, strict=True)):
+        assert got.keys() == want.keys(), index
+        for name, values in want.items():
+            for batch, (value, other) in enumerate(zip(got[name], values, strict=True)):
+                same = (value is None and other is None) or (
+                    value is not None and other is not None and value.shape == other.shape
+                    and value.dtype == other.dtype and value.tobytes() == other.tobytes())
+                assert same, f'launch {index + 1}: input {name} (batch {batch}) is not that of the followed run'
+    check(actual, stepped)
+    names = tuple(schema.AXES)
+    for step, (got, want, near) in enumerate(zip(actual[0], expected[0], stepped[0], strict=True)):
+        propagated = {name: np.abs(near[name].astype(np.float64) - want[name]) for name in names
+                      if want[name].dtype == np.float32}
+        try:
+            cases.check(got, want, names, propagated)
         except AssertionError as error:
             raise AssertionError(f'step {step + 1}: {error}') from error
     for got, want in zip(actual[1], expected[1], strict=True):
