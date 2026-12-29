@@ -308,9 +308,11 @@ is a way. The topic and guide pages give more detail.
   the Neuron runtime stops one launch after 30 s (`NRT_TIMEOUT`); a scene whose 8 environments alone take
   longer than 30 s still stops there. The lit frame of `ns.render.Options(lighting=True)` draws a batch in one
   launch.
-- On trainium the batch camera's capsule edges can differ from the reference by a pixel: at a capsule's
-  silhouette the chip's hit test rounds differently, so a pixel may show the capsule or what is behind it (seen:
-  normals 3e-4 apart, a neighbouring geom id).
+- Where two curved geoms (or a curved geom and a flat surface) are within float32 rounding of each other in
+  depth, as at the seam of two touching capsules, the batch camera on the simulator or trainium may show the
+  other one than the reference does: its ray intersections round differently. The test suite finds such pixels
+  with a derived float32 bound (`tests/support/raster_ambiguity.py`); the quick start's hand with the arm's
+  poses spread over 128 environments has about one in 50,000 pixels.
 - On trainium, `camera.render` writes into the published raster fields, so it replaces the lit frame of
   `ns.render.Options(lighting=True)` for that step.
 - Images show the poses of the last step or forward. After a `sim.reset`, `sim.write` or `camera.set_pose`
