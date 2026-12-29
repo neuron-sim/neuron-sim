@@ -6,7 +6,7 @@ scene and bounds are those of ``tests/coupling/cloth_rigid/test_cloth_rigid_seam
 code in the NKI simulator only (bit for bit with the simulator): 5 x 5 vertices for six steps, 21 x 21 (tables in
 HBM) and 63 x 63 for two.
 
-Written before a chip run: none of these cases has run on a NeuronCore yet.
+On a chip (2026-12-29) all three passed; the 63 x 63 sheet took about 29 minutes with its compiles.
 """
 
 import pytest

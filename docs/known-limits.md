@@ -278,8 +278,10 @@ is a way. The topic and guide pages give more detail.
 
 - The terms, temperature, variant and slider of a link with a coupling step are refused on trainium.
 - The cloth-rigid link (`attach=` on a cloth) on trainium takes sheets of up to 64 x 64 vertices, with or without
-  seams (a sheet from `add_deformable` has none). That is checked on trainium code in the NKI simulator; the chip
-  tests have not run yet. A NaN on a link to a body without degrees of freedom is quieted by the simulator's
+  seams (a sheet from `add_deformable` has none). Measured on a chip (2026-12-29), against cpu within 16 float32
+  eps of 1 + |value|: flat sheets with one seam of 12 x 12, 32 x 32 and 64 x 64 vertices over two steps, and
+  sheets without seams of 5 x 5 (six steps), 21 x 21 and 63 x 63 (two steps). The 64 x 64 sheet took about 33
+  minutes with its compiles, the 63 x 63 sheet about 29. A NaN on a link to a body without degrees of freedom is quieted by the simulator's
   commit but not by trainium's.
 - Every term of a joined link runs on trainium. That is checked on the simulator, and the chip test has not run
   yet. `rigid_fem_cable_joint` and `rigid_cloth_cable_joint` were also checked over twenty coupled steps on
