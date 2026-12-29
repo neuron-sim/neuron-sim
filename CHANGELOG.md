@@ -189,6 +189,10 @@ release is made.
 
 ### Fixed
 
+- On `"trainium"` a step with a shadow map (`shadow_map` other than `"ray"`) failed at its first step with
+  `ValueError: zip() argument 2 is shorter than argument 1`: the shadow step's raster kernel, launched from the
+  host, named only 7 of its 11 inputs. It now names all 11, and a kernel launched on the device that names fewer
+  or more inputs than it takes is refused with both lists.
 - A calibrated camera (MJCF `sensorsize` with `focalpixel="120 60"`, for example) was drawn with one pixel pitch
   from its vertical field of view, so a `camprojection` keypoint, which uses both focal lengths as MuJoCo does,
   landed on background (a sphere's centre projected to column 94, drawn at columns 76 to 81). The raster camera

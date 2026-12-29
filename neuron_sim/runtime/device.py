@@ -513,6 +513,22 @@ class _Executable(tuple):
         return result
 
 
+def _input_ports(kernel, tensors):
+    """The input port of ``kernel`` that names each tensor its kernel function takes (``tensors``, in order).
+
+    A kernel's input ports are its ``input_names``, else its binding reads, one per tensor parameter of the kernel
+    function in the same order. A launch names its arguments by these ports, so a kernel function with more or
+    fewer tensors than ports is refused here, before anything is uploaded.
+    """
+    reads = kernel.reads if kernel.input_names is None else kernel.input_names
+    tensors = tuple(tensors)
+    if len(tensors) != len(reads):
+        raise ValueError(f'{kernel.segment}: the kernel function takes {len(tensors)} tensors '
+                         f'({", ".join(tensors)}), its input ports name {len(reads)} ({", ".join(reads)}); a '
+                         f'kernel whose inputs are not its binding reads names them in input_names')
+    return dict(zip(tensors, reads, strict=True))
+
+
 def _compile(kernel):
     runtime, _ = _runtime()
     with TemporaryDirectory(prefix='neuron_trn_') as folder:
@@ -520,9 +536,8 @@ def _compile(kernel):
         model = runtime.NrtpyModel.load_from_neff(compiled.neff_path, core_id=_CORE)
         if topology()['visible'] > 1:
             model.neff_bytes = Path(compiled.neff_path).read_bytes()
-    reads = kernel.reads if kernel.input_names is None else kernel.input_names
     writes = kernel.writes if kernel.output_names is None else kernel.output_names
-    arguments = dict(zip(tensors, reads, strict=True))
+    arguments = _input_ports(kernel, tensors)
     sources = {key: arguments[key.removesuffix('.must_alias_input')] for key in model.input_tensors_info}
     targets = dict(zip((spec.name for spec in compiled.output_specs), writes, strict=True))
     if targets.keys() != model.output_tensors_info.keys():
