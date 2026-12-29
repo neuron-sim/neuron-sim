@@ -253,6 +253,12 @@ is a way. The topic and guide pages give more detail.
   cloth with a step variant runs the host step on the simulator and has no such limit there. On a chip
   (2026-12-29) the cloth wiring cases and the cloth operator tests ran on trainium; the 64 x 64 sheet is checked
   on the NKI simulator only so far.
+- On trainium a large cloth sheet is slower per step than on cpu. On a chip (2026-12-29, 2 environments) the
+  cloth-rigid step of a 64 x 64 sheet took about 2,050 ms (cpu 239 ms), 32 x 32 about 155 ms (cpu 69 ms). Most of
+  it is the fan sums of the cloth step: at 64 x 64 that kernel took 1,646 ms, 1,620 ms of it on the GpSimd engine.
+  A gather from a table in device memory loads every block of the table for every block of indices, so its cost
+  grows with both, and it does not shrink with fewer environments. Loading only the blocks the indices reach
+  would cut it; the indices come from the state, so that needs a new gather and is not done yet.
 - The cloth restore kernel (`cloth_batch_state.restore` on the simulator and trainium) is one kernel for sheets
   of up to 21 x 21 vertices. A larger sheet runs as a sequence of leaf kernels (about 30 launches per batch)
   that keep its tables in device memory; 64 x 64 gives the reference's bits on the NKI simulator (about ten
