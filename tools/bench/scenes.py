@@ -252,6 +252,17 @@ def sampler(scene, model):
     return draw
 
 
+def action_rows(draw, rng, steps, nenv):
+    """Return the next ``steps`` actions of every environment, time-major ``(steps, nenv, width)``, float32.
+
+    ``draw`` is a :func:`sampler`. ``bench.py`` and ``mujoco_baseline.py`` both draw through this function from a
+    generator seeded alike, one step's ``nenv`` rows after the other, so every environment gets the same action at
+    the same step on both sides however the steps are grouped into calls. The values are rounded to float32 here:
+    the engine writes float32, and the baseline rolls the same float32 values out in double precision.
+    """
+    return draw(rng, steps, nenv).astype(np.float32)
+
+
 def actions(scene, model, nenv, rng):
     """Return one random action per environment, shape ``(nenv, action_width)``, float64."""
     return sampler(scene, model)(rng, nenv)

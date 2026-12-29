@@ -12,8 +12,9 @@ to run the benchmark yourself: [speed settings and benchmarking](guide/speed.md)
   (`--nenv 8192`), `envs_per_partition` 1 or 2 (G).
 - Timing: 10 s warm-up, then 30 s recorded; one benchmark process per chip, all 16 at the same time; the
   16-chip figure is the sum of the 16 processes.
-- Check: every run steps 50 steps next to MuJoCo 4.1.0 (float64, the same states and actions) and records the
-  largest `qpos` and `qvel` difference. The differences below are the same on every chip and with G = 1 or 2.
+- Check: for every scene, a separate simulation of 4 environments steps 50 steps next to MuJoCo 4.1.0 (float64,
+  the same states and actions) and records the largest `qpos` and `qvel` difference. It is not the timed batch.
+  The differences below are the same on every chip and with G = 1 or 2.
 
 ## Environment steps per second
 

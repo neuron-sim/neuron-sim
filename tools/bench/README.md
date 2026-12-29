@@ -41,8 +41,15 @@ For each scene and each environment count:
 4. Calls until `--record-s` seconds have passed, then a sync. Only this window counts.
 
 A call writes fresh random actions for every environment and then steps. In `bench.py` a call is
-`sim.step(--steps-per-call)`. In `mujoco_baseline.py` a call rolls every environment forward by
-`--chunk-steps` steps, with a new action on every step.
+`sim.step(--steps-per-call)`, with one action held for those steps. In `mujoco_baseline.py` a call rolls every
+environment forward by `--chunk-steps` steps, with a new action every `--hold-steps` steps (default: every step).
+
+Both scripts draw the actions the same way (`scenes.action_rows`): time-major, one step's actions for every
+environment after the other, from a generator seeded with `[--seed, nenv]`, and rounded to float32. So with the
+same seed, and `--hold-steps K` in the baseline for `--steps-per-call K` in `bench.py`, environment `e` gets the
+same action at step `t` on both sides. The timed runs are still not a paired comparison: the wall-clock warm-up
+advances the two by different numbers of steps. The paired comparison is the check (below), which steps both
+from the same states with the same actions.
 
 A sync is a one-environment read of the state, so no queued work leaks across a window edge.
 
@@ -118,6 +125,7 @@ Also:
 |---|---|---|
 | `--threads` | every CPU of the host | rollout threads, one `MjData` each |
 | `--chunk-steps` | 50 | steps of every environment per timed call |
+| `--hold-steps K` | 1 | hold each action for K steps, as `bench.py --steps-per-call K` does; `--chunk-steps` must be a multiple of K |
 
 ## Rules for the CPU baseline
 
@@ -152,7 +160,7 @@ not finite are written as null.
 | `options` | solver settings in force: `timestep`, `solver`, `iterations`, `ls_iterations`, `tolerance`, `islands` |
 | `action` | `field` (`qfrc_applied` or `ctrl`) and `scale` |
 | `settings` | `bench.py` only: `fused`, `substeps`, `steps_per_call`, `cores`, `envs_per_partition`, `convergence_exit`, `balance_engines`, `dense_inertia`, `matrix_engine_hessian` |
-| `threads`, `chunk_steps` | baseline only |
+| `threads`, `chunk_steps`, `hold_steps` | baseline only |
 | `calls`, `seconds` | the recorded window |
 | `warmup_calls`, `warmup_s` | the warm-up |
 | `env_steps` | environment steps in the recorded window |
@@ -164,18 +172,20 @@ not finite are written as null.
 | `compile_estimate_s` | `first_step_s` minus the mean recorded call: mostly compiling and loading |
 | `mean_ncon` | mean contacts per environment at the end |
 | `mean_solver_niter` | mean solver iterations per environment at the end |
-| `flags_nonzero`, `flags_set` | `bench.py`: environments with a flag raised, and the count per flag |
+| `flags_nonzero`, `flags_set` | `bench.py`: environments with a flag raised at the last step, and the count per flag (`BAD_STATE`: a non-finite or out-of-range state) |
 | `overflow` | `bench.py`: each overflow counter summed over environments |
 | `sbuf_peak` | `bench.py`: peak on-chip memory of the last call, in bytes, when the device reports it |
 | `route` | `bench.py`: how the step ran (`execution`, `path`, `fallback_reason`, `substeps`, `unroll`, the speed settings when used, and `settings_ignored` when a setting was dropped) |
 | `notes` | `bench.py`: values that could not be read, with the reason |
-| `warnings`, `nonfinite_envs` | baseline: MuJoCo warning count, and environments whose state is not finite |
+| `nonfinite_envs` | environments whose state is not finite at the end (`bench.py`: `qpos` or `qvel`; null when it could not be read) |
+| `warnings` | baseline: MuJoCo warning count |
 
 In the baseline, `mean_ncon`, `mean_solver_niter` and `warnings` come from the last environment each thread
 stepped, because the rollout reuses one `MjData` per thread.
 
 A failed run is recorded as `{"scene", "nenv", "error"}`, with the error as `"<type>: <message>"`. The other
-runs go on. The exit status is 1 when any run or check failed.
+runs go on. The exit status is 1 when any run or check failed; a check whose engine state did not stay finite
+(`finite` false) is a failed check, and the report still holds it.
 
 ### A check record
 
@@ -183,12 +193,14 @@ With `--check-steps N`, after the first successful run of each scene, `bench.py`
 N times on the chosen device, one step at a time, and the same environments in MuJoCo in double precision.
 Both start from the same states and get the same actions. The record holds:
 
-- `scene`, `nenv`, `device`, `steps`;
+- `scene`, `nenv` (the environments of the check, not of the timed run), `device`, `steps`;
 - `finite`: whether every engine state stayed finite;
 - `qpos_max_abs_error`, `qvel_max_abs_error`: the largest absolute difference over all steps;
 - `qpos_final_abs_error`, `qvel_final_abs_error`: the same at the last step.
 
-Contact-rich scenes diverge slowly from any reference, so compare these over few steps.
+Contact-rich scenes diverge slowly from any reference, so compare these over few steps. The check is a separate
+simulation: it tells how the step compares with MuJoCo, not whether the timed run's environments stayed sound.
+That is what the run's own `flags_set` and `nonfinite_envs` say, and they cover only the last step.
 
 ## Comparing numbers
 
@@ -198,5 +210,9 @@ Contact-rich scenes diverge slowly from any reference, so compare these over few
   the source of the price next to the result.
 - Look at `mean_ncon` and `mean_solver_niter` next to the rate. A scene with no contacts or a solver that
   stops at once is not a fair comparison.
+- Compare only runs whose own diagnostics are sound: no `BAD_STATE` in `flags_set` and `nonfinite_envs` 0.
+  `tools/release_run/bench_table.py` keeps every rate visible, marks the others `(flagged)` or `(unknown)`,
+  takes the ratio between the fastest eligible runs, and withholds it, with the reason, when a side has no
+  eligible run or the row's check failed or did not run.
 - Look at the check records next to the rate. Speed without matching results means nothing.
 - Keep the JSON of each session with its date, so a slowdown shows up when two sessions are compared.

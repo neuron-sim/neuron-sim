@@ -54,7 +54,9 @@ More of each command:
   `status` counts a test case only for items of the tier of its JUnit file (see `confirm/README.md`).
 - `chip_suite.py --journals DIR -- [pytest args]`: the folder must be new or empty.
 - `bench_table.py --baseline cpu.json REPORT... --output table.md [--json table.json]`; missing reports are listed
-  under "Not available".
+  under "Not available". The ratio compares the fastest eligible runs (no `BAD_STATE`, no non-finite
+  environment) and is withheld, with `ratio_status`, when a side has none or the check did not pass;
+  `summary.py` repeats it and never recomputes it.
 - `pathtrace_timing.py --device cpu|simulator|trainium [--spp 1,4,16] [--nenv 1,8] [--resident off|on|both]
   [--images DIR] --output FILE.json`.
 

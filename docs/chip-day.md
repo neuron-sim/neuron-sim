@@ -179,7 +179,7 @@ is refused. The script creates `chip/`, `bench/` and `pathtrace/` right after th
 | `toolchain.json`, `pip-freeze.txt`, `neuron-ls.txt` | The installed toolchain, the packages of the virtual environment, and the devices. |
 | `venv/` | The fresh virtual environment. It is not part of what to send back. |
 | `bench/*.json` | The speed reports and the baseline. |
-| `bench/table.md`, `bench/table.json` | One speed table per scene, with the ratio to the MuJoCo CPU baseline. |
+| `bench/table.md`, `bench/table.json` | One speed table per scene: every rate, the peak, the best eligible rate, and the ratio to the MuJoCo CPU baseline or why it is withheld. |
 | `pathtrace/` | Path tracer timing reports, images and example outputs. |
 | `confirm-status.md`, `.json` | The status of every item a run must confirm (section 8). |
 
@@ -224,7 +224,10 @@ Start with `summary.md`, then the log of the failed step: `logs/NN-<step>.log`. 
   - A run that failed is an `error` record in the report and an `error` cell in `bench/table.md`.
   - A speed setting that was dropped is listed in `route.settings_ignored` of each run, and in the table.
   - Check the check records next to the rate: the position and velocity differences, and whether every state
-    stayed finite.
+    stayed finite. A check that did not stay finite fails the step.
+  - A rate marked `(flagged)` came from a run that raised `BAD_STATE` or ended with a non-finite environment;
+    `(unknown)` from a run without those diagnostics. Neither counts as best eligible, and the ratio column says
+    why it is withheld when no run of a row, or of the baseline, is eligible, or the row's check did not pass.
 - `pathtrace-timing`, `pathtrace-images`
   - A failed run is an `error` record in `pathtrace/trainium.json`.
   - `CapacityError` means the scene does not fit the on-chip memory of a partition. Try smaller `PT_NENV` or

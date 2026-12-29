@@ -39,13 +39,16 @@ python3 -B tools/release_run/confirm.py status --junit RESULTS/junit RESULTS/chi
 ```
 
 - `check` resolves every node id against the source tree without importing anything
-  (`tools/release_run/nodeids.py`). A `[param]` whose ids cannot be computed statically prints a
+  (`tools/release_run/nodeids.py`). A node id is written as pytest reports it: a path relative to the repository
+  root with single `/` and no `./` or surrounding spaces; any other spelling is a problem, because `status` finds
+  a node's cases by its literal file part and the chip tier by its `tests/chip/` prefix. A `[param]` whose ids cannot be computed statically prints a
   `PARAM-UNCHECKED` line; that is not a problem. It ends with `CONFIRM-CHECK items=<n> problems=<p>
   unchecked=<u>` and exits 1 when there is a problem.
 - `render --check-doc docs/chip-day.md` exits 1 when the list in the runbook is stale.
 - `status` marks every item from the JUnit files of a run. A test case belongs to a node id when its id is the
-  node id or starts with the node id followed by `[` or `::`; a collection error of the node's file counts as a
-  failure. Only cases from a JUnit file of the item's tier count:
+  node id or starts with the node id followed by `[` or `::`; a node id that names a parameter (`test_f[a]`)
+  matches only the case with exactly that id, since a later `[` is part of another case's parameter text
+  (`test_f[a][b]`). A collection error of the node's file counts as a failure. Only cases from a JUnit file of the item's tier count:
 
   | JUnit file | Tier of its cases | Confirms items of tier |
   |---|---|---|

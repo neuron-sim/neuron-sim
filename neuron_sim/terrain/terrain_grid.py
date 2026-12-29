@@ -352,8 +352,8 @@ def grid(kinds=terrain_heights.KINDS, *, levels=5, tile_size=(8.0, 8.0), horizon
          difficulty_range=(0.0, 1.0), seed=0):
     """A tiled terrain: one column of tiles per kind, one row of tiles per difficulty level.
 
-    Tile ``(r, c)`` is of kind ``kinds[c]`` at difficulty ``lo + (hi - lo) * r / (levels - 1)`` (``lo`` when
-    ``levels`` is 1), so difficulty grows along +Y. Each tile has ``round(tile_y / h)`` by
+    Tile ``(r, c)`` is of kind ``kinds[c]`` at difficulty ``lo + (hi - lo) * r / (levels - 1)``; the first row is
+    at ``lo`` and the last at ``hi`` exactly (``lo`` when ``levels`` is 1), so difficulty grows along +Y. Each tile has ``round(tile_y / h)`` by
     ``round(tile_x / h)`` samples and its own random generator, spawned from
     ``numpy.random.SeedSequence(seed)`` in row-major tile order; changing one tile's kind does not
     change the others. A flat border of ``round(border / h)`` samples at height 0 surrounds the tiles,
@@ -422,7 +422,14 @@ def grid(kinds=terrain_heights.KINDS, *, levels=5, tile_size=(8.0, 8.0), horizon
     values = np.zeros((rows, cols), dtype=np.float64)
     difficulties = []
     for r in range(levels):
-        difficulty = low if levels == 1 else low + (high - low) * r / (levels - 1)
+        # The first and last rows take the given ends exactly: low + (high - low) * r / (levels - 1) can round to
+        # just outside [0, 1] at r = levels - 1 (1.0000000000000002 for 0.2..1 over 4 levels).
+        if r == 0:
+            difficulty = low
+        elif r == levels - 1:
+            difficulty = high
+        else:
+            difficulty = low + (high - low) * r / (levels - 1)
         difficulties.append(tuple(difficulty for _ in names))
         for c, name in enumerate(names):
             rng = np.random.default_rng(children[r * len(names) + c])
