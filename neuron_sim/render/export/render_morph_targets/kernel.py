@@ -207,7 +207,7 @@ def _build(spec, group):
     def kernel(weight):
         slots = [nl.ndarray(shape, nl.float32, buffer=nl.sbuf) for shape in shapes]
         nisa.dma_copy(dst=slots[0], src=weight)
-        nisa.dma_copy(dst=slots[1], src=nl.shared_constant(table))
+        nisa.dma_copy(dst=slots[1], src=_conv.shared_constant(table))
         _execute(slots, ops)
         results = tuple(nl.ndarray(shapes[num], nl.float32, buffer=nl.shared_hbm) for num in targets)
         for index, num in enumerate(targets):

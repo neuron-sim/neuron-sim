@@ -101,7 +101,7 @@ def _build(model, group):
         for index in range(len(inputs)):
             nisa.dma_copy(dst=slots[index], src=args[index])
         for index, slot in enumerate(const_slots):
-            nisa.dma_copy(dst=slots[slot], src=nl.shared_constant(arrays[index]))
+            nisa.dma_copy(dst=slots[slot], src=_conv.shared_constant(arrays[index]))
         _efc_jac.execute_ops(slots, ops)
         results = []
         for slot in destinations:

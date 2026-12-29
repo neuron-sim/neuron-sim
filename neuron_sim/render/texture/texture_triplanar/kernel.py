@@ -240,9 +240,9 @@ def build(m: mip.TextureSpec, G=1):
         for index in range(9):
             nisa.dma_copy(dst=slots[index], src=inputs[index])
         if has_levels:
-            nisa.dma_copy(dst=slots[15], src=nl.shared_constant(table))
+            nisa.dma_copy(dst=slots[15], src=_conv.shared_constant(table))
         if has_bytes:
-            nisa.dma_copy(dst=slots[16], src=nl.shared_constant(codes))
+            nisa.dma_copy(dst=slots[16], src=_conv.shared_constant(codes))
         execute_ops(slots, ops)
         outputs = [nl.ndarray(shapes[index], dtypes[index], buffer=nl.shared_hbm) for index in range(9, 15)]
         for index in range(6):

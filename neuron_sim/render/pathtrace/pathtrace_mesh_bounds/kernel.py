@@ -262,7 +262,7 @@ def _build(scene, G, first, stop):
         for index, source in zip(reads, (geom_xpos, geom_xmat, ray_pnt, ray_vec, t_max), strict=True):
             nisa.dma_copy(dst=slots[index], src=source)
         for index, value in constants:
-            nisa.dma_copy(dst=slots[index], src=nl.shared_constant(value))
+            nisa.dma_copy(dst=slots[index], src=conv.shared_constant(value))
         execute_ops(slots, ops)
         local_pnt = nl.ndarray(shapes[writes[0]], dtype=nl.float32, buffer=nl.shared_hbm)
         local_vec = nl.ndarray(shapes[writes[1]], dtype=nl.float32, buffer=nl.shared_hbm)

@@ -446,7 +446,7 @@ def _build(model, group, pack, segment, *, buckets_only=False):
                     pixel_mode = False
                 elif op == 'vertex_table' and not pixel_mode:
                     target = _conv._view(narrow, dst)
-                    packet = nl.shared_constant(right.reshape((1, target.shape[2], 9)))
+                    packet = _conv.shared_constant(right.reshape((1, target.shape[2], 9)))
                     for grp in range(group):
                         nisa.dma_copy(dst=target[:, grp], src=packet.broadcast(0, pack))
                 elif op == 'outer':

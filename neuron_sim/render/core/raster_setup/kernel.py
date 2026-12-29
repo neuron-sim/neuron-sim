@@ -328,7 +328,7 @@ def execute_ops(slots, ops, lower=_conv.execute_ops):
             fixed, moving = left
             dst = _conv._view(slots, dest)
             width = right.shape[1]
-            nisa.dma_copy(dst=slots[moving][:1, 0, 0, :], src=nl.shared_constant(right))
+            nisa.dma_copy(dst=slots[moving][:1, 0, 0, :], src=_conv.shared_constant(right))
             expanded = nl.ndarray((128, width), nl.float32, buffer=nl.psum)
             nisa.nc_matmul(dst=expanded, stationary=slots[fixed][:1, 0, 0, :],
                            moving=slots[moving][:1, 0, 0, :], accumulate=False)

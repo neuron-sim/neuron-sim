@@ -8,6 +8,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.runtime import conv as _conv
 from neuron_sim.runtime.conv import Context, Kernel, execute_ops, gather_static, scatter_add_static
 from neuron_sim.primitives.vector_math.kernel import (
     _join,
@@ -243,7 +244,7 @@ def build(reference, tets, G=1):
         slots = [nl.ndarray(shape, dtype=dtypes[index], buffer=nl.sbuf) for index, shape in enumerate(shapes)]
         for index, value in enumerate((current, axes, conductivity, nodal_capacity, temperature, dt, fixed)):
             nisa.dma_copy(dst=slots[index], src=value)
-        nisa.dma_copy(dst=slots[7], src=nl.shared_constant(constants))
+        nisa.dma_copy(dst=slots[7], src=_conv.shared_constant(constants))
         execute_ops(slots, ops)
         results = []
         for index in outputs:

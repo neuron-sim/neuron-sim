@@ -1317,7 +1317,7 @@ def _sub_scalar(slots, dest, left, right):
 def _wide_const(slots, dest, values):
     """Load a host array into a whole tile: one DMA from a shared constant."""
     tile = slots[dest[0]]
-    nisa.dma_copy(dst=tile, src=nl.shared_constant(np.ascontiguousarray(values, np.float32).reshape(tile.shape)))
+    nisa.dma_copy(dst=tile, src=_conv.shared_constant(np.ascontiguousarray(values, np.float32).reshape(tile.shape)))
 
 
 def _wide_rank(slots, dest, left, partitions):
@@ -1325,8 +1325,8 @@ def _wide_rank(slots, dest, left, partitions):
     (slot, first, end, col, _), before, mask, totals, carry = left
     out, start, out_col = dest[0], dest[1], dest[3]
     rows = end - first
-    nisa.dma_copy(dst=slots[before][:, 0, 0, :], src=nl.shared_constant(_before(partitions)))
-    nisa.dma_copy(dst=slots[mask][:, 0, 0, :], src=nl.shared_constant(_exchange.block_mask(partitions)))
+    nisa.dma_copy(dst=slots[before][:, 0, 0, :], src=_conv.shared_constant(_before(partitions)))
+    nisa.dma_copy(dst=slots[mask][:, 0, 0, :], src=_conv.shared_constant(_exchange.block_mask(partitions)))
     nisa.memset(dst=slots[carry], value=0., engine=nisa.vector_engine)
     for chunk in range(0, rows, _exchange.PSUM_BANK_FLOATS):
         size = min(_exchange.PSUM_BANK_FLOATS, rows - chunk)

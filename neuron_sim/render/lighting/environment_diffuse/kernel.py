@@ -221,7 +221,7 @@ def build(m: DiffuseSpec, G=1) -> _conv.Kernel:
         inputs = (cubemap, face_valid, env_xmat, normal, valid)
         for index in range(nread):
             nisa.dma_copy(dst=slots[index], src=inputs[index])
-        nisa.dma_copy(dst=slots[nfields][:, 0, :, :], src=nl.shared_constant(values))
+        nisa.dma_copy(dst=slots[nfields][:, 0, :, :], src=_conv.shared_constant(values))
         _execute(slots, ops)
         outputs = [nl.ndarray(shapes[index], dtypes[index], buffer=nl.shared_hbm) for index in range(nread, nfields)]
         for index in range(nfields - nread):

@@ -9,6 +9,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.runtime import conv as _conv
 from neuron_sim.runtime.conv import Context, Kernel, execute_ops, gather_static, scatter_add_static
 from neuron_sim.primitives.vector_math.kernel import _release, emit_cross, emit_dot3
 from neuron_sim.primitives.prim_recip import emit_recip_or
@@ -172,7 +173,7 @@ def build(reference, tets, region, nregion, G=1):
         nisa.dma_copy(dst=slots[0], src=current)
         nisa.dma_copy(dst=slots[1], src=bulk)
         nisa.dma_copy(dst=slots[2], src=valid)
-        nisa.dma_copy(dst=slots[3], src=nl.shared_constant(constants))
+        nisa.dma_copy(dst=slots[3], src=_conv.shared_constant(constants))
         execute_ops(slots, ops)
         results = [nl.ndarray(shapes[index], dtype=nl.float32, buffer=nl.shared_hbm) for index in outputs]
         for index in range(len(outputs)):

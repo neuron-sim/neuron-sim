@@ -221,7 +221,7 @@ def _kernel(name, tets, specs, reads, writes, emit, constants, early, partitions
         for index, source in enumerate(args):
             nisa.dma_copy(dst=slots[index], src=source)
         for index in range(len(arrays)):
-            nisa.dma_copy(dst=slots[len(args) + index], src=nl.shared_constant(arrays[index]))
+            nisa.dma_copy(dst=slots[len(args) + index], src=_conv.shared_constant(arrays[index]))
         return fem_step_entry._execute(slots, ops, shapes, dtypes, order, writes, **lowering)
 
     @nki.jit
@@ -774,7 +774,7 @@ def _stream_kernel(name, xs, stream, specs, reads, roles, writes, emit, constant
 
     def launch(args):
         results = {port: nl.ndarray(stored[port], dtype=nl.float32, buffer=nl.shared_hbm) for port in writes}
-        sources = (*args, *(nl.shared_constant(array) for array in arrays))
+        sources = (*args, *(_conv.shared_constant(array) for array in arrays))
         sets = [[nl.ndarray(shape, dtype=dtypes[index], buffer=nl.sbuf) for index, shape in enumerate(shapes)]
                 for _ in range(buffers)]
 

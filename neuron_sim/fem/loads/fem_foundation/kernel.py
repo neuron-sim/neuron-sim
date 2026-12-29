@@ -9,6 +9,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.runtime import conv as _conv
 from neuron_sim.runtime.conv import Context, Kernel, execute_ops, gather_static
 from neuron_sim.types import Binding
 
@@ -167,7 +168,7 @@ def build(faces, weights, area, nnode, G=1):
         fields = (position, velocity, support_reference, support_displacement, support_velocity, stiffness, damping)
         for index, field in enumerate(fields):
             nisa.dma_copy(dst=slots[index], src=field)
-        nisa.dma_copy(dst=slots[7], src=nl.shared_constant(constants))
+        nisa.dma_copy(dst=slots[7], src=_conv.shared_constant(constants))
         execute_ops(slots, ops)
         results = []
         for index in outputs:

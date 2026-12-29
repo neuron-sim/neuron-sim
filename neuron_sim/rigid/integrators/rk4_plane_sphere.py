@@ -144,7 +144,7 @@ def _build(model, group, stage):
         for index, slot in enumerate(inputs):
             nisa.dma_copy(dst=slots[slot], src=args[index])
         for slot, value in values:
-            nisa.dma_copy(dst=slots[slot], src=nl.shared_constant(value))
+            nisa.dma_copy(dst=slots[slot], src=_conv.shared_constant(value))
         execute_ops(slots, ops)
         arrays = []
         for slot, start, stop, col, end in outputs:

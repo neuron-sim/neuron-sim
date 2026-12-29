@@ -8,6 +8,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.runtime import conv as _conv
 from neuron_sim.runtime.conv import Context, Kernel, execute_ops, gather_static
 from neuron_sim.primitives.vector_math.kernel import _release, emit_mat_mat, emit_mat_t
 from neuron_sim.fem.core.fem_deformation_gradient import _reference
@@ -212,7 +213,7 @@ def build(reference, tets, G=1):
         ports = (displacement, bulk, shear, yield_stress, hardening, plastic_strain, equivalent_plastic_strain, valid)
         for index, port in enumerate(ports):
             nisa.dma_copy(dst=slots[index], src=port)
-        nisa.dma_copy(dst=slots[8], src=nl.shared_constant(constants))
+        nisa.dma_copy(dst=slots[8], src=_conv.shared_constant(constants))
         execute_ops(slots, ops)
         results = []
         for index in outputs:

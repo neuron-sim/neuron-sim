@@ -9,6 +9,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.runtime import conv as _conv
 from neuron_sim.runtime.conv import CAPACITY, CapacityError, Context, Kernel, execute_ops, gather_static
 from neuron_sim.primitives.vector_math.kernel import _join, _release, emit_cross
 from neuron_sim.fem.core.fem_deformation_gradient import _reference
@@ -160,7 +161,7 @@ def build(reference, tets, G=1):
         for pos, index in enumerate(sources):
             nisa.dma_copy(dst=slots[index], src=args[pos])
         if elements:
-            nisa.dma_copy(dst=slots[geometry], src=nl.shared_constant(constants))
+            nisa.dma_copy(dst=slots[geometry], src=_conv.shared_constant(constants))
         execute_ops(slots, ops)
         results = []
         for index in outputs:

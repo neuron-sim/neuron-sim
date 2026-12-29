@@ -8,6 +8,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.runtime import conv as _conv
 from neuron_sim.runtime.conv import Context, Kernel, execute_ops, gather_static, scatter_add_static
 from neuron_sim.primitives.vector_math.kernel import _join, _products, _release
 from neuron_sim.primitives.prim_recip import emit_recip, emit_recip_or
@@ -235,7 +236,7 @@ def build(reference, faces, vertices, branches, G=1):
         for index, field in enumerate((position, temperature, reference_temperature, stiffness, branch_stiffness,
                                        reference_time, shift_rate, dt, history, active)):
             nisa.dma_copy(dst=slots[index], src=field)
-        nisa.dma_copy(dst=slots[10], src=nl.shared_constant(values))
+        nisa.dma_copy(dst=slots[10], src=_conv.shared_constant(values))
         execute_ops(slots, ops)
         result = []
         for index in outputs:

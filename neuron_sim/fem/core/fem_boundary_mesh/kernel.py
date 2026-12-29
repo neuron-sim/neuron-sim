@@ -267,7 +267,7 @@ def build(reference, tets, G=1):
         nisa.dma_copy(dst=slots[0], src=reference)
         nisa.dma_copy(dst=slots[1], src=tets)
         nisa.dma_copy(dst=slots[2], src=current)
-        nisa.dma_copy(dst=slots[3], src=nl.shared_constant(sequence))
+        nisa.dma_copy(dst=slots[3], src=_conv.shared_constant(sequence))
         _execute(slots, ops)
         results = []
         for index in outputs:

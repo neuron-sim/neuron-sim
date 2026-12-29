@@ -10,6 +10,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.runtime import conv as _conv
 from neuron_sim.primitives import matvec as _matvec
 from neuron_sim.fem.core.fem_boundary_mesh import kernel as boundary
 from neuron_sim.runtime.conv import CAPACITY, CapacityError, Context, Kernel, execute_ops, scatter_add_static
@@ -169,7 +170,7 @@ def build(reference, tets, G=1, *, volume='reference'):
         fields = (current, heat_capacity, temperature, dt, source, corner_source, fixed, cumulative_heat)
         for index, field in enumerate(fields):
             nisa.dma_copy(dst=slots[index], src=field)
-        nisa.dma_copy(dst=slots[len(fields)], src=nl.shared_constant(constants))
+        nisa.dma_copy(dst=slots[len(fields)], src=_conv.shared_constant(constants))
         execute_ops(slots, ops)
         results = []
         for index in outputs:
@@ -417,7 +418,7 @@ def build_conduction(nodes, elements, triangles, G=1):
                   active, fixed, ambient, coefficient, insulated)
         for index, field in enumerate(fields):
             nisa.dma_copy(dst=slots[index], src=field)
-        nisa.dma_copy(dst=slots[len(fields)], src=nl.shared_constant(sequence))
+        nisa.dma_copy(dst=slots[len(fields)], src=_conv.shared_constant(sequence))
         boundary._execute(slots, ops)
         results = []
         for index in outputs:

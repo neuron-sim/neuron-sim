@@ -9,6 +9,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.runtime import conv as _conv
 from neuron_sim.fem.material.fem_element_force import kernel as fem_element_force
 from neuron_sim.fem.core.fem_green_strain import kernel as fem_green_strain
 from neuron_sim.fem.core.fem_mass_load import kernel as fem_mass_load
@@ -161,7 +162,7 @@ def build(reference, tets, G=1):
     def kernel(position, velocity, lame_lambda, lame_mu, bulk, shear, density, acceleration, valid, fixed, dt):
         slots = [nl.ndarray(shape, dtype=dtypes[index], buffer=nl.sbuf) for index, shape in enumerate(shapes)]
         sources = (position, velocity, lame_lambda, lame_mu, bulk, shear, density, acceleration, valid, fixed, dt,
-                   nl.shared_constant(constants), nl.shared_constant(coordinates))
+                   _conv.shared_constant(constants), _conv.shared_constant(coordinates))
         for index, source in enumerate(sources):
             nisa.dma_copy(dst=slots[index], src=source)
         execute_ops(slots, ops)

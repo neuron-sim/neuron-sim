@@ -9,6 +9,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.runtime import conv as _conv
 from neuron_sim.runtime.conv import Context, Kernel, execute_ops
 from neuron_sim.primitives.vector_math.kernel import _join, _release, emit_mat_mat, emit_mat_t
 from neuron_sim.fem.core.fem_deformation_gradient import _reference
@@ -259,8 +260,8 @@ def build(reference, tets, iterations, G=1):
         args = (position, velocity, load, direction, lam, shear, mass, dt, valid, fixed, target)
         for index in range(inputs):
             nisa.dma_copy(dst=slots[index], src=args[index])
-        nisa.dma_copy(dst=slots[inputs], src=nl.shared_constant(coords))
-        nisa.dma_copy(dst=slots[inputs + 1], src=nl.shared_constant(constants))
+        nisa.dma_copy(dst=slots[inputs], src=_conv.shared_constant(coords))
+        nisa.dma_copy(dst=slots[inputs + 1], src=_conv.shared_constant(constants))
         execute_ops(slots, ops)
         results = []
         for index in outputs:

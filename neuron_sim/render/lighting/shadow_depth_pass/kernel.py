@@ -224,7 +224,7 @@ def build(ntri, nlight, height, width, G=1, *, rows=None):
         slots = [nl.ndarray(shapes[index], dtype=dtypes[index], buffer=nl.sbuf) for index in range(len(shapes))]
         for index, field in enumerate((world, view, projection, near, far, valid, enabled)):
             nisa.dma_copy(dst=slots[index], src=field)
-        nisa.dma_copy(dst=slots[pixel_slot], src=nl.shared_constant(table))
+        nisa.dma_copy(dst=slots[pixel_slot], src=_conv.shared_constant(table))
         _conv.execute_ops(slots, ops)
         results = [nl.ndarray(shapes[index], dtype=dtypes[index], buffer=nl.shared_hbm) for index in outputs]
         for index, slot in enumerate(outputs):
@@ -289,7 +289,7 @@ def _band(ntri, nlight, height, width, G, rows):
         slots = [nl.ndarray(shapes[index], dtype=dtypes[index], buffer=nl.sbuf) for index in range(len(shapes))]
         for index, field in enumerate((world, view, projection, near, far, valid, enabled, band_y)):
             nisa.dma_copy(dst=slots[index], src=field)
-        nisa.dma_copy(dst=slots[column_slot], src=nl.shared_constant(table))
+        nisa.dma_copy(dst=slots[column_slot], src=_conv.shared_constant(table))
         _conv.execute_ops(slots, ops)
         results = [nl.ndarray(shapes[index], dtype=dtypes[index], buffer=nl.shared_hbm) for index in outputs]
         for index, slot in enumerate(outputs):

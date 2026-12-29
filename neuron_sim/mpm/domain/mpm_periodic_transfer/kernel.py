@@ -380,7 +380,7 @@ def build(m, G=1):
         slots = [nl.ndarray(shape, dtype=dtypes[num], buffer=nl.sbuf) for num, shape in enumerate(shapes)]
         for num, source in enumerate((position, mass, velocity, affine, valid, dt, crossings)):
             nisa.dma_copy(dst=slots[num], src=source)
-        nisa.dma_copy(dst=slots[constant], src=nl.shared_constant(values))
+        nisa.dma_copy(dst=slots[constant], src=_conv.shared_constant(values))
         execute_ops(slots, ops)
         results = []
         for slot in outputs:

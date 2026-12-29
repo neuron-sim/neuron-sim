@@ -105,9 +105,9 @@ def execute_ops(slots, ops):
         kind, dest, value, _ = instruction
         if kind == 'assembly_constant':
             if value.ndim == 4:
-                nisa.dma_copy(dst=slots[dest[0]], src=nl.shared_constant(value))
+                nisa.dma_copy(dst=slots[dest[0]], src=_conv.shared_constant(value))
             else:
-                nisa.dma_copy(dst=slots[dest[0]][:value.shape[0], 0, 0, :], src=nl.shared_constant(value))
+                nisa.dma_copy(dst=slots[dest[0]][:value.shape[0], 0, 0, :], src=_conv.shared_constant(value))
         elif kind == 'assembly_region':
             dest(slots, value)
         else:

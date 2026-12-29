@@ -321,7 +321,7 @@ def build(m, G=1):
                                         cloth_mass, fixed, barycentric, friction, normal_limit)):
             nisa.dma_copy(dst=slots[index], src=source)
         for slot, values in constants:
-            nisa.dma_copy(dst=slots[slot], src=nl.shared_constant(values))
+            nisa.dma_copy(dst=slots[slot], src=_conv.shared_constant(values))
         _execute(slots, ops)
         results = []
         for index in indices:

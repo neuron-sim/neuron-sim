@@ -298,7 +298,7 @@ def build(m, G=1):
         for index, slot in enumerate(inputs):
             nisa.dma_copy(dst=slots[slot], src=args[index])
         if coord_slot is not None:
-            nisa.dma_copy(dst=slots[coord_slot], src=nl.shared_constant(constants))
+            nisa.dma_copy(dst=slots[coord_slot], src=_conv.shared_constant(constants))
         execute_ops(slots, ops)
         results = []
         for index in outputs:
@@ -537,7 +537,7 @@ def _build_enthalpy(model, G):
         for index, source in enumerate(inputs):
             nisa.dma_copy(dst=slots[index], src=source)
         for index, slot in enumerate(constant_slots):
-            nisa.dma_copy(dst=slots[slot], src=nl.shared_constant(constants[index]))
+            nisa.dma_copy(dst=slots[slot], src=_conv.shared_constant(constants[index]))
         _execute_enthalpy(slots, ops)
         results = []
         for slot in outputs:

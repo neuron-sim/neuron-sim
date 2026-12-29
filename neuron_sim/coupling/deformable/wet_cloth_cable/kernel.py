@@ -8,6 +8,7 @@ import nki.isa as nisa
 import nki.language as nl
 import numpy as np
 
+from neuron_sim.runtime import conv as _conv
 from neuron_sim.runtime.conv import Context, Kernel, execute_ops, gather_static
 from neuron_sim.primitives.vector_math.kernel import _join, _products, _release
 from neuron_sim.cloth.thermal.cloth_hygrostrain.kernel import _masked
@@ -160,7 +161,7 @@ def build(reference, faces, bindings, ncloth, ncable, G=1):
         for index, field in enumerate(fields):
             nisa.dma_copy(dst=slots[index], src=field)
         for index, value in enumerate(constants):
-            nisa.dma_copy(dst=slots[len(fields) + index], src=nl.shared_constant(value))
+            nisa.dma_copy(dst=slots[len(fields) + index], src=_conv.shared_constant(value))
         execute_ops(slots, ops)
         result = []
         for index in outputs:

@@ -225,7 +225,7 @@ def _build(nbody, mesh, group):
         nisa.dma_copy(dst=slots[0], src=xpos)
         nisa.dma_copy(dst=slots[1], src=xmat.reshape(shapes[1]))
         for index in range(4):
-            nisa.dma_copy(dst=slots[2 + index], src=nl.shared_constant(values[index]))
+            nisa.dma_copy(dst=slots[2 + index], src=_conv.shared_constant(values[index]))
         _conv.execute_ops(slots, ops)
         results = tuple(nl.ndarray(shapes[slot], nl.float32, buffer=nl.shared_hbm) for slot in targets)
         for index, slot in enumerate(targets):

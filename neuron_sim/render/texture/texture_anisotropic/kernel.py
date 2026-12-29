@@ -403,7 +403,7 @@ def build(m: TextureSpec, G=1) -> _conv.Kernel:
         inputs = (atlas, layout, texid, uv, duvdx, duvdy, valid)
         for index in range(7):
             nisa.dma_copy(dst=slots[index], src=inputs[index])
-        nisa.dma_copy(dst=slots[9], src=nl.shared_constant(indices))
+        nisa.dma_copy(dst=slots[9], src=_conv.shared_constant(indices))
         _execute(slots, ops)
         rgb = nl.ndarray(shapes[7], nl.float32, buffer=nl.shared_hbm)
         sampled = nl.ndarray(shapes[8], nl.int32, buffer=nl.shared_hbm)
@@ -440,8 +440,8 @@ def _build_material(cx, model):
         inputs = (atlas, layout, channels, matid, uv, duvdx, duvdy, valid)
         for index in range(8):
             nisa.dma_copy(dst=slots[index], src=inputs[index])
-        nisa.dma_copy(dst=slots[11], src=nl.shared_constant(indices))
-        nisa.dma_copy(dst=slots[12], src=nl.shared_constant(starts))
+        nisa.dma_copy(dst=slots[11], src=_conv.shared_constant(indices))
+        nisa.dma_copy(dst=slots[12], src=_conv.shared_constant(starts))
         _execute(slots, ops)
         values = nl.ndarray(shapes[8], nl.float32, buffer=nl.shared_hbm)
         texid = nl.ndarray(shapes[9], nl.int32, buffer=nl.shared_hbm)

@@ -133,7 +133,7 @@ def _build(model, group):
         nisa.dma_copy(dst=slots[0], src=position)
         nisa.dma_copy(dst=slots[1], src=matrix)
         for index in range(3):
-            nisa.dma_copy(dst=slots[4 + index], src=nl.shared_constant(values[index]))
+            nisa.dma_copy(dst=slots[4 + index], src=_conv.shared_constant(values[index]))
         execute_ops(slots, ops)
         hit = nl.ndarray(shapes[2], nl.int32, buffer=nl.shared_hbm)
         geom = nl.ndarray(shapes[3], nl.int32, buffer=nl.shared_hbm)

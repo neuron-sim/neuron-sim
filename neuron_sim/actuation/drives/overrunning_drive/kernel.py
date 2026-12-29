@@ -133,7 +133,7 @@ def _build(model, group):
         for index, source in enumerate(sources):
             nisa.dma_copy(dst=slots[index], src=source)
         for index, value in enumerate(values):
-            nisa.dma_copy(dst=slots[count + index], src=nl.shared_constant(value))
+            nisa.dma_copy(dst=slots[count + index], src=_conv.shared_constant(value))
         _conv.execute_ops(slots, ops)
         results = []
         for index in outputs:

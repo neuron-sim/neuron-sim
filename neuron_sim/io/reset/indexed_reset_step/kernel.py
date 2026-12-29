@@ -165,7 +165,7 @@ def _build(model, capacity, history):
         for index, value in enumerate((current, rows, requests, initial, options, overrides)):
             nisa.dma_copy(dst=slots[index], src=value)
         for index in range(2):
-            nisa.dma_copy(dst=slots[6 + index], src=nl.shared_constant(bank[index]))
+            nisa.dma_copy(dst=slots[6 + index], src=_conv.shared_constant(bank[index]))
         _execute(slots, ops)
         results = []
         for index in outputs:

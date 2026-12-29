@@ -118,7 +118,7 @@ def _build(model, npoint, group):
         for idx in range(nread):
             nisa.dma_copy(dst=slots[idx], src=inputs[idx])
         for idx in range(2):
-            nisa.dma_copy(dst=slots[total + idx], src=nl.shared_constant(constants[idx]))
+            nisa.dma_copy(dst=slots[total + idx], src=_conv.shared_constant(constants[idx]))
         gather.execute_ops(slots, ops)
         outputs = tuple(nl.ndarray(shapes[idx], dtypes[idx], buffer=nl.shared_hbm) for idx in range(nread, total))
         for idx in range(total - nread):
