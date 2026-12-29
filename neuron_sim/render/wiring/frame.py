@@ -32,6 +32,7 @@ from typing import NamedTuple
 import numpy as np
 
 from neuron_sim.render.core.raster.static import pixels
+from neuron_sim.runtime import layout_render
 from neuron_sim.render.lighting.render_light_step.static import materials
 from neuron_sim.render.wiring import statics
 from neuron_sim.runtime.layout import FieldSpec, field_shapes
@@ -187,10 +188,17 @@ def times(time, last):
     return (time <= last) | (last < 0)
 
 
-def intrinsics(cam_fovy, height, width, dtype):
-    """(C,4) pinhole intrinsics (fx, fy, cx, cy) in pixels of the raster's square-pixel cameras."""
-    focal = height / (2 * np.tan(np.deg2rad(np.asarray(cam_fovy, np.float64)) / 2))
-    return np.stack((focal, focal, np.full_like(focal, width / 2), np.full_like(focal, height / 2)), -1).astype(dtype)
+def intrinsics(cam_fovy, height, width, dtype, cam_intrinsic=None, cam_sensorsize=None):
+    """(C,4) pinhole intrinsics (fx, fy, cx, cy) in pixels of the raster's cameras (``layout_render.pinhole``).
+
+    Without ``cam_intrinsic`` and ``cam_sensorsize`` every camera is taken by its ``fovy`` (square pixels, the
+    principal point at the image centre).
+    """
+    ncam = len(np.asarray(cam_fovy).reshape(-1))
+    if cam_intrinsic is None or cam_sensorsize is None:
+        cam_intrinsic, cam_sensorsize = np.zeros((ncam, 4)), np.zeros((ncam, 2))
+    resolution = np.broadcast_to(np.asarray((width, height)), (ncam, 2))
+    return layout_render.pinhole(cam_fovy, resolution, cam_intrinsic, cam_sensorsize).astype(dtype)
 
 
 def rays(model):

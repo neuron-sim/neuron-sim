@@ -16,10 +16,11 @@ from neuron_sim.render.wiring import frame
 NEAR, FAR = 1e-6, 1e6   # clip distances of the motion cameras, in units of the model extent
 
 
-def _clip(cam_xpos, cam_xmat, cam_fovy, shape, extent, device):
+def _clip(cam_xpos, cam_xmat, model, shape, extent, device):
     height, width = shape[2:]
     dtype = cam_xpos.dtype
-    lens = np.broadcast_to(frame.intrinsics(cam_fovy, height, width, dtype), (*shape[:2], 4))
+    lens = np.broadcast_to(frame.intrinsics(model.cam_fovy, height, width, dtype, model.cam_intrinsic,
+                                            model.cam_sensorsize), (*shape[:2], 4))
     viewport = np.broadcast_to(np.array((0, 0, width, height), dtype), (*shape[:2], 4))
     packet = ops.run('external_camera_packet', cam_xpos, cam_xmat, lens, viewport, dtype.type(NEAR * extent),
                      dtype.type(FAR * extent), device=device)
@@ -49,10 +50,10 @@ def motion(model, depth, geomid, reset, current_poses, previous_poses, extent, d
     local = np.einsum('ecikj,ecik->ecij', geom_xmat[env, geom], point - geom_xpos[env, geom])
     camera_id = np.broadcast_to(np.arange(ncam, dtype=np.int32), (nenv, ncam))
     current = MotionFrame(order, _transform(geom_xpos, geom_xmat, env, geom), count,
-                          _clip(cam_xpos, cam_xmat, model.cam_fovy, shape, extent, device), camera_id)
+                          _clip(cam_xpos, cam_xmat, model, shape, extent, device), camera_id)
     old_xpos, old_xmat, old_cam_xpos, old_cam_xmat = previous_poses
     previous = MotionFrame(order, _transform(old_xpos, old_xmat, env, geom), count,
-                           _clip(old_cam_xpos, old_cam_xmat, model.cam_fovy, shape, extent, device), camera_id)
+                           _clip(old_cam_xpos, old_cam_xmat, model, shape, extent, device), camera_id)
     result = ops.run('render_motion', current, previous, local[..., None, :], reset=reset, device=device)
     displacement = np.zeros((*hit.shape, 2), dtype)
     valid = np.zeros(hit.shape, bool)

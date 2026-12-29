@@ -6,15 +6,17 @@ from neuron_sim import ops
 from neuron_sim.render.wiring import external_camera_packet as camera_packet
 
 
-def world_to_clip(cam_xpos, cam_xmat, cam_fovy, cam_resolution, cam_projection, device, near, far):
+def world_to_clip(cam_xpos, cam_xmat, cam_fovy, cam_resolution, cam_projection, device, near, far,
+                  cam_intrinsic=None, cam_sensorsize=None):
     """Column-vector world-to-clip matrices ``(nenv, ncam, 4, 4)`` of the simulation's cameras."""
     return camera_packet.run(cam_xpos, cam_xmat, cam_fovy, cam_resolution, cam_projection, device,
-                             near=near, far=far).view_projection
+                             near=near, far=far, cam_intrinsic=cam_intrinsic,
+                             cam_sensorsize=cam_sensorsize).view_projection
 
 
 def run(cam_xpos, cam_xmat, cam_fovy, cam_resolution, cam_projection, device, *, local_aabb, transform=None,
         instance_id=None, enabled=None, instances=None, instance_layer=1, camera_layer=1, near=None, far=None,
-        clip=None):
+        clip=None, cam_intrinsic=None, cam_sensorsize=None):
     """``render_visibility`` of instance boxes against every camera of every environment.
 
     The instances are ``transform`` and ``instance_id`` as the operator takes them, or ``instances``, a
@@ -33,7 +35,8 @@ def run(cam_xpos, cam_xmat, cam_fovy, cam_resolution, cam_projection, device, *,
     if clip is None:
         if near is None or far is None:
             raise ValueError('render_visibility: give clip, or near and far for the simulation cameras')
-        clip = world_to_clip(cam_xpos, cam_xmat, cam_fovy, cam_resolution, cam_projection, device, near, far)
+        clip = world_to_clip(cam_xpos, cam_xmat, cam_fovy, cam_resolution, cam_projection, device, near, far,
+                             cam_intrinsic, cam_sensorsize)
     return ops.run('render_visibility', transform, np.asarray(local_aabb, transform.dtype),
                    np.asarray(clip, transform.dtype), instance_id, instance_layer, camera_layer,
                    True if enabled is None else enabled, device=device)

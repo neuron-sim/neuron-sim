@@ -54,14 +54,54 @@ FIELDS = (
 )
 
 
+def calibrated(cam_sensorsize):
+    """(ncam,) True for a camera with a physical sensor size (MJCF ``sensorsize`` with ``focal``/``focalpixel``)."""
+    size = np.asarray(cam_sensorsize).reshape(-1, 2)
+    return np.all(size != 0, axis=-1)
+
+
+def pinhole(cam_fovy, cam_resolution, cam_intrinsic, cam_sensorsize):
+    """(ncam,4) float64 pinhole ``(fx, fy, cx, cy)`` in pixels, as MuJoCo's renderer images each camera.
+
+    ``cx, cy`` is the (column, row) of the optical axis, measured from the top-left image corner. A camera
+    without a sensor size has square pixels of focal length ``height / (2 tan(fovy / 2))`` and the optical
+    axis at the image centre. A calibrated camera takes its focal lengths ``cam_intrinsic[:2]`` and principal
+    offset ``cam_intrinsic[2:]`` (lengths on the sensor) in units of its pixel size ``sensorsize / resolution``;
+    the offset moves the image content by ``-(px, py)`` pixels, as in MuJoCo's renderer. MuJoCo's
+    ``camprojection`` sensor, like this package's, uses the focal lengths with the axis at the image centre.
+    """
+    fovy = np.asarray(cam_fovy, np.float64).reshape(-1)
+    resolution = np.asarray(cam_resolution, np.float64).reshape(-1, 2)
+    intrinsic = np.asarray(cam_intrinsic, np.float64).reshape(-1, 4)
+    size = np.asarray(cam_sensorsize, np.float64).reshape(-1, 2)
+    width, height = resolution[:, 0], resolution[:, 1]
+    lens = np.empty((len(fovy), 4))
+    lens[:, 0] = lens[:, 1] = height / (2 * np.tan(np.deg2rad(fovy) / 2))
+    lens[:, 2], lens[:, 3] = width / 2, height / 2
+    sensor = calibrated(size)
+    pixel = resolution[sensor] / size[sensor]
+    lens[sensor, :2] = intrinsic[sensor, :2] * pixel
+    lens[sensor, 2:] -= intrinsic[sensor, 2:] * pixel
+    return lens
+
+
 def pixel_dir(model, cam):
-    """Read-only (H,W,3) unit directions; minus their Z is the axial depth factor."""
+    """Read-only (H,W,3) unit directions; minus their Z is the axial depth factor.
+
+    A calibrated camera takes its two focal lengths and principal point (:func:`pinhole`).
+    """
     def build():
         height, width = _hw(model)
         pitch = 2 * np.tan(np.deg2rad(float(model.cam_fovy[cam])) / 2) / height
+        pitch_x = pitch_y = pitch
+        centre_x, centre_y = width / 2, height / 2
+        if calibrated(model.cam_sensorsize)[cam]:
+            fx, fy, centre_x, centre_y = pinhole(model.cam_fovy, model.cam_resolution, model.cam_intrinsic,
+                                                 model.cam_sensorsize)[cam]
+            pitch_x, pitch_y = 1 / fx, 1 / fy
         local = np.empty((height, width, 3))
-        local[..., 0] = (np.arange(width) + 0.5 - width / 2) * pitch
-        local[..., 1] = (height / 2 - np.arange(height)[:, None] - 0.5) * pitch
+        local[..., 0] = (np.arange(width) + 0.5 - centre_x) * pitch_x
+        local[..., 1] = (centre_y - np.arange(height)[:, None] - 0.5) * pitch_y
         local[..., 2] = -1
         directions = (local / np.linalg.norm(local, axis=-1, keepdims=True)).astype(model.dtype)
         directions.setflags(write=False)

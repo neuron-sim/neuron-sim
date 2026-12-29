@@ -290,6 +290,11 @@ is a way. The topic and guide pages give more detail.
 - The batch camera (`camera.render()`) shades the geom colours flatly: no material colours, textures or
   shadows. It refuses geoms with an alpha strictly between 0 and 1, material alpha other than 1, and
   orthographic cameras (`NotImplementedError`).
+- The path tracer (`camera.render(mode="pathtrace")`, `sim.query("pathtrace")`, `camera_lens`) and
+  `screen_occlusion` draw each camera with square pixels and the principal point at the image centre, from
+  `fovy`. They refuse a calibrated camera (`sensorsize`) with two different focal lengths or an off-centre
+  principal point (`UnsupportedModelError`). The batch camera, the lit frame and the queries that read the
+  raster's cameras take both focal lengths and the principal point.
 - On the simulator and trainium, in a model with a height field, the batch camera draws at most 16,384
   triangles in all, the terrain's triangles included (`CapacityError`). The reference device has no such
   limit.

@@ -1,4 +1,4 @@
-"""Brown-Conrady lens warp of the frame after the step: pinhole intrinsics from the camera field of view."""
+"""Brown-Conrady lens warp of the frame after the step: pinhole intrinsics of the raster's cameras."""
 
 import numpy as np
 
@@ -7,12 +7,12 @@ from neuron_sim.render.wiring import frame
 
 
 def run(raster_rgb, raster_depth, raster_geomid, render_rgb, render_depth, render_geomid, stat, cam_fovy, device,
-        coefficients):
+        coefficients, cam_intrinsic=None, cam_sensorsize=None):
     """Warp the frame with (k1, k2, p1, p2, k3) ``coefficients``: (5,), (C,5) or (E,C,5)."""
     rgb, depth, geomid = frame.base('camera_distortion', stat, (raster_rgb, raster_depth, raster_geomid),
                                     (render_rgb, render_depth, render_geomid))
     shape = depth.shape
-    lens = frame.intrinsics(cam_fovy, *shape[2:], rgb.dtype)
+    lens = frame.intrinsics(cam_fovy, *shape[2:], rgb.dtype, cam_intrinsic, cam_sensorsize)
     coefficients = np.asarray(coefficients, rgb.dtype)
     if coefficients.shape == (5,):
         coefficients = np.broadcast_to(coefficients, (shape[1], 5))

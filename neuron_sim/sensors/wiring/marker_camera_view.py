@@ -7,7 +7,8 @@ from neuron_sim.sensors.wiring.depth_point_view import camera_intrinsics, image_
 
 
 def run(xpos, xmat, cam_xpos, cam_xmat, raster_depth, cam_fovy, cam_resolution, cam_projection, device, *,
-        bodyid, camid, local_points, intrinsics=None, near=0., far=np.inf, occlusion=False):
+        bodyid, camid, local_points, intrinsics=None, near=0., far=np.inf, occlusion=False, cam_intrinsic=None,
+        cam_sensorsize=None):
     """Project markers ``local_points`` ``(M, 3)`` or ``(nenv, M, 3)`` on bodies ``bodyid`` into cameras ``camid``.
 
     Poses are the current ``xpos``, ``xmat``, ``cam_xpos`` and ``cam_xmat``. ``intrinsics`` and the
@@ -18,7 +19,8 @@ def run(xpos, xmat, cam_xpos, cam_xmat, raster_depth, cam_fovy, cam_resolution, 
     """
     dtype = xpos.dtype
     if intrinsics is None:
-        lens, width, height = camera_intrinsics(cam_fovy, cam_resolution, cam_projection, dtype)
+        lens, width, height = camera_intrinsics(cam_fovy, cam_resolution, cam_projection, dtype, cam_intrinsic,
+                                                cam_sensorsize)
     else:
         lens, (width, height) = np.asarray(intrinsics, dtype), image_size(cam_resolution)
     return ops.run('marker_camera_view', xpos, xmat, cam_xpos, cam_xmat, np.asarray(bodyid), np.asarray(camid),

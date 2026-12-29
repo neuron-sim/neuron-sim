@@ -60,6 +60,19 @@ def compare_images(actual, expected, dtype):
             check(getattr(actual, name), expected[name], dtype)
 
 
+def frustum(m, cam):
+    """Left, right, bottom, top of a calibrated camera's image at unit distance, as MuJoCo's renderer sets them.
+
+    From ``cam_intrinsic`` (focal lengths and principal point on the sensor) and ``cam_sensorsize``, all lengths:
+    the sensor rectangle shifted by the principal point and divided by the focal length of its axis. The image
+    content moves by minus the principal point (checked against MuJoCo's renderer in
+    tests/render/core/test_raster_calibrated_camera.py).
+    """
+    fx, fy, px, py = m.cam_intrinsic[cam].astype(np.float64)
+    width, height = m.cam_sensorsize[cam].astype(np.float64)
+    return (px - width / 2) / fx, (px + width / 2) / fx, (-py - height / 2) / fy, (-py + height / 2) / fy
+
+
 def exhaustive(m, d, triangle_only=False):
     """No bins/coefficients: intersect world-space face planes and test edges.
 
@@ -75,6 +88,10 @@ def exhaustive(m, d, triangle_only=False):
     local[..., 0] = (cols + .5 - width / 2) * pitch[:, None, None]
     local[..., 1] = (height / 2 - rows - .5) * pitch[:, None, None]
     local[..., 2] = -1
+    for cam in np.flatnonzero(np.all(m.cam_sensorsize != 0, axis=-1)):
+        left, right, bottom, top = frustum(m, cam)
+        local[cam, ..., 0] = left + (cols + .5) / width * (right - left)
+        local[cam, ..., 1] = top - (rows + .5) / height * (top - bottom)
     direction = np.einsum('ecij,chwj->echwi', d.cam_xmat.astype(np.float64), local)
     origin = d.cam_xpos.astype(np.float64)[:, :, None, None]
     shape = d.raster_depth.shape
@@ -516,8 +533,11 @@ def replay_pixel(frames, env, row, col, rounded_zero):
     actual = compare('sphere', size, point, direction, frames.dtype)
     assert np.dot(point, direction) > 0 and actual >= 0
     if rounded_zero and frames.dtype == np.float32:
-        assert np.linalg.norm(point.astype(np.float64)) < float(size[0])
-        assert depth[head] > 0 and actual == dist[env] == image.raster_depth[pixel] == 0
+        # The camera sits on the head's surface. The primitive, the ray path and the raster agree exactly on the
+        # depth, which check_winner and compare hold to MuJoCo's. Whether that float32 depth rounds to exactly
+        # zero depends on the rounding of the transformed pose (5.1e-09 on macOS arm64, 0 on x86-64 Linux), so
+        # the exact zero is checked on a controlled surface ray: test_origin_rounded_onto_a_sphere_surface.
+        assert depth[head] > 0 and actual == dist[env] == image.raster_depth[pixel]
         outside = point.copy()
         outside[0] = np.nextafter(size[0], frames.dtype(np.inf))
         assert compare('sphere', size, outside, direction, frames.dtype) == -1
@@ -528,6 +548,62 @@ def replay_pixel(frames, env, row, col, rounded_zero):
                          ids=('state1005', 'state1005-occlusion', 'first', 'second', 'floor-behind-head'))
 def test_pixel_identity(frames, env, row, col, rounded_zero):
     replay_pixel(frames, env, row, col, rounded_zero)
+
+
+@pytest.mark.parametrize('dtype', DTYPES)
+def test_origin_rounded_onto_a_sphere_surface(dtype):
+    """A camera 1e-12 inside a sphere's surface looks outward through it, as the humanoid's egocentric camera
+    does through its head (test_pixel_identity, state1005). MuJoCo, in double precision, gives the tiny exit
+    distance. In float32 the camera position and the radius round to the same number, so the primitive, the
+    ray path and the raster must all give exactly zero for that pixel and the sphere; in float64 they give
+    MuJoCo's distance. One float32 step further out the ray misses."""
+    radius = .09
+    mjm, states, model, data = scene(f'''<geom name="ball" type="sphere" size="{radius}"/>
+        <geom name="wall" type="plane" pos="2 0 0" zaxis="-1 0 0" size="0 0 .1"/>
+        <camera pos="{radius - 1e-12} 0 0" xyaxes="0 -1 0 0 0 1" fovy="40" resolution="3 3"/>''', dtype)
+    frame = SimpleNamespace(mjm=mjm, model=model, data=data)
+    pixel = (0, 0, 1, 1)
+    origin, world = pixel_ray(frame, pixel)
+    assert np.isclose(world[0], 1) and model.geom_size[0, 0] == dtype(radius)
+    exact = mujoco.mju_rayGeom(np.zeros(3), np.eye(3).ravel(), np.array([radius, 0, 0]), states[0].cam_xpos[0],
+                               -states[0].cam_xmat[0].reshape(3, 3)[:, 2], mujoco.mjtGeom.mjGEOM_SPHERE)
+    assert 0 < exact < 1e-11
+    hit, depth = candidates(frame, 0, origin, world)
+    assert hit[0] and hit[1] and depth[0] < depth[1]
+    image = raster.run(model, data)
+    dist, gid = ray.ray(model, data, origin, world)
+    point = origin - data.geom_xpos[0, 0]
+    actual = compare('sphere', model.geom_size[0], point, world, dtype)
+    assert gid[0] == image.raster_geomid[pixel] == 0
+    if dtype == np.float32:
+        assert np.all(point == (dtype(radius), 0, 0))
+        assert actual == dist[0] == image.raster_depth[pixel] == depth[0] == 0
+    else:
+        np.testing.assert_allclose([actual, dist[0], image.raster_depth[pixel]], exact, rtol=1e-3)
+    outside = point.copy()
+    outside[0] = np.nextafter(model.geom_size[0, 0], dtype(np.inf))
+    assert compare('sphere', model.geom_size[0], outside, world, dtype) == -1
+
+
+@pytest.mark.parametrize('dtype', DTYPES)
+def test_origin_one_step_inside_a_sphere(dtype):
+    """One float32 step inside the surface (where the humanoid's head pose lands on macOS arm64): the three paths
+    give one tiny depth, held to MuJoCo's by the raster tolerance."""
+    inside = float(np.nextafter(np.float32(.09), np.float32(0)))
+    mjm, _, model, data = scene(f'''<geom name="ball" type="sphere" size=".09"/>
+        <geom name="wall" type="plane" pos="2 0 0" zaxis="-1 0 0" size="0 0 .1"/>
+        <camera pos="{inside!r} 0 0" xyaxes="0 -1 0 0 0 1" fovy="40" resolution="3 3"/>''', dtype)
+    frame = SimpleNamespace(mjm=mjm, model=model, data=data)
+    pixel = (0, 0, 1, 1)
+    origin, world = pixel_ray(frame, pixel)
+    hit, depth = candidates(frame, 0, origin, world)
+    assert hit[0] and 0 < depth[0] < 1e-7
+    image = raster.run(model, data)
+    dist, gid = ray.ray(model, data, origin, world)
+    check_winner(hit, depth, image.raster_geomid[pixel], image.raster_depth[pixel], dtype, 'raster')
+    check_winner(hit, depth, gid[0], dist[0], dtype, 'ray')
+    actual = compare('sphere', model.geom_size[0], origin - data.geom_xpos[0, 0], world, dtype)
+    assert actual == dist[0] == image.raster_depth[pixel]
 
 
 @pytest.mark.parametrize('dtype', DTYPES)

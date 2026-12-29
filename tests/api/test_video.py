@@ -1,5 +1,6 @@
 """PNG files, the video writer and MuJoCo's preview renderer."""
 
+import re
 import struct
 import sys
 import warnings
@@ -204,3 +205,35 @@ def test_preview_function_and_buffer_limit():
     assert image.dtype == np.uint8 and image.shape == (240, 320, 3)
     with pytest.raises(errors.CameraError, match="offwidth"):
         Preview(sim, width=4096, height=4096)
+
+
+def _write(path, frames, **kwargs):
+    with VideoWriter(path, **kwargs) as writer:
+        for frame in frames:
+            writer.add(frame)
+    return writer
+
+
+def test_video_writer_refuses_a_folder_with_numbered_frames(tmp_path):
+    """Reusing a PNG folder for a shorter recording used to overwrite only its first frames and leave the old
+    trailing ones, a mixed sequence. Now it is refused before anything is written, with the folder named."""
+    first = _write(tmp_path / "frames", _frames(3))
+    before = {path.name: path.read_bytes() for path in first.path.iterdir()}
+    with pytest.raises(errors.CameraError, match=re.escape(str(tmp_path / "frames"))):
+        VideoWriter(tmp_path / "frames")
+    assert {path.name: path.read_bytes() for path in first.path.iterdir()} == before
+    (tmp_path / "other").mkdir()
+    (tmp_path / "other" / "notes.txt").write_text("kept")
+    assert _write(tmp_path / "other", _frames(1)).count == 1   # a folder without numbered frames is fine
+    assert sorted(path.name for path in (tmp_path / "other").iterdir()) == ["frame_00000.png", "notes.txt"]
+
+
+def test_video_writer_refuses_a_used_fallback_folder(tmp_path, monkeypatch):
+    """The ``<stem>_frames`` folder of a video that falls back to PNG frames is checked the same way."""
+    monkeypatch.setitem(sys.modules, "imageio", None)
+    with pytest.warns(UserWarning, match="clip_frames"):
+        first = _write(tmp_path / "clip.mp4", _frames(3))
+    before = {path.name: path.read_bytes() for path in first.path.iterdir()}
+    with pytest.raises(errors.CameraError, match=re.escape(str(tmp_path / "clip_frames"))):
+        VideoWriter(tmp_path / "clip.mp4")
+    assert {path.name: path.read_bytes() for path in first.path.iterdir()} == before
