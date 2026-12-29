@@ -14,6 +14,10 @@ release is made.
 - The cloth-rigid link (`attach=` on a cloth) on `"trainium"` is measured on a chip: sheets of 12 x 12, 32 x 32 and
   64 x 64 vertices with a seam and of 5 x 5, 21 x 21 and 63 x 63 without one step as on cpu
   (`docs/known-limits.md`).
+- On `"trainium"` the batch camera skips, per 128-pixel tile, each batch of up to 8 curved geoms (spheres,
+  capsules, ellipsoids, cylinders) when no ray of the tile passes within a geom's bounding sphere: a run-time
+  branch around the batch's intersection and shading. The quick start's frame runs 48 Vector instructions per
+  pixel when no branch is taken, from 61; images are unchanged.
 - `ns.GymBatch` takes `decimation=K` (default 1): one `step` writes the action once and makes `sim.step(K)`, so
   `ns.substeps(K)` can run the whole control interval as one device program; rewards, `elapsed_steps` and
   `max_episode_steps` count decisions. It takes `reset_policy=` (any `ns.reset` policy), used on explicit and
