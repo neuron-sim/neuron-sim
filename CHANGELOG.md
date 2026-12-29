@@ -189,6 +189,8 @@ release is made.
 
 ### Fixed
 
+- `transport="material"` cables on `"trainium"` compile the material transport program once per segment count
+  instead of at every step (each call built a new kernel, and the device caches its programs by kernel).
 - The cable step on `"trainium"` takes its quotients, reciprocals and reciprocal square roots from the exact
   engine instructions instead of the Scalar-engine table with Newton steps, which is 1 to 2 ulp off on the chip
   even for exact quotients: segment lengths and units (`cable_bending_geometry`, used by every cable kernel that
