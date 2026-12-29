@@ -192,6 +192,9 @@ release is made.
 
 ### Fixed
 
+- `ops.run("pbd_tet_shear", ..., device="trainium")` compiles its kernel once per model (reference, tets, axis pairs,
+  iterations) instead of once per call: each call built a new kernel function, which the executor compiled
+  again, so a 96-tetrahedron box stepped 50 times compiled its 23,000-instruction kernel 50 times.
 - `pbd_compliance_switch` on `"trainium"` now divides with the float32 quotient: correctly rounded reciprocal,
   exact residual and one correction. The table reciprocal left the warm-start time ratio an ulp or two off, so
   the committed seed missed the step state's exact check (`ValueError: incorrect multiplier seed`).
