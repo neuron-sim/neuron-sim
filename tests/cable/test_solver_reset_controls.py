@@ -208,9 +208,10 @@ def test_trainium_step_after_a_reset_reads_nothing_back(pattern, tmp_path):
     assert_same(actual, schedule('sim', pattern, tmp_path))
 
 
-def low_level(device, reset):
+def low_level(device, reset, after=None):
     """``step_cable.enable``: a step, ``prepare(**OTHER)``, a step, ``Sim.reset(reset)``, three steps; the snapshot
-    after the last four."""
+    after the last four. ``after`` (optional) is called with the Sim after every step (tests/cable/core/
+    test_cable_resident_steps.py ``follow``)."""
     from neuron_sim.cable.core import step_cable
     from neuron_sim.sim import Sim
 
@@ -218,6 +219,8 @@ def low_level(device, reset):
     target, controls = cases.inputs(COUNT, 0, None)
     cable = step_cable.enable(sim, target, cases.MATERIALS, **controls)
     sim.step()
+    if after is not None:
+        after(sim)
     cable.prepare(**OTHER)
     snapshots = []
     for step in range(4):
@@ -225,6 +228,8 @@ def low_level(device, reset):
             sim.reset(reset)
         sim.step()
         snapshots.append(cable.read())
+        if after is not None:
+            after(sim)
     return snapshots
 
 

@@ -41,4 +41,5 @@ def test_reset_row_takes_the_current_controls_on_trainium(tmp_path):
 
 
 def test_enable_reset_on_trainium():
-    check((low_level('trainium', [1]), [0] * 4), (low_level('sim', [1]), [0] * 4))
+    run = lambda device, after: (low_level(device, [1], after), [0] * 4)  # noqa: E731
+    check_followed(*follow(run), (low_level('sim', [1]), [0] * 4))
