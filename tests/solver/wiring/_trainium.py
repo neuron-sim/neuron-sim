@@ -138,6 +138,7 @@ def check(test, steps=STEPS, *, kernels=True, **arguments):
         trn = replay(test, 'trn', steps, **arguments)
     assert trn.own == sim.own, (trn.own, sim.own)
     assert runtime.operators >= 1 if kernels else runtime.operators == 0, runtime.operators
+    assert not runtime.recompiled(), f'{test}: compiled again after the first step {runtime.recompiled()}'
     _routed(trn)
     same(trn.records, sim.records, f'{test}: trainium against the simulator')
     return sim, trn
