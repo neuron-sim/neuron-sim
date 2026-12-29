@@ -15,17 +15,19 @@ that replaces the ``actuation`` segment. Each step it runs, on the host:
    force. Every law of the package has ``transmit``; a law without it would get ``actuator_moment^T``
    times the change added to its ``qfrc_actuator`` instead.
 
-One environment whose state has diverged does not stop the others. When a member refuses the batch
-(``ValueError``, which includes ``numpy.linalg.LinAlgError``, or ``ArithmeticError``) and some
-environments hold a non-finite value in a field the chain reads (``ctrl`` aside, which the guard above
-handles), the chain runs again with those environments' fields replaced by a finite environment's
-(``copy_rows``), keeps the members' results for the finite environments only, and gives the others the
-standard ``actuation`` operator's outputs on their guarded control, with their member state unchanged. The
-non-finite value stays in its own row, as it does without a chain. When no environment holds a non-finite
-value the error is raised as it was; a step whose members accept the batch is not changed. On ``"simulator"`` most
-members' kernels do not refuse a batch as their references do (the port-only members check the inputs their
-reference refuses): a non-finite value then reaches only its own environment's row, whose outputs and member state
-are the kernel's.
+One environment whose state has diverged does not stop the others, and gets the same result on every device
+(:func:`per_environment`). Before the members run, the chain looks for environments with a NaN or an infinity in a
+field it reads (``ctrl`` aside, which the guard above handles); after each member, before each force-stage member and
+after the last transmission, for environments where an output, an updated state or the force handed on is not
+finite. Such an environment is refused: it
+keeps its member state, and gets the standard ``actuation`` operator's outputs on its guarded control. The members
+run on the other environments only (the refused ones replaced by a finite environment's fields, ``copy_rows``, and
+their results thrown away), so no member, reference or kernel, ever receives a non-finite batch value. The
+non-finite value stays in its own row, as it does without a chain. The rule is the chain's, on the host, on cpu,
+simulator and trainium alike, so the refused environment is not left to what each member's reference or kernel does
+with a NaN (refuse the batch, clip it, compare with it). A member that still refuses a finite batch (``ValueError``,
+which includes ``numpy.linalg.LinAlgError``, or ``ArithmeticError``: a value out of its range) refuses the step, as
+before.
 
 The drive laws send their own force through the same transmission as ordinary actuation
 (``actuation_transmit`` with ``forcerange=True``): actuators in groups turned off by
@@ -42,6 +44,8 @@ OPTIONAL     (optional) constants it accepts without requiring them.
 state        ``state(constants)`` returns its state as ``(field, shape, kind)`` items, declared as
              ``<operator>_<field>``; the initial arrays come from ``Options(initial=...)``.
 INPUTS       (optional) its state fields that it only reads; ``Solver.write`` sets them.
+INFINITE     (optional) its state fields that may hold an infinity on purpose (the time of a sample that never
+             came); the rule for a diverged environment below refuses only a NaN there.
 check        (optional) ``check(model, constants)`` refuses a model or constants it cannot run on, when
              the step is declared; a check that also takes the keywords ``nenv`` and ``dtype`` gets the
              Sim's batch size and precision.
@@ -341,7 +345,8 @@ def guarded_ctrl(m, ctrl):
     return ctrl
 
 
-# the errors a member raises when it refuses a batch with a non-finite value in one environment
+# the errors a member raises when it refuses a batch (with every value finite: a value outside its range); the step
+# is refused (a non-finite value never reaches a member, ``per_environment``)
 REFUSED = (ValueError, ArithmeticError)
 
 
@@ -372,14 +377,75 @@ def stored(name, value, target):
     return value.astype(dtype, copy=False).reshape(target.shape)
 
 
-def bad_rows(d, names):
-    """Environments, (nenv,) bool, with a non-finite value in any float field of ``names`` that ``d`` holds."""
-    bad = np.zeros(d.nenv, dtype=bool)
-    for name in dict.fromkeys(names):
-        value = getattr(d, name, None)
-        if isinstance(value, np.ndarray) and value.dtype.kind == 'f' and value.ndim:
-            bad |= ~np.all(np.isfinite(value), axis=tuple(range(1, value.ndim)))
+def bad_rows(d, names, infinite=()):
+    """Environments, (nenv,) bool, with a non-finite value in any float field of ``names`` that ``d`` holds (in the
+    fields of ``infinite`` a NaN only)."""
+    return nonfinite_rows(d.nenv, {name: getattr(d, name, None) for name in names}, infinite)
+
+
+def nonfinite_rows(nenv, values, infinite=()):
+    """Environments, (nenv,) bool, with a NaN or an infinity in any float array of ``values`` (a dict by name) that
+    has a leading environment axis (length ``nenv``); in the arrays named in ``infinite`` a NaN only. Other values
+    are skipped."""
+    bad = np.zeros(nenv, dtype=bool)
+    for name, value in values.items():
+        if value is None:
+            continue
+        if not isinstance(value, np.ndarray):
+            value = np.asarray(value)
+        if value.dtype.kind == 'f' and value.ndim and len(value) == nenv and value.size:
+            value = value.reshape(nenv, -1)
+            bad |= np.isnan(value).any(axis=1) if name in infinite else ~np.isfinite(value).all(axis=1)
     return bad
+
+
+class Diverged(Exception):
+    """Raised inside :func:`per_environment`'s ``compute`` when a member gave a non-finite value in ``rows``."""
+
+    def __init__(self, rows):
+        super().__init__(f'non-finite member output in environments {np.flatnonzero(rows).tolist()}')
+        self.rows = rows
+
+
+def diverged(nenv, ignore, values, infinite=()):
+    """Raise :class:`Diverged` for the environments outside ``ignore`` with a non-finite value in ``values`` (a dict
+    of a member's outputs and updated state by name; ``infinite`` as :func:`nonfinite_rows`)."""
+    rows = nonfinite_rows(nenv, values, infinite) & ~ignore
+    if rows.any():
+        raise Diverged(rows)
+
+
+def per_environment(d, names, compute, keep, infinite=()):
+    """The rule for a diverged environment of the drive chain and the host PD laws, the same on every device.
+
+    An environment is refused when a float field of ``names`` (the step's reads) is not finite there, or when
+    ``compute(batch, ignore)``, the members on a batch, raises :class:`Diverged` for it (a member's outputs or
+    updated state not finite there; ``compute`` ignores the rows ``ignore``, whose results are thrown away). The
+    members then run again on the batch with the refused environments' fields replaced by a finite environment's
+    (:func:`copy_rows`); a refused environment gets ``keep(d, bad)``'s outputs and keeps every state field ``compute``
+    updates. Returns ``(outputs, updates)``. Each pass refuses at least one more environment, so it ends; with every
+    environment refused the members do not run. ``infinite``: the fields where only a NaN refuses (the members'
+    ``INFINITE``).
+    """
+    bad = bad_rows(d, names, infinite)
+    while True:
+        if not bad.any():
+            try:
+                return compute(d, bad)
+            except Diverged as error:
+                bad = bad | error.rows
+                continue
+        kept = keep(d, bad)
+        if bad.all():
+            return kept, {}
+        try:
+            outputs, updates = compute(copy_rows(d, bad, int(np.flatnonzero(~bad)[0])), bad)
+        except Diverged as error:
+            bad = bad | error.rows
+            continue
+        outputs = {key: merge_rows(bad, kept[key], value) for key, value in outputs.items()}
+        updates = {key: merge_rows(bad, getattr(d, key), value) for key, value in updates.items()}
+        return outputs, updates
 
 
 def copy_rows(d, bad, source):
@@ -517,31 +583,33 @@ def extension(model, law, inserts, *, nenv=None, dtype=None, device='reference')
     def actuation(m, d):
         return actuation_segment(m, d, device)
 
-    def call(m, d, ctrl, force, item, updates):
+    def call(m, d, ctrl, force, item, updates, ignore):
         name, module, constants, fields = item
         state = {field: getattr(d, full) for field, full, _, _ in fields}
         result, changed = module.apply(m, d, ctrl, force, state, **constants)
+        diverged(d.nenv, ignore, {**result, **{full: changed.get(field) for field, full, _, _ in fields}}, infinite)
         for field, full, _, _ in fields:
             if field in changed:
                 target = getattr(d, full)
                 updates[full] = stored(full, changed[field], target)
         return result
 
-    def staged(m, d):
+    def staged(m, d, ignore):
         updates = {}
         ctrl = guarded_ctrl(m, d.ctrl)
         for item in stages['ctrl']:
-            ctrl = call(m, d, ctrl, None, item, updates)['ctrl']
+            ctrl = call(m, d, ctrl, None, item, updates, ignore)['ctrl']
         if stages['law']:
-            result = call(m, d, ctrl, None, stages['law'][0], updates)
+            result = call(m, d, ctrl, None, stages['law'][0], updates, ignore)
             outputs = {key: result[key] for key in law_writes}
         else:
             base = actuation(m, d.replace(ctrl=ctrl))
             outputs = {key: getattr(base, key) for key in ACTUATION.writes}
         for item in stages['force']:
+            diverged(d.nenv, ignore, outputs)     # the force a force member receives: the law's, or transmitted
             before = outputs['actuator_force']
             force = {'actuator_force': before, 'qfrc_actuator': outputs['qfrc_actuator']}
-            after = np.asarray(call(m, d, ctrl, force, item, updates)['actuator_force'], dtype=before.dtype)
+            after = np.asarray(call(m, d, ctrl, force, item, updates, ignore)['actuator_force'], dtype=before.dtype)
             if transmit is not None:
                 after, load = transmit(m, d, after, **law_constants)
                 outputs['actuator_force'] = np.asarray(after, dtype=before.dtype)
@@ -550,30 +618,23 @@ def extension(model, law, inserts, *, nenv=None, dtype=None, device='reference')
             change = (d.actuator_moment.swapaxes(1, 2) @ (after - before)[..., None])[..., 0]
             outputs['actuator_force'] = after
             outputs['qfrc_actuator'] = outputs['qfrc_actuator'] + change
+        if stages['force']:
+            diverged(d.nenv, ignore, outputs)     # the transmission of the last force
         return outputs, updates
 
     checked = tuple(name for name in binding.reads if name != 'ctrl')
+    infinite = frozenset(full for _, module, _, fields in plans for field, full, _, _ in fields
+                         if field in getattr(module, 'INFINITE', ()))
     output_names = law_writes if law is not None else tuple(ACTUATION.writes)
 
-    def rowwise(m, d, bad):
-        """The members on the finite environments; the standard actuation operator on the ``bad`` ones."""
+    def standard(m, d, bad):
+        """The refused environments' outputs: the standard actuation operator on the guarded control."""
         base = actuation(m, d.replace(ctrl=guarded_ctrl(m, d.ctrl)))
-        kept = {key: getattr(base, key) if key in ACTUATION.writes else getattr(d, key) for key in output_names}
-        if bad.all():
-            return kept, {}
-        outputs, updates = staged(m, copy_rows(d, bad, int(np.flatnonzero(~bad)[0])))
-        outputs = {key: merge_rows(bad, kept[key], value) for key, value in outputs.items()}
-        updates = {key: merge_rows(bad, getattr(d, key), value) for key, value in updates.items()}
-        return outputs, updates
+        return {key: getattr(base, key) if key in ACTUATION.writes else getattr(d, key) for key in output_names}
 
     def run(m, d):
-        try:
-            outputs, updates = staged(m, d)
-        except REFUSED:
-            bad = bad_rows(d, checked)
-            if not bad.any():
-                raise
-            outputs, updates = rowwise(m, d, bad)
+        outputs, updates = per_environment(d, checked, lambda batch, ignore: staged(m, batch, ignore),
+                                           lambda batch, bad: standard(m, batch, bad), infinite)
         return d.replace(**outputs, **updates)
 
     return step_extension.StepExtension(binding, 'replace_actuation', tuple(specs),

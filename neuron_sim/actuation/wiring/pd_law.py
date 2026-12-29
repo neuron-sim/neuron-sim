@@ -21,6 +21,8 @@ OPTIONAL     (optional) constants it accepts without requiring them.
 state        ``state(constants)`` returns its state as ``(field, shape, kind)`` items, declared as
              ``<operator>_<field>``; initial arrays come from ``ImplicitPD(initial=...)``.
 INPUTS       its state fields that it only reads; ``Solver.write`` sets them.
+INFINITE     (optional) its state fields that may hold an infinity on purpose; a diverged environment is one with a
+             NaN there (``chain.per_environment``).
 check        (optional) ``check(model, constants)`` refuses a model it cannot run on.
 apply        ``apply(m, d, state, **constants)`` returns ``(outputs, state)``: ``outputs`` holds the
              fields of ``WRITES``; ``state`` holds its updated state fields by short name. An ``apply``
@@ -29,7 +31,9 @@ apply        ``apply(m, d, state, **constants)`` returns ``(outputs, state)``: `
 build        (optional) ``build(model, binding, names, constants, G=1)`` returns the device kernel of the
              law's segment (a ``runtime.conv.Kernel`` with the ports of ``binding``); ``names`` maps each
              short state name to its declared field. With it the step runs that kernel on devices
-             ``"simulator"`` and ``"trainium"``, and ``apply`` runs on ``"reference"`` only.
+             ``"simulator"`` and ``"trainium"``, and ``apply`` runs on ``"reference"`` only. The kernel takes
+             ``qvel``, ``qfrc_actuator``, the law's ``READS`` and its state, and makes the rule for a diverged
+             environment below in each environment's row.
 
 The binding reads ``qfrc_actuator`` (the joint loads of ordinary actuation) besides writing it, so a law
 sees those loads and adds to them. It also reads ``qfrc_gravcomp``: ``replace_forces`` and
@@ -42,18 +46,16 @@ runs the law's operator kernel (``ops.run(..., device=device)``, or the build an
 operator), never the NumPy reference. A law with ``build`` (``implicit_pd_ball``) runs on
 every device.
 
-One environment whose state has diverged does not stop the others, as with the standard implicit PD
-step. When a law's host ``apply`` refuses the batch (``ValueError``, which includes
-``numpy.linalg.LinAlgError``, or ``ArithmeticError``) and some environments hold a non-finite value in a
-field the law reads, the law runs again with those environments' fields replaced by a finite
-environment's (``chain.copy_rows``) and its results are kept for the finite environments only. The others
-keep ``qfrc_actuator`` and ``actuator_force`` as ordinary actuation left them and their law state
-unchanged; the non-finite value stays in its own row. When no environment holds a non-finite value the
-error is raised as it was; a step whose law accepts the batch is not changed. This holds for a law with
-``build`` too on device ``"reference"``, where its ``apply`` runs (its NumPy reference may refuse a
-non-finite inertia block for the whole batch). Its device kernel on ``"simulator"`` and ``"trainium"``
-has no such check: a non-finite value only reaches that environment's own row. The same holds for a law whose
-``apply`` takes the device and runs its operator's kernel on ``"simulator"`` or ``"trainium"``.
+One environment whose state has diverged does not stop the others, and gets the same result on every device
+the host ``apply`` runs on: the drive chain's rule (``chain.per_environment``). An environment with a NaN or an
+infinity in a field the law reads, or whose law outputs or updated state come out non-finite, is refused: it keeps
+``qfrc_actuator`` and ``actuator_force`` as ordinary actuation left them and its law state unchanged, and the law
+runs on the other environments only (the refused ones replaced by a finite environment's fields,
+``chain.copy_rows``), so the law's reference or kernel never receives a non-finite value. A law that refuses a finite
+batch (``ValueError``, ``ArithmeticError``) refuses the step. A law with ``build`` (``implicit_pd_ball``) follows the
+rule on ``"reference"``, where its ``apply`` runs, on the fields its kernel takes (``qvel``, ``qfrc_actuator``, its
+``READS`` and its state); its device kernel on ``"simulator"`` and ``"trainium"`` makes the same check in each
+environment's row (``implicit_pd_ball._refusal``), so the law stays inside the resident step.
 """
 
 import inspect
@@ -252,14 +254,17 @@ def extension(model, law, device='reference', *, nenv=None, dtype=None):
         if field not in inputs:
             writes.append(full)
     binding = Binding(SEGMENT, tuple(dict.fromkeys(reads)), tuple(dict.fromkeys(writes)))
+    infinite = frozenset(full for field, full, _, _ in fields if field in getattr(module, 'INFINITE', ()))
     constants = dict(constants)
     law_constants = dict(constants)
     if 'device' in inspect.signature(module.apply).parameters:
         constants['device'] = device
 
-    def commit(m, d):
+    def commit(m, d, ignore):
         state = {field: getattr(d, full) for field, full, _, _ in fields}
         outputs, changed = module.apply(m, d, state, **constants)
+        _chain.diverged(d.nenv, ignore, {**{key: outputs.get(key) for key in module.WRITES},
+                                         **{full: changed.get(field) for field, full, _, _ in fields}}, infinite)
         updates = {}
         for field, full, _, _ in fields:
             if field in changed:
@@ -268,21 +273,19 @@ def extension(model, law, device='reference', *, nenv=None, dtype=None):
         for key in module.WRITES:
             target = getattr(d, key)
             updates[key] = np.asarray(outputs[key]).astype(target.dtype, copy=False).reshape(target.shape)
-        return updates
+        return {}, updates
+
+    checked = binding.reads
+    if has_device_build(module):
+        # the fields its kernel takes, which makes the same check in each environment's row on the devices
+        checked = ('qvel', 'qfrc_actuator', *module.READS, *(full for _, full, _, _ in fields))
 
     def run(m, d):
-        # the host apply runs on "reference" (every law) and on "simulator" (laws without build); either
-        # way one diverged environment must not refuse the batch, as on the device kernel
-        try:
-            updates = commit(m, d)
-        except _chain.REFUSED:
-            bad = _chain.bad_rows(d, binding.reads)
-            if not bad.any():
-                raise
-            updates = {}
-            if not bad.all():
-                updates = commit(m, _chain.copy_rows(d, bad, int(np.flatnonzero(~bad)[0])))
-                updates = {key: _chain.merge_rows(bad, getattr(d, key), value) for key, value in updates.items()}
+        # the chain's rule (chain.per_environment), the same on every device the host apply runs on: an environment
+        # with a non-finite read, or whose law outputs or state come out non-finite, keeps the loads of ordinary
+        # actuation and its law state; the law never receives a non-finite value
+        _, updates = _chain.per_environment(d, checked, lambda batch, ignore: commit(m, batch, ignore),
+                                            lambda batch, bad: {}, infinite)
         return d.replace(**updates)
 
     if has_device_build(module):

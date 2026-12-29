@@ -140,12 +140,6 @@ is a way. The topic and guide pages give more detail.
   batch and back in every step, and launch their kernels on the NeuronCore. This path has run only with every
   launch in the NKI simulator, not yet on a chip. The tools `general_actuator_restart` and
   `implicit_pd_restart` refuse trainium: they read and write a host batch.
-- An environment whose state holds a NaN or an Inf may get another result on cpu than on the simulator and
-  trainium. On cpu a drive-chain member or PD law whose NumPy reference refuses it leaves that environment its
-  state and the standard actuation; on the other devices a member whose kernel takes the value gives that
-  environment the kernel's output. 35 members differ so (`docs/design/wiring-audit-actuation.md` lists them);
-  `drive_dc_link` refuses on every device, as cpu does. The other environments get the result of a run without
-  it, bit for bit (checked for every member on cpu and the simulator; [Actuation](topics/actuation.md)).
 - An explicit actuator channel delays by at most 64 steps; an MLP drive has 1 to 32 hidden units.
 - Inverse kinematics moves hinge and slide joints only; a ball or free dof raises `ns.errors.ControlError`.
 - Inverse kinematics on trainium needs one environment per partition (`ns.envs_per_partition` 1). The state

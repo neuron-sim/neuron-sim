@@ -59,8 +59,9 @@ def test_nan_state_under_pd_task_priority_keeps_the_other_rows():
 
 
 def test_nan_state_under_implicit_pd_ball_keeps_the_other_rows_on_cpu():
-    """A law with a device kernel still keeps a diverged environment in its own row on the host step:
-    its NumPy reference refuses a non-finite inertia block, which must not stop the batch."""
+    """A law with a device kernel still keeps a diverged environment in its own row on the host step (its NumPy
+    reference would refuse a non-finite inertia block for the whole batch; the chain's rule refuses the environment
+    before it runs)."""
     from tests.actuation.wiring.test_implicit_pd_ball import NAME, ball_case, law_inputs, law_options
 
     other_rows_unchanged(ball_case, law_options(law_inputs()), NAME)

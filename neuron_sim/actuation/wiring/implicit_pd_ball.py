@@ -14,6 +14,12 @@ On device ``"reference"`` the step calls the NumPy reference of ``implicit_pd_ba
 ``implicit_pd_ball`` kernel once per ball joint: it gathers the joint's 3x3 block of ``M``, its quaternion,
 velocity and held load and the law inputs, and scatters the torque into ``qfrc_actuator`` and the law state.
 There ``force_min`` and ``force_max`` are a scalar or one value per axis.
+
+A diverged environment (``pd_law.extension``, the drive chain's rule): when a NaN or an infinity is in a field the
+law takes (``M``, ``qpos``, ``qvel``, ``qfrc_applied``, ``qfrc_actuator``, its inputs and its state) or comes out in
+``qfrc_actuator`` or its state, the environment keeps ``qfrc_actuator`` as ordinary actuation left it and its law
+state. On ``"reference"`` the host step makes that check; the kernel makes the same one in each environment's row
+(:func:`_refusal`), so the law stays inside the resident step on trainium.
 """
 
 import numpy as np
@@ -109,13 +115,81 @@ def _store_row(cx, row, column):
         cx.issue('copy', row.cols(axis), column.rows(axis, 1))
 
 
+def _flat(cx, tile):
+    """The access pattern of a whole tile as one row of ``rows * width`` values (``chol`` patterns)."""
+    from neuron_sim.primitives.chol import kernel as _chol
+
+    rows, width = tile.shape
+    return _chol._pattern(cx, tile, 1, rows * width, 0, 1)
+
+
+def _nonfinite(cx, tiles, total):
+    """Add to the (1, 1) tile ``total`` 0 when every value of the whole float tiles ``tiles`` is finite in the
+    environment's row, else NaN: ``x - x`` is 0 for a finite ``x`` and NaN for a NaN or an infinity, and a sum with a
+    NaN is NaN. Three vector instructions per tile."""
+    from neuron_sim.primitives.chol import kernel as _chol
+
+    part = cx.temp(1, 1)
+    for tile in tiles:
+        zero = cx.temp(*tile.shape)
+        cx.issue('sub', zero, tile, tile)
+        _chol._binary(cx, 'rhs_sum', _flat(cx, part), _flat(cx, zero), None)
+        cx.issue('add', total, total, part)
+        cx.release(zero)
+    cx.release(part)
+
+
+def _refusal(cx, ports, names):
+    """The rule for a diverged environment in the kernel: returns ``finish(ports)``, to call after the law wrote its
+    outputs. ``finish`` puts back, in the environments where a field the law takes or an output is not finite, the
+    ``qfrc_actuator`` it read and the law state as it was (``pd_law.extension`` makes the same refusal on
+    ``"reference"``)."""
+    from neuron_sim.primitives.chol import kernel as _chol
+
+    taken = [ports[name] for name in _SIMULATION]
+    taken += [ports[names[field]] for field in (*INPUTS, *_STATE_OUT) if field not in _MASKS]
+    total = cx.temp(1, 1)
+    cx.issue('fill', total, total, 0.)
+    _nonfinite(cx, taken, total)
+    kept = [ports['qfrc_actuator'], *(ports[names[field]] for field in _STATE_OUT)]
+    saved = []
+    for tile in kept:
+        copy = cx.temp(*tile.shape, cx.dtypes[tile.slot])
+        cx.issue('copy', copy, tile)
+        saved.append(copy)
+
+    def finish():
+        _nonfinite(cx, [ports['qfrc_actuator'], *(ports[names[field]] for field in _STATE_OUT
+                                                  if field not in _MASKS)], total)
+        finite = cx.temp(1, 1)
+        cx.issue('le', finite, total, 0.)       # 1 where the sum is 0, 0 where it is NaN
+        masks = {}
+        for tile, copy in zip(kept, saved, strict=True):
+            mask = masks.get(tile.shape)
+            if mask is None:
+                mask = masks[tile.shape] = cx.temp(*tile.shape)
+                cx.issue('fill', mask, mask, 1.)
+                rows, width = tile.shape
+                _chol._binary(cx, 'broadcast_mul', _chol._pattern(cx, mask, rows, width, width, 1),
+                              _chol._pattern(cx, mask, rows, width, width, 1),
+                              _chol._pattern(cx, finite, rows, width, 0, 0))
+            cx.issue('copy_if', copy, tile, mask)    # the law's value where every value was finite
+            cx.issue('copy', tile, copy)
+        for tile in (total, finite, *masks.values(), *saved):
+            cx.release(tile)
+
+    return finish
+
+
 def _emit(cx, model, names, low, high):
-    """Run the ``implicit_pd_ball`` emission once per ball joint on the step's tiles in ``cx.fields``."""
+    """Run the ``implicit_pd_ball`` emission once per ball joint on the step's tiles in ``cx.fields``, with the
+    rule for a diverged environment (:func:`_refusal`)."""
     from neuron_sim.errors import OptionsError
 
     from neuron_sim.actuation.pd.implicit_pd_ball import kernel as _ball
 
     ports = cx.fields
+    finish = _refusal(cx, ports, names)
     rows, cols = mass_indices(model)[:2]
     entries = {(int(row), int(col)): address for address, (row, col) in enumerate(zip(rows, cols, strict=True))}
     timestep = cx.temp(1, 1)
@@ -151,6 +225,7 @@ def _emit(cx, model, names, low, high):
         for tile in (inertia, quat, speed, kp, kd, enabled, load, *written):
             cx.release(tile)
     cx.release(timestep)
+    finish()
 
 
 def build(model, binding, names, constants, G=1):
@@ -190,7 +265,8 @@ def build(model, binding, names, constants, G=1):
     for field in (*INPUTS, *_STATE_OUT):
         tails[names[field]] = (count, 4 if field == 'target_qpos' else 3)
     masks = {names[field] for field in _MASKS}
-    needed = set(_SIMULATION) | {names[field] for field in INPUTS}
+    # the state is read too: a diverged environment keeps it (_refusal)
+    needed = set(_SIMULATION) | {names[field] for field in (*INPUTS, *_STATE_OUT)}
     inputs = tuple(name for name in binding.reads if name in needed)
     outputs = tuple(binding.writes)
     if set(inputs) != needed or set(outputs) != {'qfrc_actuator', *(names[field] for field in _STATE_OUT)}:
@@ -225,8 +301,8 @@ def build(model, binding, names, constants, G=1):
 
     @nki.jit
     def kernel(arg0=None, arg1=None, arg2=None, arg3=None, arg4=None, arg5=None, arg6=None, arg7=None,
-               arg8=None, arg9=None, arg10=None, arg11=None):
-        args = (arg0, arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8, arg9, arg10, arg11)
+               arg8=None, arg9=None, arg10=None, arg11=None, arg12=None, arg13=None):
+        args = (arg0, arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8, arg9, arg10, arg11, arg12, arg13)
         slots = [nl.ndarray(shape, dtype=types[index], buffer=nl.sbuf) for index, shape in enumerate(shapes)]
         for index in range(len(inputs)):
             nisa.dma_copy(dst=slots[index], src=args[index].reshape(shapes[index]))
