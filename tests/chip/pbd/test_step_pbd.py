@@ -278,12 +278,25 @@ def _carried(plan, entry, enabled, groups, expected, copies=4):
     """What one ulp of rounding in the entry state carries through the float32 reference step, per output value.
 
     Each of ``copies`` reference steps starts from the entry with every computed value of ``_CARRIED_INPUTS``
-    (movable nodes, solved history rows) moved one ulp up or down at random; the largest distance of each float32
-    output from the unperturbed reference is returned. A well-conditioned value moves far less than its single-value
-    bound, so its check is unchanged. Where the step itself amplifies rounding the bound follows: in frame mode,
-    frame 1 disables row 0 of every fourth environment, and the half seed of the free rigid row (nodes 1 and 3,
-    predicted length 0.80) shrinks it to about 1e-3 before the sweeps take its direction. There the float32
-    reference itself lies up to 6.3 single-value bounds from the same step in float64.
+    (movable nodes, solved history rows) moved one ulp up or down at random. The largest distance of each float32
+    output from the unperturbed reference is returned.
+
+    Why this is the propagated bound. The device runs the reference's sequence of float32 operations: prediction,
+    claims, seed, sweeps, velocity recovery. Every operation is within one rounding of the exact result: the
+    divisions are correctly rounded (pbd_frame_history.kernel._divide), the inverse length is the GpSimd rsqrt
+    (within 1 ulp), and the reference rounds too. To first order the device's distance from the reference is the
+    sum over operations of (sensitivity of the output to that intermediate) x (the difference of its two
+    roundings). Where the step is well conditioned the sensitivities are O(1) and the sum stays inside the
+    single-value bound 16 eps (1 + |x|). Where it is not, one intermediate dominates: the node positions just before
+    a short row's direction is taken. In frame mode, frame 1 disables row 0 of every fourth environment. The half
+    seed of the remaining free rigid row (nodes 1 and 3, predicted length 0.80, seed -0.40 on each node) shrinks
+    it to about 1e-3, so a rounding of those positions turns the pair by up to 1/1e-3 of it. The positions there
+    are the entry positions under the near-identity maps x + dt (v + dt a) and x +- w s d, so a one-ulp change of
+    the entry reaches them at the size of one rounding there and passes through the same sensitivity. The random
+    signs over ``copies`` runs sample its largest effect. Measured on that frame's entry (envs 91 to 111): the
+    float32 reference lies up to 6.3 single-value bounds from the step in float64. The spread is up to 13 bounds,
+    and the float64 step lies within 0.59 (position) and 0.73 (velocity) of single + spread. In every other
+    environment and frame the spread is below 0.13 bounds, so the check there is the single-value bound.
     """
     rng = np.random.default_rng(7)
     carried = {}
@@ -475,7 +488,7 @@ def test_reset_and_reactivation(trajectory):
         assert np.any(actual['angle_multiplier'][4])
 
 
-@pytest.mark.parametrize('fault', ['row', 'stale', 'missing'])
+@pytest.mark.parametrize('fault', ['row', 'stale', 'missing', 'drift'])
 def test_detect_corruption(trajectory, fault):
     report, actual, expected, enabled, carried = trajectory
     corrupted = {key: value.copy() for key, value in actual.items()}
@@ -484,6 +497,11 @@ def test_detect_corruption(trajectory, fault):
     elif fault == 'stale':
         name = 'initial_multiplier' if report['mode'] == 'frame' else 'distance_multiplier'
         corrupted[name][2] = actual[name][4]
+    elif fault == 'drift':
+        # one coordinate three bounds (single-value bound plus the carried term) from the reference
+        target = expected['position'][5, 1, 0].astype(float)
+        bound = 16 * np.finfo(np.float32).eps * (1 + abs(target)) + carried['position'][5, 1, 0]
+        corrupted['position'][5, 1, 0] = target + 3 * bound
     else:
         corrupted['predicted_position'][-2] = 0
     with pytest.raises(AssertionError):

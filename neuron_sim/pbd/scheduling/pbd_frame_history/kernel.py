@@ -12,7 +12,7 @@ import numpy as np
 from neuron_sim.runtime import conv
 from neuron_sim.pbd.core.pbd_correction_gather import emit_count, emit_row_scale
 from neuron_sim.pbd.core.pbd_distance.kernel import _normalize
-from neuron_sim.primitives.prim_recip import emit_div
+from neuron_sim.primitives.prim_recip import emit_div_rounded
 from neuron_sim.types import Binding
 
 BINDING = Binding('pbd_frame_history',
@@ -97,10 +97,23 @@ def _claim(cx, edge, old_count, usable, scale, soft):
             cx.issue('copy_if', claimed, index, match)
             cx.issue('copy_if', before, old_soft, match)
             cx.issue('copy_if', seed, fields['old_multiplier'].rows(old, 1), match)
-    ratio = emit_div(cx, before, cx.select(soft, after, 1.))
+    ratio = _divide(cx, before, cx.select(soft, after, 1.))
     cx.issue('mul', seed, seed, scale)
     cx.issue('copy_if', seed, cx.binary('mul', seed, ratio), soft)
     return seed
+
+
+def _divide(cx, numerator, denominator):
+    """The float32 quotient, as the reference divides.
+
+    The default reciprocal (Scalar-engine table and one Newton step) is 1 to 2 ulp off on Trainium2, the NKI
+    simulator's is correctly rounded. A frame can be ill-conditioned: a half seed that shrinks a free rigid row to
+    about 1e-3 of its length before the sweeps take its direction turns each rounding there into a rotation of the
+    pair. With the table quotient the chip landed 2.2 single-value bounds from the float32 reference where the
+    simulator landed 0.6; the correctly rounded reciprocal and one residual correction give the reference's quotient,
+    so the chip rounds as the reference does.
+    """
+    return emit_div_rounded(cx, numerator, denominator, exact=True)
 
 
 def _project(cx, edge, pair, dynamic, scale, dt2, old_count, sweep):
@@ -113,7 +126,7 @@ def _project(cx, edge, pair, dynamic, scale, dt2, old_count, sweep):
     for node in pair:
         active = cx.select(fields['valid'].rows(node, 1), active, 0.)
     delta = cx.binary('sub', points.rows(left, 1), points.rows(right, 1))
-    length = _normalize(cx, delta)
+    length = _normalize(cx, delta, exact=True)
     weight = cx.binary('add', mass.rows(left, 1), mass.rows(right, 1))
     zero = cx.binary('fill', length, 0.)
     for value in (length, weight):
@@ -128,11 +141,11 @@ def _project(cx, edge, pair, dynamic, scale, dt2, old_count, sweep):
         change = cx.select(active, fields['initial_multiplier'].rows(edge, 1), 0.)
     else:
         cx.issue('copy', fields['history_valid'].rows(edge, 1), active)
-        alpha = emit_div(cx, compliance, dt2)
+        alpha = _divide(cx, compliance, dt2)
         error = cx.binary('sub', cx.select(active, fields['rest_length'].rows(edge, 1), 0.), length)
         residual = cx.binary('sub', error, cx.binary('mul', alpha, total))
         divisor = cx.select(active, cx.binary('add', weight, alpha), 1.)
-        change = emit_div(cx, cx.select(active, residual, 0.), divisor)
+        change = _divide(cx, cx.select(active, residual, 0.), divisor)
     cx.issue('add', total, total, change)
     for axis in range(3):
         cx.issue('mul', delta.cols(axis), delta.cols(axis), change)
@@ -165,7 +178,7 @@ def emit(cx, model, constants):
     dt2 = cx.binary('mul', step, step)
     scale = None
     if old_count and iterations:
-        ratio = emit_div(cx, step, fields['old_timestep'])
+        ratio = _divide(cx, step, fields['old_timestep'])
         scale = cx.binary('mul', ratio, ratio)
         cx.issue('scale', scale, scale, 0.5)          # half the force-preserving seed, as the reference
         # Claims at the prediction, then each seed times one over the largest number of claimed rows at its
@@ -193,7 +206,7 @@ def emit(cx, model, constants):
         with _scratch(cx):
             start = cx.select(dynamic, fields['position'].cols(axis), 0.)
             displacement = cx.binary('sub', cx.select(dynamic, points.cols(axis), 0.), start)
-            cx.issue('copy', fields['recovered_velocity'].cols(axis), emit_div(cx, displacement, steps))
+            cx.issue('copy', fields['recovered_velocity'].cols(axis), _divide(cx, displacement, steps))
 
 
 def build(endpoints, nparticle, iterations, old_count=0, G=1):
