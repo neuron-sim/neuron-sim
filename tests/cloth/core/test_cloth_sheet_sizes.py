@@ -2,12 +2,16 @@
 
 - Capacity: the resident cloth leaves read faces, hinges and seams by slot number (``cloth_batch_state._gather``)
   and sum their endpoint forces over the material fans (``_fan_sums``), a few hundred bytes per element in a
-  partition. A flat sheet of 18 x 18 vertices builds with every leaf within ``conv.CAPACITY``, with and without
-  ``cloth_applied_force``; a 19 x 19 sheet is refused with ``CapacityError`` at the build. Until 2026-12-29 dense
-  slot-match tables refused 6 x 6.
+  partition; a sheet too large for that leaves its tables in HBM and reads them a block at a time
+  (``cloth_batch_state.Table``, ``_fit``). A flat sheet of 64 x 64 vertices builds with every leaf within
+  ``conv.CAPACITY``, with and without ``cloth_applied_force``. With every table in SBUF (as before 2026-12-29,
+  when 19 x 19 was refused) a 20 x 20 sheet fits and a 21 x 21 one is refused with ``CapacityError``. Until
+  2026-12-28 dense slot-match tables refused 6 x 6.
 - Blocks: a leaf that evaluates its elements in blocks (``cloth_batch_state._fit``, ``_chunks``; the last block
   moved back over rows of the one before) gives the same bits as the whole-sheet leaf, on the shuffled strip of
   ``test_cloth_resident`` (split nodes, creases, seams, empty slots).
+- Restore: the restore kernel (``cloth_batch_state.restore``) of a 20 x 20 sheet fits a partition and gives the
+  bits of the reference.
 - The simulator's cloth step: a weighted 11 x 11 sheet (the ``cloth_mass_load`` term, no step variant) runs the
   resident leaves on the simulator, never ``cloth_step_entry.reference.run``, gives the bits of the trainium code
   (``tests.support.simulated_trainium``) and stays within the bound of
@@ -33,8 +37,10 @@ from tests.cloth.core.test_cloth_resident import _forces, _run_applied
 from tests.cloth.core.test_cloth_step_entry import AIR, DT, MODULI
 
 SPACING = 0.05
-LARGEST = 18              # vertices along a side of the largest flat sheet that fits
-LEAVES = ('cloth_faces', 'cloth_history', 'cloth_nodes')
+LARGEST = 64              # vertices along a side of the largest flat sheet the tests build
+RESIDENT = 20             # the largest that fits with every table in SBUF
+RESTORED = 20             # the largest whose restore kernel fits
+LEAVES = ('cloth_faces', 'cloth_history', 'cloth_sums', 'cloth_nodes')
 
 
 def sheet(device, vertices, nenv=2):
@@ -70,17 +76,48 @@ def test_sheet_fits(vertices, applied):
 
 
 @pytest.mark.simulator
-def test_larger_sheet_refused():
+def test_larger_sheet_refused_with_every_table_in_sbuf():
+    from neuron_sim.cloth.core.cloth_batch_state import kernel as batch
     from neuron_sim.runtime import conv
 
-    with pytest.raises(conv.CapacityError, match='bytes per partition'):
-        _program(LARGEST + 1, True)
+    with patch.object(batch, '_CHUNKS', batch._RESIDENT):
+        plan = _program(RESIDENT, True)
+        assert all(leaf.kernel.cloth_layout[1] is None for leaf in plan.program.steps)
+        with pytest.raises(conv.CapacityError, match='bytes( per |/)partition'):
+            _program(RESIDENT + 1, True)
 
 
 @pytest.mark.simulator
-@pytest.mark.parametrize('chunk', [2, 3])
-def test_blocks_give_the_same_bits(chunk, launch):
-    """Blocks of 2 (even) and 3 (the last moved back) against the whole strip, one step with an added force."""
+def test_restore_of_a_large_sheet(launch):
+    from neuron_sim.cloth.core.cloth_batch_state import kernel as batch
+    from neuron_sim.cloth.core.cloth_batch_state import reference as cloth
+    from neuron_sim.runtime import conv
+
+    solver = sheet('cpu', RESTORED, nenv=1)[0].solver('cloth')
+    model = solver.model.binding
+    program = batch.build(model)
+    assert program.sbuf_estimate <= conv.CAPACITY
+    # the source of environment 3 holds other values and its first environment's faces in another slot order
+    target, source = cloth.create(model, [3, 8]), cloth.create(model, [8, 3])
+    rng = np.random.default_rng(0)
+    for name in ('position', 'velocity', 'previous', 'damage', 'rest_angle', 'seam_damage'):
+        getattr(source, name)[:] = rng.normal(size=getattr(source, name).shape).astype(np.float32)
+    order = rng.permutation(source.face_id.shape[1])
+    for name in ('face_id', 'faces', 'boundary', 'plastic_stretch', 'previous', 'direction', 'reversal', 'damage'):
+        getattr(source, name)[0] = getattr(source, name)[0][order]
+    actual, accepted = batch.restore(model, target, [3, 8], source, program=program, launch=launch)
+    expected = cloth.restore(model, target, [3, 8], source)
+    equal(accepted, [True, True])
+    for name, value, want in zip(actual._fields, actual, expected, strict=True):
+        equal(value, want, strict=True, err_msg=name)
+
+
+@pytest.mark.simulator
+@pytest.mark.parametrize('layout', [(2, None), (3, None), (2, 3), (3, 5)])
+def test_blocks_give_the_same_bits(layout, launch):
+    """Blocks of 2 (even) and 3 (the last moved back), with every table in SBUF and with the tables of more than 3
+    or 5 rows left in HBM (read a block at a time, outputs written a block at a time), against the whole strip:
+    one step with an added force."""
     from neuron_sim.cloth.core import cloth_resident
     from neuron_sim.cloth.core.cloth_batch_state import kernel as batch
     from neuron_sim.cloth.core.cloth_step_entry import kernel as entry
@@ -90,10 +127,14 @@ def test_blocks_give_the_same_bits(chunk, launch):
     ids = np.arange(129)
     initial = state.pack(model, shuffled(model.binding, ids, masks(ids + 1), 341))
     applied = _forces(initial, 11)
+    chunk, block = layout
     assert max(model.nface, model.nhinge, model.nseam) > chunk
-    whole = cloth_resident.build(entry.bind(model, **material), applied=True)
-    with patch.object(batch, '_CHUNKS', (chunk,)):
+    assert block is None or model.nnode > block
+    with patch.object(batch, '_CHUNKS', ((None, None),)):
+        whole = cloth_resident.build(entry.bind(model, **material), applied=True)
+    with patch.object(batch, '_CHUNKS', (layout,)):
         blocked = cloth_resident.build(entry.bind(model, **material), applied=True)
+    assert all(leaf.kernel.cloth_layout == layout for leaf in blocked.program.steps)
     expected, _ = _run_applied(whole, initial, applied, launch)
     actual, _ = _run_applied(blocked, initial, applied, launch)
     for name in state.STATE + state.SCRATCH:

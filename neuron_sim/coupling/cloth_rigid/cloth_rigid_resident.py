@@ -1,4 +1,10 @@
-"""Resident cloth loads, post-failure exchange and a single coupled commit."""
+"""Resident cloth loads, post-failure exchange and a single coupled commit.
+
+The loads are the leaves of the resident cloth program (``cloth_resident``: faces, history, sums, nodes) between a
+leaf that copies the packed material parameters into their inputs and one that keeps a disabled row's state; the
+exchange and the commit keep the sheet's node, face and exchange tables in HBM and read them a block at a time.
+So the link takes the sheets the cloth program takes (64 x 64 vertices checked). It needs a cloth with a seam.
+"""
 
 from dataclasses import replace
 from inspect import signature
@@ -145,65 +151,227 @@ def _masked(cx, fields, name, value):
     return batch._issue(cx, 'commit', result, value, fields['cloth_enabled'])
 
 
-def _cloth(model, fields):
-    def emit(cx):
-        original = cx.fields
-        cx.fields = {name.removeprefix('cloth_'): tile for name, tile in original.items()}
-        for name, tile in tuple(cx.fields.items()):
-            if cx.dtypes[tile.slot] == nl.int32:
-                cx.fields[name] = cx.binary('copy', tile)
-        offset = 0
-        for name, (rows, width) in _material(model).items():
-            source = original['cloth_material'].rows(offset, rows * width)
-            cx.fields[name] = batch._issue(cx, 'reshape', cx.temp(rows, width), source)
-            offset += rows * width
-        predicted = entry.emit(cx, model)
-        result = {'cloth_total_force': predicted['total_force']}
-        for name in _HISTORY:
-            if name in predicted:
-                value = predicted[name]
-                if name == 'seam_active':
-                    integer = cx.temp(*value.shape, nl.int32)
-                    cx.issue('copy', integer, value)
-                    value = integer
-                result['cloth_' + name] = _masked(cx, original, 'cloth_' + name, value)
-        return result
+# The cloth stage's loads are the leaves of the resident cloth step (``cloth_resident.build``, faces, history,
+# sums and nodes), the very kernels the cloth step runs on the simulator, so a sheet as large as the cloth step
+# takes fits here too: each leaf holds a block of a large sheet at a time, its tables in HBM. Built with
+# ``uniform=False`` they depend on the mesh only; ``_material_leaf`` writes their packed parameters from the
+# ``cloth_material`` and ``cloth_dt`` ports each frame, and ``_mask_leaf`` keeps a disabled row's history.
+_LOADS = 'loads_'
+# the most elements ``_mask_leaf`` holds of one field at a time
+_MASK_BLOCK = 4096
 
-    def kernel(cloth_enabled, cloth_material, cloth_dt, cloth_position, cloth_velocity, cloth_count,
-               cloth_fixed, cloth_mass, cloth_node_id, cloth_face_id, cloth_faces, cloth_seam_edges, cloth_seam_id,
-               cloth_seam_active, cloth_seam_damage, cloth_point_force, cloth_triangle_force,
-               cloth_external_force, cloth_hinge_id=None, cloth_hinges=None, cloth_active=None,
-               cloth_rest_angle=None, cloth_bending_force=None):
-        args = (cloth_enabled, cloth_material, cloth_dt, cloth_position, cloth_velocity, cloth_count,
-                cloth_fixed, cloth_mass, cloth_node_id, cloth_face_id, cloth_faces, cloth_seam_edges,
-                cloth_seam_id, cloth_seam_active, cloth_seam_damage, cloth_point_force, cloth_triangle_force,
-                cloth_external_force)
-        if cloth_hinge_id is not None:
-            args = args + (cloth_hinge_id, cloth_hinges, cloth_active, cloth_rest_angle, cloth_bending_force)
-        return _execute(args, shapes, types, ops, outputs)
 
-    (shapes, types, ops, outputs), leaf = _leaf('resident_cloth_loads', fields, kernel, emit)
-    return leaf
+def _loads(model):
+    from neuron_sim.cloth.core import cloth_resident
+
+    return cloth_resident.build(entry.bind(model, dt=1.), uniform=False)
+
+
+def _material_leaf(model, loads):
+    """Each cloth leaf's packed parameters (``cloth_params``) from ``cloth_material`` (packed as ``_material``)
+    and ``cloth_dt``, and ``face_live`` all live: runs of ``_MASK_BLOCK`` values through one SBUF tile."""
+    cx = _conv.Context(1)
+    sources = {}
+    offset = 0
+    for name, (rows, width) in _material(model).items():
+        sources[name] = offset, rows * width
+        offset += rows * width
+    material = batch.Table(batch._hbm(cx, ('input', 0)), 0, offset, 1)
+    dt = batch.Table(batch._hbm(cx, ('input', 1)), 0, model.nnode, 1)
+    outputs = {}
+
+    def copy(target, first, source, start, size):
+        for part, count in batch._chunks(size, _MASK_BLOCK):
+            tile = batch._load(cx, source, start + part, count, convert=False)
+            batch._store(cx, target, first + part, tile)
+            cx.release(tile)
+
+    for leaf in loads.program.steps:
+        params = getattr(leaf.kernel, 'cloth_params', ())
+        if not params:
+            continue
+        target = outputs[leaf.path + '_params'] = batch._output(cx, sum(rows * width for _, rows, width in params), 1)
+        first = 0
+        for key, rows, width in params:
+            if key != 'dt' and sources[key][1] != rows * width:
+                raise ValueError(f'cloth parameter {key}: {rows * width} values, the material port has '
+                                 f'{sources[key][1]}')
+            copy(target, first, *((dt, 0) if key == 'dt' else (material, sources[key][0])), rows * width)
+            first += rows * width
+    if model.nface:
+        target = outputs['face_live'] = batch._output(cx, model.nface, 1, True)
+        ones = batch.Table(batch._hbm(cx, ('constant', np.ones(model.nface, np.float32))), 0, model.nface, 1)
+        copy(target, 0, ones, 0, model.nface)
+    entries, slots, ops = tuple(cx.hbm), (tuple(cx.shapes), tuple(cx.dtypes)), tuple(cx.ops)
+    sources = tuple(table.source for table in outputs.values())
+
+    @nki.jit
+    def kernel(cloth_material, cloth_dt):
+        tensors = batch._hbm_tensors(entries, (cloth_material, cloth_dt))
+        tiles = [nl.ndarray(shape, dtype, buffer=nl.sbuf) for shape, dtype in zip(*slots, strict=True)]
+        batch._execute_ops(tiles, ops, tensors)
+        return tuple(tensors[index] for index in sources)
+
+    result = _conv.Kernel('resident_cloth_material', ('cloth_material', 'cloth_dt'), tuple(outputs), 1,
+                          cx.instructions, cx.slot_bytes, kernel, ((128, 1, offset, 1), (128, 1, model.nnode, 1)),
+                          (np.float32, np.float32))
+    result.cloth_outputs = {port: table.shape + (table.integer,) for port, table in outputs.items()}
+    return result
+
+
+def _mask_leaf(names, sizes):
+    """``cloth_<name>`` of each of ``names``: the new value (port ``name``) where ``cloth_enabled``, else the old
+    one (port ``cloth_<name>``), a block of ``_MASK_BLOCK`` elements at a time through SBUF. ``sizes`` gives the
+    elements and int32 flag of each."""
+    cx = _conv.Context(1)
+    ports = ['cloth_enabled']
+    enabled = batch._load(cx, batch.Table(batch._hbm(cx, ('input', 0)), 0, 1, 1, integer=True))
+    tables = []
+    for name in names:
+        size, integer = sizes[name]
+        old, new = (batch.Table(batch._hbm(cx, ('input', len(ports) + index)), 0, size, 1, integer)
+                    for index in range(2))
+        ports.extend(('cloth_' + name, name))
+        result = batch._output(cx, size, 1, integer)
+        tables.append(result)
+        for start, count in batch._chunks(size, _MASK_BLOCK):
+            kept = batch._load(cx, old, start, count, convert=False)
+            value = batch._load(cx, new, start, count, convert=False)
+            batch._issue(cx, 'commit', kept, value, enabled)
+            batch._store(cx, result, start, kept)
+            _release(cx, kept, value)
+    if len(ports) > 16:
+        raise ValueError(f'resident_cloth_mask: {len(ports)} inputs, the kernel takes at most 16')
+    entries, slots = tuple(cx.hbm), (tuple(cx.shapes), tuple(cx.dtypes))
+    ops, outputs = tuple(cx.ops), tuple(table.source for table in tables)
+
+    @nki.jit
+    def kernel(arg0=None, arg1=None, arg2=None, arg3=None, arg4=None, arg5=None, arg6=None, arg7=None, arg8=None,
+               arg9=None, arg10=None, arg11=None, arg12=None, arg13=None, arg14=None, arg15=None):
+        args = (arg0, arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8, arg9, arg10, arg11, arg12, arg13, arg14, arg15)
+        tensors = batch._hbm_tensors(entries, args)
+        tiles = [nl.ndarray(shape, dtype, buffer=nl.sbuf) for shape, dtype in zip(*slots, strict=True)]
+        batch._execute_ops(tiles, ops, tensors)
+        return tuple(tensors[index] for index in outputs)
+
+    shapes = [(128, 1, 1, 1)] + [(128, 1, sizes[name][0], 1) for name in names for _ in range(2)]
+    dtypes = [np.int32] + [np.int32 if sizes[name][1] else np.float32 for name in names for _ in range(2)]
+    return _conv.Kernel('resident_cloth_mask', tuple(f'arg{index}' for index in range(len(ports))),
+                        tuple('cloth_' + name for name in names), 1, cx.instructions, cx.slot_bytes, kernel,
+                        tuple(shapes), tuple(dtypes), input_names=tuple(ports))
+
+
+def _release(cx, *tiles):
+    for tile in tiles:
+        cx.release(tile)
+
+
+def _cloth_stages(model, specs):
+    """The stages of the cloth loads (the comment above ``_LOADS``) and the scratch values they define.
+
+    ``specs`` maps the cloth stage's fields to their tensors. The loads read the ``cloth_`` fields, write the
+    history fields to ``next_cloth_<name>`` (the old value in a disabled row) and the predicted total force to
+    ``internal``; every other value they make is a ``loads_`` scratch value. Each stage declares every port's
+    tensor (``auxiliary``)."""
+    loads = _loads(model)
+    program = loads.program
+    material = _material_leaf(model, loads)
+    values, local = {}, {}
+    for port in material.writes:
+        rows, width, integer = material.cloth_outputs[port]
+        local[port] = _LOADS + port
+        values[local[port]] = resident.Tensor((rows,) if width == 1 else (rows, width),
+                                              np.int32 if integer else np.float32)
+    for leaf in program.steps:
+        for value in leaf.outputs.values():
+            local[value] = 'internal' if value == 'next_total_force' else _LOADS + value.removeprefix('next_')
+            if local[value] != 'internal':
+                values[local[value]] = program.specs[value]
+
+    def rename(value):
+        return local.get(value, 'cloth_' + value)
+
+    def stage(name, kernel, inputs, outputs):
+        tensors = {**specs, **values}
+        return resident.Stage(name, kernel, inputs, outputs,
+                              auxiliary={port: tensors[value] for port, value in (inputs | outputs).items()})
+
+    stages = [stage('material', material, {port: port for port in material.reads},
+                    {port: local[port] for port in material.writes})]
+    for leaf in program.steps:
+        stages.append(stage(leaf.path, leaf.kernel, {port: rename(value) for port, value in leaf.inputs.items()},
+                            {port: rename(value) for port, value in leaf.outputs.items()}))
+    names = [name for name in _HISTORY if 'next_' + name in local]
+    sizes = {name: (values[local['next_' + name]].size // (128 * 4), values[local['next_' + name]].dtype == np.int32)
+             for name in names}
+    mask = _mask_leaf(names, sizes)
+    inputs = {'cloth_enabled': 'cloth_enabled'}
+    for name in names:
+        inputs.update({'cloth_' + name: 'cloth_' + name, name: local['next_' + name]})
+    outputs = {'cloth_' + name: 'next_cloth_' + name for name in names}
+    stages.append(stage('mask', mask, inputs, outputs))
+    return stages, values
+
+
+# node blocks the commit leaf tries, in order, until it fits a partition (None: every node at once)
+_COMMIT_BLOCKS = (None, 2048, 1024, 512, 256)
+
+
+def _commit_emit(model, cx, tables, block):
+    """The commit of ``_commit`` on the input ``tables`` (port -> ``batch.Table``): returns the outputs, tables in
+    HBM. The motion of each node block (``cloth_node_step``, node by node) and the exchange ports are written a
+    block at a time, each the new value where the row is enabled, else the old one."""
+    enabled = batch._load(cx, tables['cloth_enabled'])
+    count = batch._load(cx, tables['cloth_count'])
+    outputs = {}
+
+    def write(name, start, old, value):
+        table = tables[name]
+        if name not in outputs:
+            outputs[name] = batch._output(cx, table.rows, table.width, table.integer)
+        batch._issue(cx, 'commit', old, value, enabled)
+        batch._store(cx, outputs[name], start, old)
+
+    empty = np.empty((0, 3), int)
+    for start, rows in batch._chunks(model.nnode, block):
+        borrowed = set(range(len(cx.shapes))) - cx.free
+        part = {name: batch._load(cx, tables[name], start, rows)
+                for name in ('cloth_fixed', 'cloth_position', 'cloth_velocity', 'cloth_mass', 'cloth_dt', 'internal',
+                             'new_exchange_node_force')}
+        nodes = batch._index(cx, rows)
+        if start:
+            cx.issue('offset', nodes, nodes, float(start))
+        live = batch._prefix(cx, nodes, count)
+        position, velocity = part['cloth_position'], part['cloth_velocity']
+        force = cx.binary('add', part['internal'], part['new_exchange_node_force'])
+        cx.fields = dict(position=position, velocity=batch._choose(cx, live, velocity, 0.),
+                         fixed=cx.select(live, part['cloth_fixed'], 1.), mass=part['cloth_mass'],
+                         dt=part['cloth_dt'], target_position=position, target_velocity=cx.binary('fill', velocity, 0.),
+                         external_force=force, damping=cx.binary('fill', part['cloth_mass'], 0.))
+        motion = dict(zip(_MOTION, cloth_node_step.emit(cx, (rows, empty, empty)), strict=True))
+        motion['velocity'] = batch._choose(cx, live, motion['velocity'], velocity)
+        for name, value in motion.items():
+            write('cloth_' + name, start, batch._load(cx, tables['cloth_' + name], start, rows), value)
+        batch._release_except(cx, borrowed)
+    for name in ports.WRITES:
+        table, new = tables[name], tables['new_' + name]
+        flat, column = table.column(), new.column()
+        for start, size in batch._chunks(flat.rows, _MASK_BLOCK):
+            old = batch._load(cx, flat, start, size, convert=False)
+            value = batch._load(cx, column, start, size, convert=False)
+            if name not in outputs:
+                outputs[name] = batch._output(cx, flat.rows, 1, table.integer)
+            batch._issue(cx, 'commit', old, value, enabled)
+            batch._store(cx, outputs[name], start, old)
+            _release(cx, old, value)
+    cx.fields = {}
+    return outputs
 
 
 def _commit(model, fields):
-    def emit(cx):
-        old = cx.fields
-        live = batch._prefix(cx, batch._index(cx, model.nnode), cx.binary('copy', old['cloth_count']))
-        fixed = cx.select(live, cx.binary('copy', old['cloth_fixed']), 1.)
-        position, velocity = old['cloth_position'], old['cloth_velocity']
-        force = cx.binary('add', old['internal'], old['new_exchange_node_force'])
-        cx.fields = dict(position=position, velocity=batch._choose(cx, live, velocity, 0.), fixed=fixed,
-                         mass=old['cloth_mass'], dt=old['cloth_dt'], target_position=position,
-                         target_velocity=cx.binary('fill', velocity, 0.), external_force=force,
-                         damping=cx.binary('fill', old['cloth_mass'], 0.))
-        empty = np.empty((0, 3), int)
-        motion = cloth_node_step.emit(cx, (model.nnode, empty, empty))
-        result = dict(zip(('cloth_' + name for name in _MOTION), motion, strict=True))
-        result['cloth_velocity'] = batch._choose(cx, live, result['cloth_velocity'], velocity)
-        result.update({name: old['new_' + name] for name in ports.WRITES})
-        return {name: _masked(cx, old, name, tile) for name, tile in result.items()}
-
+    """The coupled commit: the cloth motion under the predicted and exchange forces, and the exchange ports; a
+    disabled row keeps its old values. Its tables stay in HBM, read a block of nodes at a time
+    (``_COMMIT_BLOCKS``), so it fits a partition for any sheet the cloth leaves take."""
     def kernel(cloth_enabled, cloth_count, cloth_fixed, cloth_position, cloth_velocity, cloth_mass, cloth_dt,
                cloth_total_force, cloth_reaction, internal, exchange_active_id, exchange_point_position,
                exchange_point_velocity, exchange_target_position, exchange_target_velocity, exchange_point_force,
@@ -218,17 +386,44 @@ def _commit(model, fields):
                 new_exchange_point_position, new_exchange_point_velocity, new_exchange_target_position,
                 new_exchange_target_velocity, new_exchange_point_force, new_exchange_node_force,
                 new_exchange_body_force, new_exchange_body_torque)
-        return _execute(args, shapes, types, ops, outputs)
+        tensors = batch._hbm_tensors(entries, args)
+        tiles = [nl.ndarray(shape, dtype, buffer=nl.sbuf) for shape, dtype in zip(*slots, strict=True)]
+        batch._execute_ops(tiles, ops, tensors)
+        return tuple(tensors[index] for index in results)
 
-    (shapes, types, ops, outputs), leaf = _leaf('resident_cloth_commit', fields, kernel, emit)
-    return leaf
+    reads = tuple(signature(kernel).parameters)
+    shapes, dtypes = [], []
+    for name in reads:
+        spec = fields[name]
+        rows = spec.shape[0] if spec.shape else 1
+        shapes.append((128, 1, rows, prod(spec.shape[1:])))
+        dtypes.append(np.float32 if spec.kind == 'real' else np.int32)
+    for block in _COMMIT_BLOCKS:
+        cx = _conv.Context(1)
+        tables = {name: batch.Table(batch._hbm(cx, ('input', index)), 0, shape[2], shape[3], dtype == np.int32)
+                  for index, (name, shape, dtype) in enumerate(zip(reads, shapes, dtypes, strict=True))}
+        try:
+            outputs = _commit_emit(model, cx, tables, block)
+        except _conv.CapacityError as error:
+            failure = error
+            continue
+        if cx.slot_bytes <= _conv.CAPACITY:
+            break
+        failure = _conv.CapacityError(f'{cx.slot_bytes} bytes per partition')
+    else:
+        raise failure
+    entries, slots, ops = tuple(cx.hbm), (tuple(cx.shapes), tuple(cx.dtypes)), tuple(cx.ops)
+    results = tuple(table.source for table in outputs.values())
+    result = _conv.Kernel('resident_cloth_commit', reads, tuple(outputs), 1, cx.instructions, cx.slot_bytes,
+                          nki.jit(kernel), tuple(shapes), tuple(dtypes))
+    result.cloth_block = block
+    return result
 
 
 def build(model, nbody, nattachment):
     """Return a typed resident child plan; local extension fields are not global layout entries."""
     binding, state = _schema(model, nbody, nattachment)
     fields = {spec.name: spec for spec in state if prod(spec.shape)}
-    cloth = _cloth(model, fields)
     link = exchange.build((model.nnode, model.nface, model.nseam, nbody, nattachment))
     link = replace(link, input_names=ports.READS, output_names=ports.WRITES)
     scratch = {'internal': 'cloth_total_force', **{'new_' + name: name for name in ports.WRITES}}
@@ -239,9 +434,9 @@ def build(model, nbody, nattachment):
     outputs = {name: 'next_' + name for name in binding.writes}
     values = {key: specs[name] for key, name in scratch.items()}
     values.update({value: specs[name] for name, value in outputs.items()})
+    loads, scratch = _cloth_stages(model, {**specs, **values})
+    values.update(scratch)
     steps = (
-        resident.Stage('loads', cloth, {name: name for name in cloth.reads},
-                       {name: 'internal' if name == 'cloth_total_force' else outputs[name] for name in cloth.writes}),
         resident.Stage('exchange', link, {name: outputs[name] if name == 'cloth_seam_active' else name
                                           for name in ports.READS}, {name: 'new_' + name for name in ports.WRITES}),
         resident.Stage('commit', commit, {name: name for name in commit.reads},
@@ -250,7 +445,7 @@ def build(model, nbody, nattachment):
     local = {**specs, **values}
     steps = tuple(replace(step, auxiliary={name: local[name] for name in step.inputs.keys() | step.outputs.keys()})
                   for step in steps)
-    return resident.Plan(inputs, values, steps, outputs)
+    return resident.Plan(inputs, values, (*loads, *steps), outputs)
 
 
 def _boundary(model, fields):

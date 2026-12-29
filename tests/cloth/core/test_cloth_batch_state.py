@@ -449,6 +449,40 @@ def test_restore_and_loads(strip, launch, case):
 
 
 @pytest.mark.simulator
+@pytest.mark.parametrize('layout', [(2, 3), (3, 5)])
+@pytest.mark.parametrize('case', ['split', 'rejoin', 'overlap', 'reset', 'bad'])
+def test_restore_blocks(launch, layout, case):
+    """The restore two or three rows at a time, with the tables of more than three or five rows left in HBM (read
+    a block at a time): the same bits as the reference, a rejected row unchanged."""
+    from unittest.mock import patch
+
+    from neuron_sim.cloth.core.cloth_batch_state import kernel
+
+    model = binding(np.float32)
+    with patch.object(kernel, '_CHUNKS', (layout,)):
+        program = kernel.build(model)
+    assert program.cloth_layout == layout
+    ids = np.arange(7)
+    old, cuts = masks(ids + 3), masks(ids + 1)
+    (cuts if case == 'split' else old).fill(case in ('split', 'rejoin'))
+    target = shuffled(model, ids, old, 122)
+    source = shuffled(model, ids[::-1], cuts[::-1], 341)
+    dst, src, rows = ids, None, ids
+    if case == 'overlap':
+        source, src = target, [4, 2, 1, 4, 6, 0, 0]
+    if case == 'reset':
+        source, dst, rows = None, ids[::2], ids[::2]
+    if case == 'bad':
+        source.hinges[5].flat[0] += 1
+        source.node_id[3, 0, 1] += 1
+        rows = np.setdiff1d(ids, [3, 1])
+    got, accepted = kernel.restore(model, target, dst, source, src, program=program, launch=launch)
+    assert_array_equal(accepted, np.isin(ids, rows), strict=True)
+    want = numpy_ref.restore(model, target, rows, source, None if src is None else np.asarray(src)[rows])
+    _exact(got, want)
+
+
+@pytest.mark.simulator
 @pytest.mark.parametrize('bad_target', [False, True], ids=['bad_source', 'bad_target'])
 def test_mixed_transaction(strip, launch, bad_target):
     from neuron_sim.cloth.core.cloth_batch_state import kernel

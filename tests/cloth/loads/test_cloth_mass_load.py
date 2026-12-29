@@ -295,3 +295,30 @@ def test_level1_no_faces():
                                         2, 3)
     for field in result:
         np.testing.assert_array_equal(field, 0)
+
+
+@pytest.mark.simulator
+@pytest.mark.parametrize('block', [2, 3])
+def test_blocks_give_the_same_bits(block):
+    """The kernel of a mesh too large for one partition evaluates its faces in blocks (``_build_blocks``): blocks
+    of 2 and 3 faces (the last moved back) give the bits of the whole-mesh kernel, on random positions, densities,
+    pins, loads and tractions over a mesh whose faces share vertices out of order."""
+    import nki
+
+    from neuron_sim.cloth.loads.cloth_mass_load import kernel
+
+    faces = np.array([[0, 1, 2], [2, 1, 3], [0, 2, 4], [4, 2, 5], [5, 3, 2], [1, 0, 6], [6, 3, 1]], np.int32)
+    nodes = 7
+    rng = np.random.default_rng(2)
+    args = (rng.normal(size=(128, 1, nodes, 3)).astype(np.float32),
+            rng.normal(size=(128, 1, nodes, 3)).astype(np.float32),
+            rng.uniform(0, 1, (128, 1, len(faces), 1)).astype(np.float32),
+            (rng.uniform(size=(128, 1, nodes, 1)) < .3).astype(np.int32),
+            rng.normal(size=(128, 1, 1, 3)).astype(np.float32),
+            rng.normal(size=(128, 1, len(faces), 3)).astype(np.float32))
+    whole = kernel._build_whole(1, faces, nodes)
+    blocked = kernel._build_blocks(1, faces, nodes, block)
+    for name, expected, actual in zip(kernel.BINDING.writes, nki.simulate(whole.function)(*args),
+                                      nki.simulate(blocked.function)(*args), strict=True):
+        expected, actual = (np.asarray(value).reshape(128, nodes, -1) for value in (expected, actual))
+        np.testing.assert_array_equal(actual.view(np.int32), expected.view(np.int32), err_msg=name)

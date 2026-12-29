@@ -32,7 +32,7 @@ pytestmark = pytest.mark.chip
 
 FIELDS = state.STATE + state.SCRATCH
 FLOATS = (*state.SCRATCH, 'position', 'velocity', 'rest_angle', 'seam_damage')
-SEGMENTS = ('cloth_step_entry', 'cloth_prepare', 'cloth_faces', 'cloth_history', 'cloth_nodes')
+SEGMENTS = ('cloth_step_entry', 'cloth_prepare', 'cloth_faces', 'cloth_history', 'cloth_sums', 'cloth_nodes')
 
 
 def _fields(data, names=FIELDS):
@@ -306,7 +306,7 @@ def _run(model, entry, frames, **parameters):
     for key, value in step_extension.read_state(sim).items():
         equal(value, getattr(entry, key), strict=True, err_msg=key)
     snapshots = [entry]
-    stages = ['faces', 'history', 'nodes'] if model.nface else ['nodes']
+    stages = ['faces', 'history', 'sums', 'nodes'] if model.nface else ['nodes']
     batches = [min(128, entry.nenv - start) for start in range(0, entry.nenv, 128)]
     runtime, _ = _device._runtime()
     for frame in range(1, frames + 1):

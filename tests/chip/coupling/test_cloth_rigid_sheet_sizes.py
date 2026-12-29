@@ -1,0 +1,20 @@
+"""Trainium: the cloth-rigid link on flat sheets of 12 x 12, 32 x 32 and 64 x 64 vertices on a NeuronCore against cpu.
+
+The link's trainium program keeps the node, face and exchange tables of a large sheet in HBM and reads them a
+block at a time with DMA copies (``tests/coupling/cloth_rigid/test_cloth_rigid_sheet_sizes.py`` runs it in the
+NKI simulator only). Each sheet takes two steps; every port is checked with the bound of
+``test_cloth_rigid_step_behaviour`` against cpu.
+
+Written before a chip run: none of these cases has run on a NeuronCore yet.
+"""
+
+import pytest
+
+from tests.coupling.cloth_rigid.test_cloth_rigid_sheet_sizes import close, run
+
+pytestmark = pytest.mark.chip
+
+
+@pytest.mark.parametrize('vertices', [12, 32, 64])
+def test_cloth_rigid_sheet_on_trainium(vertices):
+    close(run('trainium', vertices, 2), run('cpu', vertices, 2))

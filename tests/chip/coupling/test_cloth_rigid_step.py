@@ -108,7 +108,8 @@ def _scenario(size, seed, fixed):
 def cases(capability, seed):
     from neuron_sim.coupling.cloth_rigid import cloth_rigid_resident as resident
 
-    SEGMENTS = (resident.STEP.segment, 'cloth_rigid_boundary', 'resident_cloth_loads', 'cloth_rigid_exchange',
+    SEGMENTS = (resident.STEP.segment, 'cloth_rigid_boundary', 'resident_cloth_material', 'cloth_faces',
+                'cloth_history', 'cloth_sums', 'cloth_nodes', 'resident_cloth_mask', 'cloth_rigid_exchange',
                 'resident_cloth_commit', 'cloth_rigid_project')
     if capability != 'cloth_rigid':
         raise ValueError(capability)
@@ -150,7 +151,8 @@ def test_trajectory_inputs():
 def replay():
     from neuron_sim.coupling.cloth_rigid import cloth_rigid_resident as resident
 
-    SEGMENTS = (resident.STEP.segment, 'cloth_rigid_boundary', 'resident_cloth_loads', 'cloth_rigid_exchange',
+    SEGMENTS = (resident.STEP.segment, 'cloth_rigid_boundary', 'resident_cloth_material', 'cloth_faces',
+                'cloth_history', 'cloth_sums', 'cloth_nodes', 'resident_cloth_mask', 'cloth_rigid_exchange',
                 'resident_cloth_commit', 'cloth_rigid_project')
     size = 256
     mesh, snapshot, links, inputs, frames = _scenario(size, 19, True)
@@ -236,7 +238,8 @@ def _check_scores(checks, expected, rules):
 def _check_level(level, case):
     from neuron_sim.coupling.cloth_rigid import cloth_rigid_resident as resident
 
-    SEGMENTS = (resident.STEP.segment, 'cloth_rigid_boundary', 'resident_cloth_loads', 'cloth_rigid_exchange',
+    SEGMENTS = (resident.STEP.segment, 'cloth_rigid_boundary', 'resident_cloth_material', 'cloth_faces',
+                'cloth_history', 'cloth_sums', 'cloth_nodes', 'resident_cloth_mask', 'cloth_rigid_exchange',
                 'resident_cloth_commit', 'cloth_rigid_project')
     assert 'diagnostic_only' not in level
     allocations = level['warmup_allocations']
