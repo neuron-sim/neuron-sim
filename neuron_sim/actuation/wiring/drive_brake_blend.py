@@ -39,7 +39,7 @@ def state(constants):
             ('heat', (slots,), 'real'), ('unmet_force', (shafts,), 'real'))
 
 
-def check(model, constants):
+def check(model, constants, nenv=None):
     from neuron_sim.errors import OptionsError
 
     shaft = np.asarray(constants['shaft_id'])
@@ -48,13 +48,17 @@ def check(model, constants):
             or not np.array_equal(np.unique(used), np.arange(used.max() + 1))):
         raise OptionsError('actuation Options.inserts: drive_brake_blend needs shaft_id as nu shaft indices or -1, '
                            'every shaft 0 .. max with a slot')
-    # what the reference refuses at the step, refused here for every device (the kernel does not check them)
-    name = 'drive_brake_blend'
-    chain.values(name, 'inertia', constants['inertia'], positive=True)
-    for key in ('capacity', 'charge_limit', 'friction_limit'):
-        chain.values(name, key, constants[key], nonnegative=True)
-    chain.values(name, 'cutoff', constants.get('cutoff', 0), nonnegative=True)
-    efficiency = chain.values(name, 'efficiency', constants.get('efficiency', 1), positive=True)
+    # what the reference refuses at the step, refused here for every device (the kernel does not check them);
+    # the shapes: inertia broadcasts to (nenv, shafts), capacity, charge_limit and efficiency to (nenv,),
+    # friction_limit, cutoff and enabled (made boolean by apply) to (nenv, slots)
+    name, shafts, slots = 'drive_brake_blend', (int(used.max()) + 1,), used.shape
+    chain.constant(name, 'inertia', constants['inertia'], shafts, positive=True, env=nenv)
+    for key in ('capacity', 'charge_limit'):
+        chain.constant(name, key, constants[key], (), nonnegative=True, env=nenv)
+    chain.constant(name, 'friction_limit', constants['friction_limit'], slots, nonnegative=True, env=nenv)
+    chain.constant(name, 'cutoff', constants.get('cutoff', 0), slots, nonnegative=True, env=nenv)
+    chain.constant(name, 'enabled', np.asarray(constants.get('enabled', True), dtype=bool), slots, env=nenv)
+    efficiency = chain.constant(name, 'efficiency', constants.get('efficiency', 1), (), positive=True, env=nenv)
     if np.any(efficiency > 1):
         chain.refuse(name, f'constant efficiency must lie in (0, 1], got {efficiency[efficiency > 1].flat[0]!r}')
     speed, brake = (np.asarray(constants[key], dtype=np.float64) for key in ('speed', 'brake'))

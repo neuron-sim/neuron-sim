@@ -1201,6 +1201,10 @@ class Solver(attach.Solver):
     topic = 'render'
     OPERATORS = OPERATORS
     STEP_FIELDS = MappingProxyType(dict(TERM_STATE))
+    # the environment_light mip chain against on-chip memory, at attach and configure, as the Options tables are
+    CONSTANT_CHECKS = MappingProxyType({
+        'environment_light': lambda sim, options, constants: wiring_capacity.check_term(
+            'environment_light', constants, sim._device)})
 
     def __init__(self, sim, options, *, objects=0, poses=(), state=None):
         super().__init__(sim, options)

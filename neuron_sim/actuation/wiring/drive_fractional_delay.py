@@ -39,7 +39,7 @@ def state(constants):
             ('length', (1,), 'int'), ('act_dot', ('nu',), 'real'), ('delayed', ('nu',), 'real'))
 
 
-def check(model, constants):
+def check(model, constants, nenv=None):
     from neuron_sim.errors import OptionsError
 
     chain.activation_slots(model, 'drive_fractional_delay')
@@ -47,6 +47,9 @@ def check(model, constants):
     capacity = np.asarray(constants['capacity'])
     if capacity.ndim or capacity.dtype.kind not in 'iu' or capacity < 1:
         raise OptionsError('actuation Options.drive: drive_fractional_delay needs capacity, a positive integer')
+    # what the reference refuses at the step (reference.py:108), refused here for every device: one mode per drive
+    chain.constant('drive_fractional_delay', 'second_order', np.asarray(constants['second_order'], dtype=bool),
+                   (model.nu,), env=False)
     second = np.broadcast_to(np.asarray(constants['second_order'], dtype=bool), (model.nu,))
     needed = (('tau_rise', 'tau_release') if not second.all() else ()) + (('omega', 'damping') if second.any() else ())
     missing = [name for name in needed if name not in constants]
@@ -55,6 +58,11 @@ def check(model, constants):
     # what the reference refuses at the step, refused here for every device (the kernel does not check them)
     name, nu = 'drive_fractional_delay', model.nu
     chain.values(name, 'delay', constants['delay'], nonnegative=True)
+    # what the reference refuses at the step, refused here for every device (the kernel's bind too, with another
+    # message): delay, linear and enabled broadcast to the (nenv, nu) control; apply casts the masks to boolean
+    chain.constant(name, 'delay', constants['delay'], (nu,), nonnegative=True, env=nenv)
+    for key in ('linear', 'enabled'):
+        chain.constant(name, key, np.asarray(constants.get(key, True), dtype=bool), (nu,), env=nenv)
     drives = {False: ('tau_rise', 'tau_release'), True: ('omega', 'damping')}
     for order, used in ((False, ~second), (True, second)):
         if not used.any():

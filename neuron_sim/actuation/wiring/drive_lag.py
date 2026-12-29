@@ -26,6 +26,10 @@ def state(constants):
 def check(model, constants):
     chain.activation_slots(model, 'drive_lag')
     chain.standard_actuators(model, 'drive_lag')
+    # what the reference refuses at the step, refused here for every device (the kernel's bind too, with another
+    # message): each constant scalar or per actuator (no environment axis) and finite, the time constants nonnegative
+    for key in ('tau_rise', 'tau_release', 'gain', 'bias'):
+        chain.constant('drive_lag', key, constants[key], (model.nu,), nonnegative=key.startswith('tau'), env=False)
 
 
 def apply(m, d, ctrl, force, state, *, tau_rise, tau_release, gain, bias, device='reference'):

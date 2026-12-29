@@ -15,8 +15,10 @@ targets; the first step's rate bounds count from their initial values, zero unle
 are held), ``_target_qpos``, ``_target_qvel``, ``_unlimited_force`` and ``_force``.
 """
 
+import numpy as np
+
 from neuron_sim import ops
-from neuron_sim.actuation.wiring import pd_law
+from neuron_sim.actuation.wiring import chain, pd_law
 
 READS = ('M', 'qpos', 'qfrc_applied')
 WRITES = ('qfrc_actuator',)
@@ -33,8 +35,23 @@ def state(constants):
             ('target_qvel', ('nv',), 'real'), ('unlimited_force', ('nv',), 'real'), ('force', ('nv',), 'real'))
 
 
-def check(model, constants):
+def check(model, constants, nenv=None):
     pd_law.joint_space(model, 'pd_motion_envelope')
+    # what the reference refuses at the step, refused here for every device (the kernel's bind refuses them too,
+    # with other messages)
+    name = 'pd_motion_envelope'
+    shape = (model.nv,)
+    fields = {key: chain.constant(name, key, constants[key], shape, env=nenv) for key in CONSTANTS[:6]}
+    for low, high in (('lower', 'upper'), ('velocity_min', 'velocity_max'), ('acceleration_min', 'acceleration_max')):
+        chain.ordered(name, low, fields[low], high, fields[high])
+    for key in ('position_rate', 'velocity_rate'):
+        chain.constant(name, key, constants[key], shape, nonnegative=True, env=nenv)
+    weights = [chain.constant(name, key, constants.get(key, 1), shape, nonnegative=True, env=nenv)
+               for key in ('position_weight', 'velocity_weight')]
+    if np.any((weights[0].astype(np.float32) == 0) & (weights[1].astype(np.float32) == 0)):
+        chain.refuse(name, 'constants position_weight and velocity_weight must not both be zero')
+    chain.ordered(name, 'force_min', constants.get('force_min', -np.inf), 'force_max',
+                  constants.get('force_max', np.inf))
 
 
 def apply(m, d, state, *, lower, upper, velocity_min, velocity_max, acceleration_min, acceleration_max,

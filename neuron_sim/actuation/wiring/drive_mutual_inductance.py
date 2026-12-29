@@ -29,7 +29,7 @@ def state(constants):
     return (('current', shape, 'real'), ('copper_loss', shape, 'real'), ('bad', (1,), 'bool'))
 
 
-def check(model, constants):
+def check(model, constants, nenv=None):
     from neuron_sim.errors import OptionsError
 
     windings = np.asarray(constants['windings'])
@@ -45,6 +45,27 @@ def check(model, constants):
     if np.shape(constants['inductance'])[-2:] != (width, width):
         chain.refuse(name, f'constant inductance must end in square ({width}, {width}) blocks, got shape '
                            f'{np.shape(constants["inductance"])}')
+    # what the reference refuses at the step, refused here for every device (the kernel's launch too, with another
+    # message): the parameters broadcast over the (nenv, groups, width) current, inductance over (nenv, groups,
+    # width, width); apply casts enabled to boolean
+    shape = windings.shape
+    for key in ('resistance', 'emf_constant', 'torque_constant', 'current_limit', 'enabled', 'inductance'):
+        if key in constants:
+            _broadcasts(name, key, constants[key], shape + (width,) * (key == 'inductance'), nenv)
+
+
+def _broadcasts(name, key, value, shape, nenv):
+    """Refuse a constant ``key`` whose shape does not broadcast to ``(nenv, *shape)`` (any leading length when
+    ``nenv`` is None), as ``np.broadcast_to`` in the reference refuses it."""
+    given = np.shape(value)
+    rows = nenv if nenv is not None else given[0] if len(given) > len(shape) else 1
+    try:
+        fits = np.broadcast_shapes(given, (rows, *shape)) == (rows, *shape)
+    except ValueError:
+        fits = False
+    if not fits:
+        chain.refuse(name, f'constant {key} must broadcast to ({"nenv" if nenv is None else nenv}, '
+                           f'{", ".join(map(str, shape))}), got shape {given}')
 
 
 @functools.cache

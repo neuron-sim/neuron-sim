@@ -68,3 +68,53 @@ def test_material_transport_rebind():
         close(got['momentum'][index][place], want.momentum[0, :place.size])
         close(kept[index][place], want.marker[0, :place.size])
     assert moved
+
+
+def _attach(feed, **state):
+    from neuron_sim.sim import Sim
+    from tests.cable.core.test_step_cable_behaviour import XML
+
+    target, controls = cases.inputs(COUNT, 0, None)
+    sim = Sim(XML, COUNT, 'sim')
+    sim.attach(ns.cable.Options(target, cases.MATERIALS, controls, transport='material',
+                                parameters={'cable_material_transport': feed}, state=state))
+    return sim
+
+
+@pytest.mark.simulator
+def test_transport_runs_at_the_bind_before_every_step():
+    """``sim.step`` binds the next frame from the last commit before each step, as ``write()`` does, so the transport
+    runs there too: on the unchanged grid it remaps every segment onto itself (mass and momentum exactly; the
+    markers are mass-weighted, so only within rounding), and the steps are those of
+    ``transport='batch'`` bit for bit."""
+    from unittest import mock
+
+    from neuron_sim.cable.wiring import cable_material_transport as wiring
+    from neuron_sim.sim import Sim
+    from tests.cable.core.test_step_cable_behaviour import XML
+
+    marker = np.zeros((COUNT, 1, 5, 2), np.float32)
+    marker[..., 0] = 1
+    sim = _attach(FEED, cable_marker=marker)
+    with mock.patch.object(wiring, 'transfer', side_effect=wiring.transfer) as transfer:
+        sim.step(4)
+    assert transfer.call_count == 3
+    target, controls = cases.inputs(COUNT, 0, None)
+    plain = Sim(XML, COUNT, 'sim')
+    plain.attach(ns.cable.Options(target, cases.MATERIALS, controls))
+    plain.step(4)
+    got, want = sim.solver('cable').committed(), plain.solver('cable').committed()
+    for name, value in want.items():
+        np.testing.assert_array_equal(got[name], value, err_msg=name)
+
+
+@pytest.mark.simulator
+@pytest.mark.parametrize(('name', 'value'), [('marker', (0., 1.)), ('velocity', (1., 0.)), ('density', (1., 2., 3.))])
+def test_a_feed_of_the_wrong_shape_is_refused_at_attach(name, value):
+    """A feed value that does not broadcast to its per-end shape is refused when the options are attached. Before,
+    it attached and the first bind (the one before the second step) raised numpy's broadcast error; with one marker
+    label a per-label pair such as (0, 1) is such a value."""
+    from neuron_sim.errors import OptionsError
+
+    with pytest.raises(OptionsError, match=f'cable_material_transport {name} must broadcast'):
+        _attach({**FEED, name: value})

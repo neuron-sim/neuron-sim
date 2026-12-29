@@ -11,8 +11,10 @@ force and the stop force to ``qfrc_actuator``. Optional constants ``force_min``,
 ``implicit_pd_soft_limits_force``, ``_limit_force`` and ``_active`` (-1 lower stop, +1 upper stop).
 """
 
+import numpy as np
+
 from neuron_sim import ops
-from neuron_sim.actuation.wiring import pd_law
+from neuron_sim.actuation.wiring import chain, pd_law
 
 READS = ('M', 'qpos', 'qfrc_applied')
 WRITES = ('qfrc_actuator',)
@@ -28,8 +30,23 @@ def state(constants):
             ('limit_force', ('nv',), 'real'), ('active', ('nv',), 'int'))
 
 
-def check(model, constants):
+def check(model, constants, nenv=None):
+    """Refuse a model and constants the law cannot run with when the step is declared: hinge and slide joints
+    only; each constant scalar, per degree of freedom or per environment, with ``lower <= upper``,
+    ``force_min <= force_max`` (infinite bounds allowed), ``limit_kp`` and ``limit_kd`` nonnegative, boolean
+    ``limited`` and a positive integer ``iterations``."""
     pd_law.joint_space(model, 'implicit_pd_soft_limits')
+    # what the reference and the kernel's bind refuse at the step, refused here for every device (one message)
+    name, shape = 'implicit_pd_soft_limits', (model.nv,)
+    chain.count(name, 'iterations', constants.get('iterations', 3))
+    chain.constant(name, 'limited', chain.boolean(name, 'limited', constants.get('limited', True)), shape, env=nenv)
+    for key in ('limit_kp', 'limit_kd'):
+        chain.constant(name, key, constants[key], shape, nonnegative=True, infinite='+', env=nenv)
+    defaults = {'force_min': -np.inf, 'force_max': np.inf}
+    for low, high in (('lower', 'upper'), ('force_min', 'force_max')):
+        bounds = [chain.constant(name, key, constants[key] if key in constants else defaults[key], shape,
+                                 infinite=('+', '-'), env=nenv) for key in (low, high)]
+        chain.bracket(name, low, bounds[0], high, bounds[1])
 
 
 def apply(m, d, state, *, lower, upper, limit_kp, limit_kd, device='reference', **optional):

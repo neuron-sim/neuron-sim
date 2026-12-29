@@ -1798,6 +1798,12 @@ class Sim:
             if hook is not None:
                 hook(rows.copy())
 
+    def _before_step_hooks(self):
+        """The topic handles with host work before a step (``before_step``) and the frame owners of
+        :attr:`_step_hooks`, in the order :meth:`step` calls them."""
+        hooks = [solver for solver in self._solvers.values() if hasattr(solver, 'before_step')]
+        return hooks + list(self.__dict__.get('_step_hooks', ()))
+
     def _restored_hooks(self, selected):
         """Tell every attached topic, and every frame owner of :attr:`_step_hooks`, that a restore, ``set_state``,
         fork or load replaced the rows ``selected`` ((nenv,) bool, or None for every row): each one's
@@ -2057,8 +2063,7 @@ class Sim:
         # A topic handle with host work before a step (the cable binds its next frame from its last commit when
         # no write did) has ``before_step``; ``needs_before_step`` says whether it may do any in this call. So
         # does a frame owner made outside a topic handle (``step_cable.enable``).
-        hooks = [solver for solver in self._solvers.values() if hasattr(solver, 'before_step')]
-        hooks += self.__dict__.get('_step_hooks', ())
+        hooks = self._before_step_hooks()
         if not before and not after and not any(solver.needs_before_step for solver in hooks):
             self._run_plan(int(n))
             return

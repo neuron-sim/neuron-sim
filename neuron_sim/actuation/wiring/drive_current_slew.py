@@ -36,6 +36,9 @@ def check(model, constants, nenv=None):
     check_winding(name, constants, model.nu)
     for key in ('rise', 'fall'):
         chain.constant(name, key, constants[key], (model.nu,), nonnegative=True, env=nenv)
+    # what the reference refuses at the step, refused here for every device (the kernel's launch refuses it too):
+    # an enabled mask that does not broadcast to (nenv, nu)
+    chain.constant(name, 'enabled', np.asarray(constants.get('enabled', True), dtype=bool), (model.nu,), env=nenv)
 
 
 @functools.cache

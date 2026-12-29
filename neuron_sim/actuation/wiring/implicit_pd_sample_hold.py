@@ -29,7 +29,8 @@ import numpy as np
 
 from neuron_sim import ops
 from neuron_sim.actuation.pd.implicit_pd_sample_hold.reference import Samples, State
-from neuron_sim.actuation.wiring import pd_law
+from neuron_sim.actuation.wiring import chain, pd_law
+from neuron_sim.actuation.wiring.implicit_pd_coupled import check_bounds
 
 READS = ('M', 'qfrc_applied')
 WRITES = ('actuator_force', 'qfrc_actuator')
@@ -53,7 +54,12 @@ def state(constants):
             ('unlimited_force', ('nu',), 'real'), ('started', (1,), 'bool'))
 
 
-def check(model, constants):
+def check(model, constants, nenv=None):
+    """Refuse constants the law cannot run with when the step is declared: every constant in nonnegative integer
+    ticks, ``capacity`` and ``substep_ticks`` positive; ``period``, ``phase`` and ``delay`` scalar, per actuator or
+    per environment with ``phase`` below ``period``; ``substep_ticks`` a scalar (the step divides the timestep by it
+    and the operator takes one tick duration); ``force_min`` and ``force_max`` as
+    ``implicit_pd_coupled.check_bounds``, per actuator."""
     from neuron_sim.errors import OptionsError
 
     for name in CONSTANTS:
@@ -61,9 +67,16 @@ def check(model, constants):
         if value.dtype.kind not in 'iu' or np.any(value < 0):
             raise OptionsError(f'actuation Options.pd_law: pd_law implicit_pd_sample_hold needs {name} in nonnegative '
                                'integer ticks')
-    if int(constants['capacity']) < 1 or int(constants['substep_ticks']) < 1:
+    if int(constants['capacity']) < 1 or np.any(np.asarray(constants['substep_ticks']) < 1):
         raise OptionsError('actuation Options.pd_law: pd_law implicit_pd_sample_hold needs a positive capacity and '
                            'substep_ticks')
+    # what the reference and the kernel's bind refuse at the step, refused here for every device (one message)
+    name, shape = 'implicit_pd_sample_hold', (model.nu,)
+    period, phase = (chain.integer(name, key, constants[key], shape, env=nenv) for key in ('period', 'phase'))
+    chain.integer(name, 'delay', constants['delay'], shape, env=nenv)
+    chain.integer(name, 'substep_ticks', constants['substep_ticks'], (), env=False)
+    chain.ordered(name, 'phase', phase, 'period', period, strict=True)
+    check_bounds(name, constants, shape, nenv)
 
 
 def apply(m, d, state, *, capacity, period, phase, delay, substep_ticks, device='reference', **bounds):

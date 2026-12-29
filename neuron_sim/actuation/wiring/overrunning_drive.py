@@ -27,10 +27,11 @@ def state(constants):
             ('load_velocity', ('nu',), 'real'))
 
 
-def check(model, constants):
+def check(model, constants, nenv=None):
     """Refuse constants the insert cannot run with when the step is declared, naming the constant; each scalar
     or per actuator, with no environment axis: ``gear`` finite and not zero, ``rotor_inertia`` positive,
-    ``torque_limit`` finite and nonnegative, ``direction`` +1 or -1."""
+    ``torque_limit`` finite and nonnegative, ``direction`` +1 or -1; boolean ``enabled`` scalar, per actuator or
+    per environment."""
     name, shape = 'overrunning_drive', (model.nu,)
     gear = chain.constant(name, 'gear', constants['gear'], shape, env=False)
     if np.any(gear == 0):
@@ -40,6 +41,8 @@ def check(model, constants):
     direction = chain.constant(name, 'direction', constants['direction'], shape, env=False)
     if not np.all((direction == 1) | (direction == -1)):
         chain.refuse(name, f'constant direction must be +1 or -1, got {constants["direction"]!r}')
+    # what the reference and the kernel's bind refuse at the step, refused here for every device (one message)
+    chain.constant(name, 'enabled', chain.boolean(name, 'enabled', constants.get('enabled', True)), shape, env=nenv)
 
 
 def apply(m, d, ctrl, force, state, *, gear, rotor_inertia, direction, torque_limit, enabled=True,

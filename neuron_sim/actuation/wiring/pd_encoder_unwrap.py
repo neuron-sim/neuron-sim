@@ -20,7 +20,7 @@ import numpy as np
 
 from neuron_sim import ops
 from neuron_sim.actuation.pd.pd_encoder_unwrap.reference import EncoderState
-from neuron_sim.actuation.wiring import pd_law
+from neuron_sim.actuation.wiring import chain, pd_law
 
 READS = ('M', 'qfrc_applied')
 WRITES = ('qfrc_actuator',)
@@ -41,8 +41,25 @@ def state(constants):
             ('force', ('nv',), 'real'))
 
 
-def check(model, constants):
+def check(model, constants, nenv=None, dtype=np.float32):
     pd_law.joint_space(model, 'pd_encoder_unwrap')
+    # what the reference refuses at the step, refused here for every device (the kernel's bind refuses them too,
+    # with other messages)
+    name = 'pd_encoder_unwrap'
+    shape = (model.nv,)
+    exact = 2 ** np.finfo(dtype).nmant
+    modulus = chain.integer(name, 'modulus', constants['modulus'], shape, minimum=2, maximum=exact, env=nenv)
+    zero = chain.integer(name, 'zero', constants['zero'], shape, minimum=0, env=nenv)
+    if np.any(zero >= modulus):
+        chain.refuse(name, 'constant zero must be a code below modulus')
+    direction = chain.integer(name, 'direction', constants['direction'], shape, env=nenv)
+    if np.any((direction != 1) & (direction != -1)):
+        chain.refuse(name, 'constant direction must be +1 or -1')
+    speed_min = chain.constant(name, 'speed_min', constants['speed_min'], shape, env=nenv)
+    speed_max = chain.constant(name, 'speed_max', constants['speed_max'], shape, env=nenv)
+    chain.bracket(name, 'speed_min', speed_min, 'speed_max', speed_max)
+    chain.ordered(name, 'force_min', constants.get('force_min', -np.inf), 'force_max',
+                  constants.get('force_max', np.inf))
 
 
 def apply(m, d, state, *, modulus, direction, zero, speed_min, speed_max, force_min=-np.inf, force_max=np.inf,

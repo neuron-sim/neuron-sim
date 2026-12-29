@@ -485,7 +485,8 @@ class Options:
                ``cable_reel_speed``; the nodes are projected onto drum length plus displacement) or ``'substeps'``
                (cable_reel_substeps: the drum length follows the knots ``length + knots[k] * speed * dt`` at the
                step fractions ``knot_times`` in ``substeps`` projected substeps).
-    transport  material transfer when ``write`` binds a frame: ``'batch'`` (cable_batch_state) or ``'material'``
+    transport  material transfer when a frame is bound (by ``write`` or by the bind ``sim.step`` makes before each
+               step): ``'batch'`` (cable_batch_state) or ``'material'``
                (cable_material_transport: segment mass and momentum, the markers ``cable_marker`` and the
                mass-specific ``cable_scalar`` are remapped in material order between the committed and the bound
                grid of each cable, fed at the ends with ``density``, ``velocity``, ``marker`` and ``scalar``; the
@@ -869,6 +870,10 @@ class Options:
         if 'cable_dual_reel' in names:
             _insert('cable_dual_reel').check(target)
         specs, added = self._added(sim, names)
+        if 'cable_material_transport' in names:
+            # the feed is broadcast at every bind (also the one before each step): its shapes are checked here
+            cable_material_transport.check_feed(self.parameters.get('cable_material_transport', {}),
+                                                int(np.shape(added['cable_marker'])[-1]))
         item = step_cable.extension(sim._model, variants=variants, state=specs)
         if max(1, len(bindings)) != cable_step_state.dimensions(sim._model).ncable:
             raise OptionsError(f'cable Options.materials: the material table has {max(1, len(bindings))} rows; '

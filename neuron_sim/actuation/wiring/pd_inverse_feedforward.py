@@ -10,8 +10,10 @@ Optional constants ``force_min``, ``force_max``, ``passive`` (per degree of free
 ``_unlimited_force`` and ``_force``.
 """
 
+import numpy as np
+
 from neuron_sim import ops
-from neuron_sim.actuation.wiring import pd_law
+from neuron_sim.actuation.wiring import chain, pd_law
 
 READS = ('M', 'qpos', 'qfrc_applied', 'qfrc_bias')
 WRITES = ('qfrc_actuator',)
@@ -28,6 +30,10 @@ def state(constants):
 
 def check(model, constants):
     pd_law.joint_space(model, 'pd_inverse_feedforward')
+    # what the reference refuses at the step, refused here for every device (the kernel's bind refuses it too,
+    # with another message)
+    chain.ordered('pd_inverse_feedforward', 'force_min', constants.get('force_min', -np.inf), 'force_max',
+                  constants.get('force_max', np.inf))
 
 
 def apply(m, d, state, *, device='reference', **optional):

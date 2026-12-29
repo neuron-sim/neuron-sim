@@ -26,7 +26,8 @@ def state(constants):
 def check(model, constants, nenv=None):
     """Refuse constants the insert cannot run with when the step is declared, naming the constant; each scalar,
     per actuator or per environment: ``stiffness`` finite and nonnegative; ``rest_length`` and ``preload``
-    finite; ``force_min`` below +inf, ``force_max`` above -inf and ``force_min <= force_max``."""
+    finite; ``force_min`` below +inf, ``force_max`` above -inf and ``force_min <= force_max``; ``enabled`` a
+    boolean mask."""
     name, shape = 'actuator_parallel_elastic', (model.nu,)
     chain.constant(name, 'stiffness', constants['stiffness'], shape, nonnegative=True, env=nenv)
     for key in ('rest_length', 'preload'):
@@ -34,6 +35,9 @@ def check(model, constants, nenv=None):
     low = chain.constant(name, 'force_min', constants.get('force_min', -np.inf), shape, infinite='-', env=nenv)
     high = chain.constant(name, 'force_max', constants.get('force_max', np.inf), shape, infinite='+', env=nenv)
     chain.ordered(name, 'force_min', low, 'force_max', high)
+    # what the reference refuses at the step, refused here for every device (the kernel's bind refuses it too)
+    enabled = chain.boolean(name, 'enabled', constants.get('enabled', True))
+    chain.constant(name, 'enabled', enabled, shape, env=nenv)
 
 
 def apply(m, d, ctrl, force, state, *, stiffness, device='reference', **optional):

@@ -29,14 +29,15 @@ def state(constants):
     return tuple((field, ('nv',), 'real') for field in (*INPUTS, 'current', *OUTPUTS, 'force'))
 
 
-def check(model, constants):
+def check(model, constants, nenv=None):
     pd_law.joint_space(model, 'pd_voltage_envelope')
-    # what the reference refuses at the step, refused here for every device (the kernel does not check them)
+    # what the reference refuses at the step, refused here for every device (the kernel does not check them;
+    # pd_voltage_envelope/reference.py:61-73 also broadcasts each to (nenv, nv))
     name = 'pd_voltage_envelope'
     for key in ('resistance', 'torque_constant'):
-        chain.values(name, key, constants[key], positive=True)
+        chain.constant(name, key, constants[key], (model.nv,), positive=True, env=nenv)
     for key in ('inductance', 'voltage_limit', 'current_limit'):
-        chain.values(name, key, constants[key], nonnegative=True)
+        chain.constant(name, key, constants[key], (model.nv,), nonnegative=True, env=nenv)
     chain.count(name, 'rounds', constants.get('rounds', 8))
 
 

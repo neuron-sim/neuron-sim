@@ -33,6 +33,10 @@ def check(model, constants, nenv=None):
     check_winding(name, constants, model.nu)
     for key in ('kp', 'ki', 'backcalc', 'bus_voltage'):
         chain.constant(name, key, constants[key], (model.nu,), nonnegative=True, env=nenv)
+    # what the reference refuses at the step, refused here for every device (the kernel's bind refuses it too, with
+    # another message): enabled (taken as a boolean mask) broadcasting to (nenv, nu)
+    enabled = np.asarray(constants.get('enabled', True), dtype=bool)
+    chain.constant(name, 'enabled', enabled.astype(np.float64), (model.nu,), env=nenv)
 
 
 def apply(m, d, ctrl, force, state, *, resistance, inductance, torque_constant, voltage_limit, current_limit,

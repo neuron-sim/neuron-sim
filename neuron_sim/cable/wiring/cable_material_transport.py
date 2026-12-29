@@ -40,6 +40,23 @@ def emitter(**parameters):
     return emit
 
 
+def check_feed(parameters, labels):
+    """Refuse a feed value that does not broadcast to its per-end shape: ``density`` and ``scalar`` (2,),
+    ``velocity`` (2, 3), ``marker`` (2, ``labels``), ``labels`` the columns of ``cable_marker``. ``transfer``
+    broadcasts them so at every bind, the implicit bind before a step included."""
+    from neuron_sim.errors import OptionsError
+
+    for name, shape in (('density', (2,)), ('velocity', (2, 3)), ('marker', (2, labels)), ('scalar', (2,))):
+        given = np.shape(parameters.get(name, 0.))
+        try:
+            fits = len(given) <= len(shape) and np.broadcast_shapes(given, shape) == shape
+        except ValueError:
+            fits = False
+        if not fits:
+            raise OptionsError(f'cable Options.parameters: cable_material_transport {name} must broadcast to '
+                               f'{shape} (one value, or one per end: start, end), got shape {given}')
+
+
 def emit(cx, grid, keep, restored):
     """Take the segment mass and momentum of ``cable_transported`` on the live edges of environments that are
     not reset."""

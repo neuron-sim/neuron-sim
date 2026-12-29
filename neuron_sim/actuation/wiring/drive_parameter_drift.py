@@ -36,7 +36,7 @@ def state(constants):
             ('primed', (1,), 'bool'), ('copper_loss', ('nu',), 'real'), ('viscous_loss', ('nu',), 'real'))
 
 
-def check(model, constants):
+def check(model, constants, nenv=None):
     """Refuse constants the insert cannot run with when the step is declared, before its state is sized; each
     scalar or broadcasting to its shape, with no environment axis, and finite: ``baseline``, ``tau``, ``sigma``
     (nu, 3) with ``tau`` positive and ``sigma`` nonnegative; ``bounds`` (nu, 3, 2) with ``0 <= lower``, a positive
@@ -62,6 +62,12 @@ def check(model, constants):
             chain.refuse(name, f'constant mixing must be None or a (nu, 3, G) factor with G >= 1, got shape '
                                f'{np.shape(mixing)}')
         chain.constant(name, 'mixing', mixing, (nu, 3, width[0]), env=False)
+    # what the reference refuses at the step (reference.py:53), refused here for every device (the kernel's bind
+    # too, with another message): frozen is a scalar or per-environment mask; apply casts it to boolean
+    frozen = np.shape(constants.get('frozen', False))
+    if frozen != () and not (len(frozen) == 1 and nenv in (None, frozen[0])):
+        chain.refuse(name, f'constant frozen must be a scalar or ({"nenv" if nenv is None else nenv},) mask, got '
+                           f'shape {frozen}')
 
 
 @functools.cache

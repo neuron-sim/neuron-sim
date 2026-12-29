@@ -14,8 +14,10 @@ false: no feedback). State ``pd_moving_reference_world_xpos``, ``_world_xquat``,
 target in world coordinates), ``_error``, ``_feedback``, ``_force`` (its joint force) and ``_valid``.
 """
 
+import numpy as np
+
 from neuron_sim import ops
-from neuron_sim.actuation.wiring import pd_law
+from neuron_sim.actuation.wiring import chain, pd_law
 
 READS = ('xpos', 'xquat', 'cdof', 'subtree_com')
 WRITES = ('qfrc_actuator',)
@@ -35,6 +37,10 @@ def state(constants):
 
 def check(model, constants):
     pd_law.check_body(model, 'pd_moving_reference', constants)
+    # what the reference refuses at the step, refused here for every device (the kernel's bind refuses it too,
+    # with another message)
+    chain.ordered('pd_moving_reference', 'force_min', constants.get('force_min', -np.inf), 'force_max',
+                  constants.get('force_max', np.inf))
 
 
 def apply(m, d, state, *, body, device='reference', **optional):

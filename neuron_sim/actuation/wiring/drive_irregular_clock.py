@@ -46,6 +46,12 @@ def check(model, constants):
     if capacity.ndim or capacity.dtype.kind not in 'iu' or capacity < 1:
         raise OptionsError('actuation Options.drive: drive_irregular_clock needs capacity, a positive integer')
     chain.standard_actuators(model, 'drive_irregular_clock')
+    # what the reference refuses at the step, refused here for every device (the kernel's bind too, with another
+    # message): each response constant scalar or per actuator (no environment axis) and finite, tau and omega
+    # positive, damping nonnegative
+    for key in sorted(given):
+        chain.constant('drive_irregular_clock', key, constants[key], (model.nu,), positive=key != 'damping',
+                       nonnegative=key == 'damping', env=False)
 
 
 def transmit(m, d, force, *, device='reference', **constants):

@@ -19,7 +19,7 @@ import numpy as np
 
 from neuron_sim import ops
 from neuron_sim.actuation.pd.pd_observation_gap.reference import ObservationState
-from neuron_sim.actuation.wiring import pd_law
+from neuron_sim.actuation.wiring import chain, pd_law
 
 READS = ('M', 'qpos', 'qfrc_applied')
 WRITES = ('qfrc_actuator',)
@@ -38,8 +38,14 @@ def state(constants):
             ('unlimited_force', ('nv',), 'real'), ('force', ('nv',), 'real'))
 
 
-def check(model, constants):
+def check(model, constants, nenv=None):
     pd_law.joint_space(model, 'pd_observation_gap')
+    # what the reference refuses at the step, refused here for every device (the kernel's bind also refuses them)
+    name = 'pd_observation_gap'
+    for key in ('max_age', 'recovery_frames'):
+        chain.integer(name, key, constants[key], (model.nv,), minimum=0, maximum=np.iinfo(np.int64).max, env=nenv)
+    chain.ordered(name, 'force_min', constants.get('force_min', -np.inf), 'force_max',
+                  constants.get('force_max', np.inf))
 
 
 def apply(m, d, state, *, max_age, recovery_frames, device='reference', **optional):

@@ -28,9 +28,18 @@ def state(constants):
     return (('act_dot', ('nu',), 'real'),)
 
 
-def check(model, constants):
+def check(model, constants, nenv=None):
     chain.activation_slots(model, 'actuator_second_order')
     chain.standard_actuators(model, 'actuator_second_order')
+    # what the reference refuses at the step, refused here for every device (the kernel's bind refuses it too):
+    # omega, damping, gain, bias finite, scalar or per actuator; omega positive, damping nonnegative; enabled
+    # (made boolean by apply) broadcasting to (nenv, nu)
+    name, shape = 'actuator_second_order', (model.nu,)
+    chain.constant(name, 'omega', constants['omega'], shape, positive=True, env=False)
+    chain.constant(name, 'damping', constants['damping'], shape, nonnegative=True, env=False)
+    for key in ('gain', 'bias'):
+        chain.constant(name, key, constants[key], shape, env=False)
+    chain.constant(name, 'enabled', np.asarray(constants.get('enabled', True), dtype=bool), shape, env=nenv)
 
 
 def apply(m, d, ctrl, force, state, *, omega, damping, gain, bias, enabled=True, device='reference'):

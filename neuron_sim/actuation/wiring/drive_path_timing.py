@@ -39,7 +39,7 @@ def state(constants):
             ('target_qacc', ('nv',), 'real'), ('qfrc_inverse', ('nv',), 'real'))
 
 
-def check(model, constants):
+def check(model, constants, nenv=None):
     from neuron_sim.errors import OptionsError
 
     dofs, actuators = (np.asarray(constants[name]) for name in ('dofs', 'actuators'))
@@ -53,10 +53,13 @@ def check(model, constants):
         raise OptionsError(f"actuation Options.inserts: drive_path_timing command is one of {', '.join(COMMANDS)}")
     # what the reference refuses at the step, refused here for every device (the kernel does not check them)
     name = 'drive_path_timing'
+    # each constant broadcasts to (nenv, nv), as the reference and the kernel's launch broadcast it
+    shape = (model.nv,)
     for low, high in (('velocity_min', 'velocity_max'), ('force_min', 'force_max')):
-        chain.bracket(name, low, chain.values(name, low, constants[low]), high, chain.values(name, high, constants[high]))
+        chain.bracket(name, low, chain.constant(name, low, constants[low], shape, env=nenv), high,
+                      chain.constant(name, high, constants[high], shape, env=nenv))
     if 'enabled' in constants:
-        chain.boolean(name, 'enabled', constants['enabled'])
+        chain.constant(name, 'enabled', chain.boolean(name, 'enabled', constants['enabled']), shape, env=nenv)
 
 
 @functools.cache

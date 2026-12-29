@@ -14,6 +14,7 @@ joules) report the step. Optional ``enabled`` is a scalar or one flag per actuat
 import numpy as np
 
 from neuron_sim import ops
+from neuron_sim.actuation.wiring import chain
 from neuron_sim.actuation.wiring.motor_current import timestep
 
 STAGE = 'force'
@@ -30,7 +31,18 @@ def state(constants):
             ('unmet', (groups,), 'real'), ('rejected', (groups,), 'real'))
 
 
-def check(model, constants):
+def _supply(name, key, value, live, nenv, *, positive=False):
+    """Supply constant ``key``: scalar, per group or with an environment axis, finite and nonnegative (``positive``:
+    above zero) in float32 on the groups ``live`` marks; the reference pads the others before it checks them."""
+    try:
+        array = np.asarray(value, dtype=np.float64)
+    except (TypeError, ValueError):
+        chain.refuse(name, f'constant {key} must be a float or float array, got {value!r}')
+    chain.constant(name, key, np.zeros(array.shape), live.shape, env=nenv)  # its shape only
+    return chain.values(name, key, np.where(live, array, 1), nonnegative=True, positive=positive)
+
+
+def check(model, constants, nenv=None, dtype=None):
     from neuron_sim.errors import OptionsError
 
     group = np.asarray(constants['group_id'])
@@ -42,6 +54,17 @@ def check(model, constants):
         raise OptionsError('actuation Options.inserts: power_group_batch needs group_id as unique group identities or '
                            '-1, and '
                            'actuator_group as nu of those identities or -1')
+    # what the reference refuses at the step, refused here for every device (the kernel's bind refuses them too)
+    name, live = 'power_group_batch', group >= 0
+    supply = {key: _supply(name, key, constants[key], live, nenv, positive=key == 'open_voltage')
+              for key in CONSTANTS[2:]}
+    precision = np.float32 if dtype is None else dtype
+    chain.ordered(name, 'initial_energy', supply['initial_energy'].astype(precision), 'capacity',
+                  supply['capacity'].astype(precision))
+    for key in ('drive_efficiency', 'regen_efficiency'):
+        chain.fraction(name, key, constants.get(key, 1), (model.nu,), env=nenv)
+    enabled = np.shape(constants.get('enabled', True))
+    chain.constant(name, 'enabled', np.zeros(enabled), (model.nu,), env=nenv)  # its shape only
 
 
 def apply(m, d, ctrl, force, state, *, group_id, actuator_group, initial_energy, capacity, open_voltage,

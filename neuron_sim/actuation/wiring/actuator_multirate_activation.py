@@ -38,7 +38,7 @@ def state(constants):
             ('started', (1,), 'bool'))
 
 
-def check(model, constants):
+def check(model, constants, nenv=None):
     from neuron_sim.errors import OptionsError
 
     chain.activation_slots(model, 'actuator_multirate_activation')
@@ -51,6 +51,27 @@ def check(model, constants):
     if ticks.ndim or ticks.dtype.kind not in 'iu' or ticks < 1:
         raise OptionsError('actuation Options.drive: actuator_multirate_activation needs step_ticks, a positive '
                            'integer')
+    # what the reference refuses at the step, refused here for every device (the kernel's bind refuses them too,
+    # with another message): period and phase nonnegative integer ticks broadcasting to (nenv, nu) with phase below
+    # period; gain, bias and the response pair finite and scalar or per actuator, tau_rise, tau_release and damping
+    # nonnegative, omega positive
+    name, nu = 'actuator_multirate_activation', model.nu
+    period, phase = (chain.integer(name, key, constants[key], (nu,), minimum=0, maximum=np.iinfo(np.int64).max,
+                                   env=nenv).astype(np.int64) for key in ('period', 'phase'))
+    try:
+        phase, period = np.broadcast_arrays(phase, period)
+    except ValueError:
+        chain.refuse(name, 'constants period and phase do not broadcast together (environment axes of different '
+                           'lengths)')
+    late = phase >= period
+    if late.any():
+        chain.refuse(name, f'constant phase must be below period, got phase={phase[late][0]}, '
+                           f'period={period[late][0]}')
+    for key in ('gain', 'bias'):
+        chain.constant(name, key, constants[key], (nu,), env=False)
+    for key in sorted(given):
+        chain.constant(name, key, constants[key], (nu,), env=False, positive=key == 'omega',
+                       nonnegative=key != 'omega')
 
 
 def apply(m, d, ctrl, force, state, *, period, phase, step_ticks, gain, bias, device='reference', **response):

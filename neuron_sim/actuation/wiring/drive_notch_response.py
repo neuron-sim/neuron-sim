@@ -76,6 +76,13 @@ def check(model, constants, nenv=None):
     # what the reference refuses at the step, refused here for every device (the kernel does not check them)
     if 'enabled' in constants:
         chain.boolean(name, 'enabled', constants['enabled'])
+        # what the reference refuses at the step (reference.py:56), refused here for every device: the mask is
+        # scalar, per actuator or per environment and actuator, exactly (the kernel's launch broadcasts it)
+        shape = np.shape(constants['enabled'])
+        if shape not in ((), (nu,)) and not (len(shape) == 2 and shape[1] == nu and nenv in (None, shape[0])):
+            rows = 'nenv' if nenv is None else nenv
+            chain.refuse(name, f'constant enabled must be a scalar, (nu,) = ({nu},) or ({rows}, {nu}), got shape '
+                               f'{shape}')
     timestep = float(model.opt.timestep)
     for key in ('center_hz', 'bandwidth_hz'):
         shape = np.shape(constants[key])

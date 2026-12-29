@@ -14,7 +14,7 @@ force). ``mass_response`` must be exactly symmetric.
 import numpy as np
 
 from neuron_sim import ops
-from neuron_sim.actuation.wiring import pd_law
+from neuron_sim.actuation.wiring import chain, pd_law
 
 READS = ('xpos', 'cdof', 'subtree_com')
 WRITES = ('qfrc_actuator',)
@@ -32,7 +32,7 @@ def state(constants):
             ('unlimited_force', ('nv',), 'real'), ('force', ('nv',), 'real'))
 
 
-def check(model, constants):
+def check(model, constants, nenv=None):
     from neuron_sim.errors import OptionsError
 
     pd_law.check_body(model, 'pd_target_fusion', constants)
@@ -40,6 +40,11 @@ def check(model, constants):
     if sources.ndim or sources.dtype.kind not in 'iu' or sources < 1:
         raise OptionsError('actuation Options.pd_law: pd_law pd_target_fusion needs sources, a positive number of '
                            'target estimates')
+    # what the reference refuses at the step, refused here for every device (pd_target_fusion/reference.py:62,69)
+    name = 'pd_target_fusion'
+    low, high = (chain.constant(name, key, constants.get(key, default), (model.nv,), infinite=sign, env=nenv)
+                 for key, default, sign in (('force_min', -np.inf, '-'), ('force_max', np.inf, '+')))
+    chain.bracket(name, 'force_min', low, 'force_max', high, feasible=True)
 
 
 def apply(m, d, state, *, body, sources, device='reference', **optional):

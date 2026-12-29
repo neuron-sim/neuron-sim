@@ -20,6 +20,7 @@ import numpy as np
 
 from neuron_sim import ops
 from neuron_sim.actuation.wiring import pd_law
+from neuron_sim.actuation.wiring.implicit_pd_coupled import check_bounds
 from neuron_sim.primitives.support.static import mass_indices
 from neuron_sim.types import JointType
 
@@ -46,11 +47,14 @@ def state(constants):
             ('valid', (_count, 3), 'bool'))
 
 
-def check(model, constants):
+def check(model, constants, nenv=None):
     from neuron_sim.errors import OptionsError
 
     if not _count(model):
         raise OptionsError('actuation Options.pd_law: pd_law implicit_pd_ball needs a model with a ball joint')
+    # what the reference refuses at the step, refused here for every device (one message; the device build's
+    # ``_bounds`` refuses an unordered pair too, and any shape but a scalar or one value per axis)
+    check_bounds('implicit_pd_ball', constants, (3,), nenv)
 
 
 def apply(m, d, state, **optional):

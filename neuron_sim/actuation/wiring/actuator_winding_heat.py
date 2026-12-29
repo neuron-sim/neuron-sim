@@ -15,6 +15,7 @@ and ``_bad``.
 import numpy as np
 
 from neuron_sim import ops
+from neuron_sim.actuation.wiring import chain
 from neuron_sim.actuation.wiring.motor_current import timestep
 
 STAGE = 'force'
@@ -31,7 +32,7 @@ def state(constants):
             ('current_limit', shape, 'real'), ('copper_loss', shape, 'real'), ('bad', (1,), 'bool'))
 
 
-def check(model, constants):
+def check(model, constants, nenv=None):
     from neuron_sim.errors import OptionsError
 
     windings = np.asarray(constants['windings'])
@@ -40,6 +41,26 @@ def check(model, constants):
         raise OptionsError('actuation Options.inserts: actuator_winding_heat needs windings as a (drives, width) '
                            'array of '
                            'distinct actuator indices')
+    # what the reference refuses at the step, refused here for every device (the kernel's bind refuses it too):
+    # the thermal parameters and current_limit finite, broadcasting to (nenv, drives, width); capacity positive,
+    # conductance, resistance and current_limit nonnegative, onset below cutoff; coupling (..., width, width)
+    # symmetric, finite, nonnegative with zero diagonal; inductance (..., width, width) blocks
+    name, shape, width = 'actuator_winding_heat', windings.shape, windings.shape[1]
+    rules = {'capacity': dict(positive=True), 'conductance': dict(nonnegative=True),
+             'resistance': dict(nonnegative=True), 'current_limit': dict(nonnegative=True)}
+    for key in ('resistance', 'reference_temperature', 'temperature_coeff', 'capacity', 'ambient', 'conductance',
+                'onset', 'cutoff', 'current_limit'):
+        chain.constant(name, key, constants[key], shape, env=nenv, **rules.get(key, {}))
+    chain.ordered(name, 'onset', constants['onset'], 'cutoff', constants['cutoff'], strict=True)
+    for key in ('coupling', 'inductance'):
+        if np.shape(constants[key])[-2:] != (width, width):
+            chain.refuse(name, f'constant {key} must end in square ({width}, {width}) blocks, got shape '
+                               f'{np.shape(constants[key])}')
+    links = chain.constant(name, 'coupling', constants['coupling'], (*shape, width), env=nenv).astype(np.float32)
+    if (np.any(links < 0) or np.any(links.diagonal(axis1=-2, axis2=-1))
+            or not np.array_equal(links, links.swapaxes(-2, -1))):
+        chain.refuse(name, f'constant coupling must be symmetric and nonnegative with a zero diagonal, got '
+                           f'{constants["coupling"]!r}')
 
 
 def apply(m, d, ctrl, force, state, *, windings, resistance, inductance, emf_constant, torque_constant,

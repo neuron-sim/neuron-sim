@@ -13,9 +13,12 @@ Without the NKI toolchain (``nki`` cannot be imported) no kernel can be built, s
 check is skipped and the options attach, as every Sim on ``"simulator"`` does without the toolchain; its first step
 raises ``ops.ToolchainMissing`` with the install command, before any kernel build (``Sim`` documents it).
 
-cpu runs the NumPy references on whole frames and has no such limit; the check is skipped there. The environment_light
-term's mip chain and material_layer_blend's weight texture are not checked here (their tables are small next to
-these, and the step's build still refuses them).
+The environment_light term's mip chain (``levels``, which its kernel form environment_lighting keeps packed in every
+partition) and material_layer_blend's ``weight_texture`` (``Options.layers``) are checked the same way:
+:func:`check_term` when the term's constants are checked (``Sim.attach`` and ``Sim.configure``), :func:`check` with
+the other tables.
+
+cpu runs the NumPy references on whole frames and has no such limit; the check is skipped there.
 """
 
 import numpy as np
@@ -23,7 +26,7 @@ import numpy as np
 from neuron_sim import ops
 from neuron_sim.render.wiring import tiles
 
-__all__ = ['check']
+__all__ = ['check', 'check_term']
 
 _F32 = np.float32
 
@@ -108,6 +111,27 @@ def _decals(chosen):
           chosen['constants'].astype(_F32))
 
 
+def _layers(chosen):
+    """material_layer_blend keeps ``weight_texture`` in every partition; per-geom ``weights`` are per pixel."""
+    if 'weight_texture' not in chosen:
+        return
+    t = _tile()
+    shape = t['valid'].shape
+    count = chosen['rgb'].shape[1]
+    triples = np.zeros((*shape, count, 3), _F32)
+    _fits('material_layer_blend', 'render Options.layers: weight_texture', triples, np.zeros((*shape, count), _F32),
+          triples, chosen['weight_texture'].astype(_F32), np.ones((*shape, count), bool), t['vector'], t['vector'],
+          t['normal'], t['valid'], uv=t['uv'])
+
+
+def _environment(levels):
+    """environment_lighting keeps the packed mip chain ``levels`` in every partition (as the term passes it)."""
+    t = _tile()
+    _fits('environment_lighting', 'render Options.terms: environment_light levels', t['normal'], t['vector'],
+          t['valid'], t['vector'], t['scalar'], t['scalar'], np.eye(3, dtype=_F32)[None],
+          tuple(np.asarray(level) for level in levels))
+
+
 def _toolchain():
     """True when the kernel runtime imports; False when a package of the NKI toolchain is missing (any other missing
     module raises)."""
@@ -135,3 +159,19 @@ def check(chosen, device):
         _profiles(chosen['light_profiles'])
     if chosen.get('decals') is not None:
         _decals(chosen['decals'])
+    if chosen.get('layers') is not None:
+        _layers(chosen['layers'])
+
+
+# the render terms whose constants hold a table a kernel keeps in every partition, and its check
+_TERMS = {'environment_light': lambda constants: _environment(constants['levels'])}
+
+
+def check_term(name, constants, device):
+    """Build, for one tile, the kernel of the term ``name`` with the table among its ``constants`` (the
+    environment_light mip chain) on ``device`` ``'sim'`` or ``'trn'``; raise
+    :class:`~neuron_sim.runtime.conv.CapacityError` when it does not fit one partition with its tile. Nothing for
+    another term, on ``'reference'``, nor without the NKI toolchain, as :func:`check`."""
+    if name not in _TERMS or device not in ('sim', 'trn') or not _toolchain():
+        return
+    _TERMS[name](constants)

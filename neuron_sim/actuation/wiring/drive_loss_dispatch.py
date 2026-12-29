@@ -17,6 +17,7 @@ import types
 import numpy as np
 
 from neuron_sim import ops
+from neuron_sim.actuation.wiring import chain
 
 STAGE = 'force'
 READS = ()
@@ -29,13 +30,45 @@ def state(constants):
             ('loss', (1,), 'real'), ('unmet', (1,), 'real'))
 
 
-def check(model, constants):
+def check(model, constants, nenv=None, dtype=None):
     from neuron_sim.errors import OptionsError
 
     actuator = constants['actuator']
     if not isinstance(actuator, (int, np.integer)) or isinstance(actuator, bool) or not 0 <= actuator < model.nu:
         raise OptionsError('actuation Options.inserts: drive_loss_dispatch needs actuator, the index of the shaft '
                            'actuator')
+    # what the reference refuses at the step, refused here for every device (the kernel marks those environments
+    # invalid, so apply raises at the step there): real finite tables of matching (drives, knots) shape, the knots
+    # strictly increasing through zero, the losses nonnegative and convex; limits, efficiencies and enabled
+    # broadcasting to (nenv, drives); lower <= 0 <= upper inside the table; efficiencies in (0, 1]. The table
+    # comparisons are made in the Sim precision, as the reference makes them (float32 when dtype is not given).
+    name, dtype = 'drive_loss_dispatch', np.float32 if dtype is None else dtype
+    for key in ('torque_knots', 'loss_knots', 'lower', 'upper', 'drive_efficiency', 'regen_efficiency'):
+        if np.asarray(constants[key]).dtype.kind not in 'fiu':
+            chain.refuse(name, f'constant {key} must be real, got dtype {np.asarray(constants[key]).dtype}')
+    knots = chain.values(name, 'torque_knots', constants['torque_knots'])
+    if knots.ndim != 2 or knots.shape[1] < 2 or np.shape(constants['loss_knots']) != knots.shape:
+        chain.refuse(name, f'constants torque_knots and loss_knots must be (drives, knots) tables of one shape with '
+                           f'at least two knots, got shapes {knots.shape} and {np.shape(constants["loss_knots"])}')
+    losses = chain.values(name, 'loss_knots', constants['loss_knots'])
+    knots, losses = knots.astype(dtype), losses.astype(dtype)
+    width = np.diff(knots)
+    if np.any(width <= 0) or not (knots == 0).any(axis=1).all():
+        chain.refuse(name, 'constant torque_knots must increase strictly along each row and include zero')
+    if np.any(losses < 0):
+        chain.refuse(name, f'constant loss_knots must be nonnegative, got {losses[losses < 0].flat[0]!r}')
+    with np.errstate(all='ignore'):
+        if np.any(np.diff(np.diff(losses) / width) < 0):
+            chain.refuse(name, 'constant loss_knots must be convex in torque along each row')
+    drives = (len(knots),)
+    low, high = (chain.constant(name, key, constants[key], drives, env=nenv).astype(dtype)
+                 for key in ('lower', 'upper'))
+    chain.bracket(name, 'lower', low, 'upper', high, zero=True)
+    chain.ordered(name, 'torque_knots[:, 0]', knots[:, 0], 'lower', low)
+    chain.ordered(name, 'upper', high, 'torque_knots[:, -1]', knots[:, -1])
+    for key in ('drive_efficiency', 'regen_efficiency'):
+        chain.fraction(name, key, constants[key], drives, env=nenv)
+    chain.constant(name, 'enabled', np.asarray(constants.get('enabled', True), dtype=bool), drives, env=nenv)
 
 
 @functools.cache

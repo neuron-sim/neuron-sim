@@ -344,6 +344,25 @@ release is made.
   every device; they now run on the Sim's device. Checked on the simulator (`tests/pbd/wiring/test_wiring_on_device.py`,
   `tests/cable/wiring/test_wiring_on_device.py`); the chip rerun files have not run.
   `docs/design/wiring-audit-pbd-cable.md` lists every call site.
+- `GymStep.step` after a restore (`sim.restore`, `sim.set_state`, `sim.fork`, `ns.load` or an episode checkpoint)
+  stepped a free cable with the batch controls of the saved state on `"simulator"`: the bind the step makes first
+  landed on the live Sim, not on the copy that stepped. The binds now happen on the live Sim before the copy, so
+  `GymStep.step` steps as `sim.step` does, bit for bit, on the simulator and (launches in the NKI simulator) on
+  trainium; `tests/chip/envs/test_gym_step_restore_bind.py` has not run on a chip yet. A refused action is now
+  refused before those binds, with the message of `sim.write`, on every device.
+- The `environment_light` mip chain (`levels`) and the `weight_texture` of `ns.render.Options(layers=...)` are
+  checked against on-chip memory when the options are attached (the mip chain also in `sim.configure`), on
+  `"simulator"` and `"trainium"`, with `CapacityError` naming the option and the bytes the kernel build needs, as
+  the other render tables are. Before, they were found too big at the first step. Checked on the simulator and the
+  simulated trainium; `tests/chip/render/test_table_capacity.py` has not run on a chip yet.
+- `ns.cable.Options(transport="material")` refuses a feed value (`density`, `velocity`, `marker`, `scalar` of
+  `parameters["cable_material_transport"]`) that does not broadcast to one per end when the options are attached.
+  Before, it attached and the bind before the second step raised numpy's broadcast error.
+- 80 more actuation inserts, drive laws and PD laws check their constants at attach (shapes, ranges, ordered limits,
+  integer and boolean masks) and refuse a bad one with `ns.errors.OptionsError` naming the member and the constant,
+  on every device. Before, the cpu reference and the simulator or trainium kernel refused them at the first step,
+  each with its own message (or only the reference did). `docs/design/wiring-audit-actuation.md` lists the few
+  rules that stay at the step.
 
 ## [0.1.0] - 2026-12-28
 

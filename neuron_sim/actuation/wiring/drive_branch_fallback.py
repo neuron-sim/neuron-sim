@@ -14,6 +14,7 @@ torque, per axis) report the step.
 import numpy as np
 
 from neuron_sim import ops
+from neuron_sim.actuation.wiring import chain
 
 STAGE = 'force'
 READS = ()
@@ -33,7 +34,7 @@ def state(constants):
             ('branch_torque', (axes, branches), 'real'), ('unmet', (axes,), 'real'))
 
 
-def check(model, constants):
+def check(model, constants, nenv=None):
     from neuron_sim.errors import OptionsError
 
     branches = constants['branches']
@@ -47,6 +48,15 @@ def check(model, constants):
                 or np.unique(index).size != index.size):
             raise OptionsError('actuation Options.inserts: drive_branch_fallback needs actuators as distinct actuator '
                                'indices')
+    # what the reference refuses at the step, refused here for every device (the kernel's frame refuses them too)
+    name = 'drive_branch_fallback'
+    shape = (model.nu if actuators is None else len(np.asarray(actuators)), int(branches))
+    for key in ('positive_capacity', 'negative_capacity', 'weight'):
+        chain.constant(name, key, constants[key], shape, nonnegative=True, env=nenv)
+    step = chain.constant(name, 'recovery_step', constants.get('recovery_step', 1.), shape, nonnegative=True, env=nenv)
+    above = step.astype(np.float32) > 1
+    if np.any(above):
+        chain.refuse(name, f'constant recovery_step must lie in [0, 1], got {step[above].flat[0]!r}')
 
 
 def apply(m, d, ctrl, force, state, *, branches, positive_capacity, negative_capacity, weight, actuators=None,

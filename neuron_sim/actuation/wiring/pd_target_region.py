@@ -12,8 +12,10 @@ them before the first step), and per environment ``_kp`` and ``_kd``. State
 negative when pushing) and ``_force`` (its joint force).
 """
 
+import numpy as np
+
 from neuron_sim import ops
-from neuron_sim.actuation.wiring import pd_law
+from neuron_sim.actuation.wiring import chain, pd_law
 
 READS = ('xpos', 'cdof', 'subtree_com')
 WRITES = ('qfrc_actuator',)
@@ -29,8 +31,13 @@ def state(constants):
             ('outside', (1,), 'bool'), ('feedback', (1,), 'real'), ('force', ('nv',), 'real'))
 
 
-def check(model, constants):
+def check(model, constants, nenv=None):
     pd_law.check_body(model, 'pd_target_region', constants)
+    # what the reference refuses at the step, refused here for every device (pd_target_region/reference.py:70,73)
+    name = 'pd_target_region'
+    low, high = (chain.constant(name, key, constants.get(key, default), (model.nv,), infinite='+-', env=nenv)
+                 for key, default in (('force_min', -np.inf), ('force_max', np.inf)))
+    chain.bracket(name, 'force_min', low, 'force_max', high)
 
 
 def apply(m, d, state, *, body, device='reference', **optional):

@@ -509,9 +509,10 @@ bytes per partition):
   and fewer in practice. Larger textures raise `CapacityError` (a `ValueError`); use smaller images or the
   reference device. The examples use 32 x 32 textures.
 - The environment table must fit too. Lower `PathEnvironment.texels` when it raises `CapacityError`.
-- The tables of `ns.render.Options` (`light_profiles`, `decals`, `texture_tables`) are kept in every partition
-  next to a tile of pixels. One that does not fit raises `CapacityError` when the options are attached, with
-  the bytes the kernel build needs. Without the NKI toolchain the options attach unchecked, and the first step
+- The tables of `ns.render.Options` (`light_profiles`, `decals`, `texture_tables`, the `weight_texture` of
+  `layers`) and the mip chain `levels` of the `environment_light` term are kept in every partition next to a tile
+  of pixels. One that does not fit raises `CapacityError` when the options are attached (the mip chain also in
+  `sim.configure`), with the bytes the kernel build needs. Without the NKI toolchain the options attach unchecked, and the first step
   raises `ns.ops.ToolchainMissing`.
 - The primitive table (planes, spheres, capsules, ellipsoids, cylinders, boxes) is held whole in on-chip
   memory: a scene with many hundreds of primitive geoms raises `CapacityError`.

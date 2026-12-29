@@ -26,13 +26,43 @@ def state(constants):
     return (('queue', (capacity, 'nu'), 'real'), ('cursor', (1,), 'int'), ('bad', (1,), 'bool'))
 
 
-def check(model, constants):
+def check(model, constants, nenv=None):
     from neuron_sim.errors import OptionsError
 
     capacity = np.asarray(constants['capacity'])
     if capacity.ndim or capacity.dtype.kind not in 'iu' or capacity < 1:
         raise OptionsError('actuation Options.drive: action_delay_batch needs capacity, a positive integer')
     chain.standard_actuators(model, 'action_delay_batch')
+    # what the reference refuses at the step, refused here for every device (the kernel's bind refuses them too,
+    # with another message): delay an integer ring index below capacity, scalar or per environment; gain and bias
+    # broadcasting to (nenv, nu) (any value: a bad one zeros the environment); disabled a (nu,) or (nenv, nu)
+    # boolean mask
+    name = 'action_delay_batch'
+    chain.integer(name, 'delay', constants['delay'], (), minimum=0, maximum=int(capacity) - 1, env=nenv)
+    for key, default in (('gain', 1), ('bias', 0)):
+        _broadcasts(name, key, constants.get(key, default), (model.nu,), nenv)
+    disabled = constants.get('disabled')
+    if disabled is not None:
+        shape = np.shape(disabled)
+        if shape != (model.nu,) and not (len(shape) == 2 and shape[1] == model.nu and nenv in (None, shape[0])):
+            chain.refuse(name, f'constant disabled must be a ({model.nu},) or (nenv, {model.nu}) mask, got shape '
+                               f'{np.shape(disabled)}')
+        chain.boolean(name, 'disabled', disabled)
+
+
+def _broadcasts(name, key, value, shape, nenv):
+    """Refuse a constant ``key`` whose shape does not broadcast to ``shape`` with an optional leading environment
+    axis (of length ``nenv`` or 1 when ``nenv`` is given); its values are not checked."""
+    given = np.shape(value)
+    core = given[1:] if len(given) == len(shape) + 1 else given
+    try:
+        fits = len(core) <= len(shape) and np.broadcast_shapes(core, shape) == tuple(shape)
+    except ValueError:
+        fits = False
+    if len(given) == len(shape) + 1 and nenv is not None and given[0] not in (1, nenv):
+        fits = False
+    if not fits:
+        chain.refuse(name, f'constant {key} must be a scalar or broadcast to (nenv, {shape[-1]}), got shape {given}')
 
 
 def transmit(m, d, force, *, device='reference', **constants):

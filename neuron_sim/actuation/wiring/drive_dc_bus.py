@@ -48,6 +48,9 @@ def check(model, constants, nenv=None):
         chain.constant(name, key, constants[key], groups, nonnegative=True, env=nenv)
     for key in ('drive_efficiency', 'regen_efficiency'):
         chain.fraction(name, key, constants.get(key, 1.), (model.nu,), env=nenv)
+    # what the reference refuses at the step, refused here for every device (the kernel's bind refuses it too):
+    # an enabled mask that does not broadcast to (nenv, nu)
+    chain.constant(name, 'enabled', np.asarray(constants.get('enabled', True), dtype=bool), (model.nu,), env=nenv)
 
 
 def apply(m, d, ctrl, force, state, *, group_slots, capacity, enabled=True, device='reference', **constants):

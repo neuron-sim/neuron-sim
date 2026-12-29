@@ -28,8 +28,45 @@ def state(constants):
     return (('loss', ('nu',), 'real'),)
 
 
-def check(model, constants):
-    chain.standard_actuators(model, 'drive_calibration_map')
+def check(model, constants, nenv=None):
+    name = 'drive_calibration_map'
+    chain.standard_actuators(model, name)
+    # what the reference refuses at the step, refused here for every device (the kernel's bind refuses them too):
+    # tables of maps (nmap, ns, nc) with at least two knots per axis, finite strictly increasing axes, samples
+    # not infinite (NaN marks a missing one) and losses nonnegative; map_id an integer naming a map where valid
+    speed_axis, command_axis = (chain.values(name, key, constants[key]) for key in ('speed_axis', 'command_axis'))
+    tables = []
+    for key in ('torque', 'loss'):
+        try:
+            tables.append(np.asarray(constants[key], dtype=np.float64))
+        except (TypeError, ValueError):
+            chain.refuse(name, f'constant {key} must be a float array, got {constants[key]!r}')
+    torque, loss = tables
+    if (torque.ndim != 3 or not torque.shape[0] or min(torque.shape[1:]) < 2 or loss.shape != torque.shape
+            or speed_axis.shape != torque.shape[:2] or command_axis.shape != torque.shape[::2]):
+        chain.refuse(name, 'needs torque and loss as (nmap, ns, nc) maps with speed_axis (nmap, ns) and command_axis '
+                           f'(nmap, nc), at least one map and two knots per axis, got shapes {torque.shape}, '
+                           f'{loss.shape}, {speed_axis.shape}, {command_axis.shape}')
+    for key, axis in (('speed_axis', speed_axis), ('command_axis', command_axis)):
+        chain.increasing(name, key, axis)
+    for key, table in (('torque', torque), ('loss', loss)):
+        with np.errstate(over='ignore'):
+            if np.isinf(table.astype(np.float32)).any():
+                chain.refuse(name, f'constant {key} must not be infinite in float32 (NaN marks a missing sample)')
+    if np.any(loss < 0):
+        chain.refuse(name, f'constant loss must be nonnegative, got {loss[loss < 0].flat[0]!r}')
+    map_id = chain.integer(name, 'map_id', constants['map_id'], (model.nu,), env=nenv)
+    valid = np.asarray(constants.get('valid', True), dtype=bool)
+    chain.constant(name, 'valid', valid, (model.nu,), env=nenv)
+    try:
+        map_id, valid = np.broadcast_arrays(map_id, valid)
+    except ValueError:
+        chain.refuse(name, 'constants map_id and valid do not broadcast together (environment axes of different '
+                           'lengths)')
+    outside = valid & ((map_id < 0) | (map_id >= len(torque)))
+    if np.any(outside):
+        chain.refuse(name, f'constant map_id must name a map (0 .. {len(torque) - 1}) where valid, got '
+                           f'{map_id[outside].flat[0]!r}')
 
 
 def apply(m, d, ctrl, force, state, *, map_id, speed_axis, command_axis, torque, loss, valid=True, device='reference'):

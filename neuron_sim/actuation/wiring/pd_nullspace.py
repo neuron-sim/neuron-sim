@@ -15,7 +15,7 @@ clip) and ``_force`` (its submitted joint force).
 import numpy as np
 
 from neuron_sim import ops
-from neuron_sim.actuation.wiring import pd_law
+from neuron_sim.actuation.wiring import chain, pd_law
 
 READS = ('M', 'qpos', 'xpos', 'cdof', 'subtree_com')
 WRITES = ('qfrc_actuator',)
@@ -35,6 +35,9 @@ def state(constants):
 def check(model, constants):
     pd_law.joint_space(model, 'pd_nullspace')
     pd_law.check_body_list(model, 'pd_nullspace', constants['bodies'])
+    # what the reference refuses at the step, refused here for every device (the kernel's bind also refuses them)
+    chain.ordered('pd_nullspace', 'force_min', constants.get('force_min', -np.inf), 'force_max',
+                  constants.get('force_max', np.inf))
 
 
 def apply(m, d, state, *, bodies, device='reference', **optional):

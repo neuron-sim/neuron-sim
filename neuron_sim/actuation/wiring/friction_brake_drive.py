@@ -40,7 +40,7 @@ def state(constants):
             ('heat', (brakes,), 'real'))
 
 
-def check(model, constants):
+def check(model, constants, nenv=None):
     from neuron_sim.errors import OptionsError
 
     shaft = np.asarray(constants['shaft_id'])
@@ -51,13 +51,16 @@ def check(model, constants):
                            'every shaft 0 .. max with a brake')
     # what the reference refuses at the step, refused here for every device (the kernel does not check them)
     name = 'friction_brake_drive'
-    chain.values(name, 'inertia', constants['inertia'], positive=True)
-    chain.values(name, 'capacity', constants['capacity'], positive=True)
+    # inertia broadcasts to (nenv, shafts), the others to (nenv, brakes), as the reference and the kernel's bind
+    # broadcast them
+    shafts, per_brake = (int(brakes.max()) + 1,), brakes.shape
+    chain.constant(name, 'inertia', constants['inertia'], shafts, positive=True, env=nenv)
+    chain.constant(name, 'capacity', constants['capacity'], per_brake, positive=True, env=nenv)
     for key in ('max_torque', 'conductance'):
-        chain.values(name, key, constants[key], nonnegative=True)
-    chain.values(name, 'ambient', constants['ambient'])
-    chain.ordered(name, 'onset', chain.values(name, 'onset', constants['onset']), 'cutoff',
-                  chain.values(name, 'cutoff', constants['cutoff']), strict=True)
+        chain.constant(name, key, constants[key], per_brake, nonnegative=True, env=nenv)
+    chain.constant(name, 'ambient', constants['ambient'], per_brake, env=nenv)
+    chain.ordered(name, 'onset', chain.constant(name, 'onset', constants['onset'], per_brake, env=nenv), 'cutoff',
+                  chain.constant(name, 'cutoff', constants['cutoff'], per_brake, env=nenv), strict=True)
 
 
 @functools.cache

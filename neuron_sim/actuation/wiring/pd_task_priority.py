@@ -17,7 +17,7 @@ level), ``_active`` (locked joints) and ``_force`` (its joint force).
 import numpy as np
 
 from neuron_sim import ops
-from neuron_sim.actuation.wiring import pd_law
+from neuron_sim.actuation.wiring import chain, pd_law
 
 READS = ('xpos', 'cdof', 'subtree_com')
 WRITES = ('qfrc_actuator',)
@@ -34,7 +34,7 @@ def state(constants):
             ('layer_active', (ntask, 'nv'), 'bool'), ('active', ('nv',), 'bool'), ('force', ('nv',), 'real'))
 
 
-def check(model, constants):
+def check(model, constants, nenv=None):
     from neuron_sim.errors import OptionsError
 
     bodies = pd_law.check_body_list(model, 'pd_task_priority', constants['bodies'])
@@ -42,6 +42,12 @@ def check(model, constants):
     if priority.dtype.kind not in 'iu' or priority.ndim > 1 or priority.size not in (1, 3 * bodies.size):
         raise OptionsError('actuation Options.pd_law: pd_law pd_task_priority needs integer priorities, one or one '
                            'per task coordinate')
+    # what the reference refuses at the step, refused here for every device (pd_task_priority/reference.py:112-124)
+    name = 'pd_task_priority'
+    chain.constant(name, 'weight', constants.get('weight', 1), (3 * bodies.size,), nonnegative=True, env=nenv)
+    low, high = (chain.constant(name, key, constants.get(key, default), (model.nv,), infinite=sign, env=nenv)
+                 for key, default, sign in (('force_min', -np.inf, '-'), ('force_max', np.inf, '+')))
+    chain.bracket(name, 'force_min', low, 'force_max', high, zero=True)
 
 
 def apply(m, d, state, *, bodies, priority, device='reference', **optional):
