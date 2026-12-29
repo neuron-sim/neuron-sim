@@ -72,7 +72,7 @@ def transmit(m, d, force, *, crank, rod, offset, branch, stroke, forcerange=None
     dtype = d.qpos.dtype
     moment = d.actuator_moment.copy()
     moment[:, out] = 0
-    force, qfrc = chain.actuation_transmit(m, d, force, moment)
+    force, qfrc = chain.actuation_transmit(m, d, force, moment, device=device)
     loaded = ops.run('drive_slider_crank', d.qpos[:, position], d.qvel[:, dof], force[:, out], crank, rod, offset,
                      branch, stroke, _forcerange(forcerange, dtype), dtype.type(m.opt.timestep), device=device)
     force[:, out] = loaded.actuator_force
@@ -97,7 +97,7 @@ def apply(m, d, ctrl, force, state, *, crank, rod, offset, branch, stroke, force
     length[:, out] = geometry.actuator_length
     velocity[:, out] = geometry.actuator_velocity
     moment[:, out] = 0
-    result = ops.run('actuation', m, d.replace(ctrl=ctrl, actuator_length=length, actuator_velocity=velocity,
+    result = chain.actuation_segment(m, d.replace(ctrl=ctrl, actuator_length=length, actuator_velocity=velocity,
                                                actuator_moment=moment), device=device)
     loaded = drive(angle, speed, result.actuator_force[:, out], crank, rod, offset, branch, stroke, forcerange,
                    timestep)

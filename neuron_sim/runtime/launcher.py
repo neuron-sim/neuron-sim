@@ -12,6 +12,7 @@ from math import prod
 from numbers import Integral
 from pathlib import Path
 from time import perf_counter
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -1199,68 +1200,57 @@ def _run_extension(model, data, step, frame, forward, ports):
         frame.clear()
 
 
-# ``_resident_steps`` marks an extension whose implementation runs on the host on trainium (``resident_host``)
-_HOST = 'host'
+# ``_resident_steps`` marks a host stage: an extension whose implementation runs on the host on trainium
+# (``plan.Implementation.host_trainium``)
+_HOST_STAGE = 'host stage'
 
 
-def _host_implementation(step):
-    """The implementation of extension ``step`` when it runs on the host on trainium (``resident_host``), else
-    None."""
+def _host_stage(step):
+    """True when extension ``step`` runs its host form between the resident launches on trainium
+    (``plan.Implementation.host_trainium``)."""
     implementation = getattr(step.extension, 'implementation', None)
-    if step.kind == 'extension' and implementation is not None and implementation.host and \
-            implementation.resident_host:
-        return implementation
-    return None
+    return step.kind == 'extension' and implementation is not None and implementation.host_trainium
 
 
-def _write_rows(data, name, values):
-    """Write all environment rows ``values`` of field ``name`` into the resident batch ``data``, one copy per
-    stored batch (the last batch padded with environment zero, as an upload lays it out)."""
-    from neuron_sim.runtime import device as _device
-    from neuron_sim.sim import Sim
-
-    size = _device.batch_envs(data, name)
-    view = Sim._buffers(data.recorder)
-    values = np.asarray(values, _device._physical_dtype(data.fields[name][1]))
-    if not values.size:
-        return
-    for index, start in enumerate(range(0, data.nenv, size)):
-        rows = values[start:start + size]
-        if len(rows) < size:
-            rows = np.concatenate((rows, np.broadcast_to(values[0], (size - len(rows), *values.shape[1:]))))
-        tensor = _device._input(data, name, index, data.recorder)
-        view.write(tensor=tensor, array=_device._rows(data, name, rows), offset=0)
-    data.written.add(name)
+def _wide_fields(model):
+    """The declared ``uint64`` state fields: stored on the device as two 32-bit words (:func:`resident_fields`)."""
+    return model.cache((plan.EXTENSION_KEY, 'wide fields'), lambda: frozenset(
+        spec.name for item in plan.declarations(model) for spec in getattr(item, 'state', ())
+        if spec.kind == 'uint64'))
 
 
-def _run_host_extension(model, data, step, forward):
-    """Run the host form of extension ``step`` (``Implementation.resident_host``) between the resident segments.
+def _run_host_stage(model, data, step, forward):
+    """Run a host stage (``plan.Implementation.host_trainium``) at its place in a trainium step.
 
-    The segment's read ports are copied from the resident batch, ``run`` computes on the host (launching the
-    kernels it uses as standalone operator launches on the NeuronCore) and every written port is written back
-    into the resident batch; with ``forward`` only the forward outputs, as on the other devices.
+    The stage's read ports are copied from the resident batch ``data`` as the step has left them so far
+    (``device.read_field``; a ``uint64`` state field from its two 32-bit words), ``run`` computes on the host (the
+    operators it calls launch their kernels on the NeuronCore as standalone launches), and every port it writes is
+    copied back into the resident batch (``device.write_field``) before the next segment of the step reads it. A
+    forward commits only the stage's forward outputs, as on the other devices.
     """
     global _last_run
-    from types import SimpleNamespace
-
     from neuron_sim.runtime import device as _device
 
     started = perf_counter()
     binding = step.extension.binding
-    implementation = step.extension.implementation
     stored = _stored(model, binding)
+    wide = _wide_fields(model)
     arrays = {}
     for name in dict.fromkeys(binding.reads + binding.writes):
         field = stored.get(name, name)
         if name in binding.reads:
-            arrays[field] = _device.read_field(data, field)
+            value = _device.read_field(data, field)
         else:
             shape, dtype = data.fields[field]
-            arrays[field] = np.zeros((data.nenv, *shape), dtype)
+            value = np.zeros((data.nenv, *shape), dtype)
+        if field in wide:
+            value = np.ascontiguousarray(value).view(np.uint64)[..., 0]
+        arrays[field] = value
     batch = _ports(model, SimpleNamespace(nenv=data.nenv, dtype=data.dtype, **arrays), binding)
-    result = implementation.run(model.cast(data.dtype), batch)
+    result = step.extension.implementation.run(model.cast(data.dtype), batch)
     for name, value in _outputs(data, batch, result, binding, forward=forward).items():
-        _write_rows(data, stored.get(name, name), value)
+        field = stored.get(name, name)
+        _device.write_field(data, field, _words(value) if field in wide else value)
     _last_run = dict(segment=binding.segment, device='trn', execution='host', nenv=data.nenv,
                      kernel=ops.label(binding.segment, 'host'))
     _record(_last_run, perf_counter() - started)
@@ -1324,14 +1314,8 @@ def _run_host_pass(model, data, step, frame):
     pool = data.spare.setdefault(('extension', binding), {})
     view = Sim._buffers(data.recorder)
     for name, value in _outputs(host, batch, result, binding, forward=False).items():
-        size = _device.batch_envs(data, name)
-        value = np.asarray(value, _device._physical_dtype(data.fields[name][1]))
         slots = list(pool.get(name) or [None] * len(data.tensors[name]))
-        for index, start in enumerate(range(0, data.nenv, size)):
-            rows = value[start:start + size]
-            if len(rows) < size:
-                rows = np.concatenate((rows, np.broadcast_to(value[0], (size - len(rows), *value.shape[1:]))))
-            rows = _device._rows(data, name, rows)
+        for index, rows in enumerate(_device.stored_batches(data, name, value)):
             if slots[index] is None:
                 slots[index] = _device._upload_local(data, rows, name, data.recorder)
             else:
@@ -1373,8 +1357,8 @@ def _resident_steps(model, data, steps):
     while index < len(steps):
         step = steps[index]
         index += 1
-        if _host_implementation(step) is not None:
-            resident[len(result)] = _HOST
+        if _host_stage(step):
+            resident[len(result)] = _HOST_STAGE
         elif step.kind in ('extension', 'render'):
             builder = required = None
             if step.render:
@@ -1792,8 +1776,8 @@ def run_plan(m: Model, d: Data, *, device, nstep=1) -> Data:
                 if (step.kind in ('segment', 'extension', 'render')
                         or (device == 'trn' and step.kind in ('copy', 'zero'))):
                     try:
-                        if device == 'trn' and resident.get(index) is _HOST:
-                            _run_host_extension(m, d, step, nstep == 0)
+                        if device == 'trn' and resident.get(index) is _HOST_STAGE:
+                            _run_host_stage(m, d, step, nstep == 0)
                         elif device == 'trn' and resident.get(index) is _HOST_PASS:
                             _run_host_pass(m, d, step, frame)
                         elif device == 'trn' and step.kind in ('extension', 'render'):

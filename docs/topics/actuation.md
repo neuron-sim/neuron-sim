@@ -184,13 +184,21 @@ runs the NKI kernels in the NKI simulator and `"trainium"` on a NeuronCore. See 
   `ns.ops.run("dual_chamber_drive", ..., device="trainium")`.
 - Every other kernel of the topic is verified on Trainium by name: `tests/chip/actuation/test_<operator>.py` runs
   the operator's simulator tests with every kernel launch on a NeuronCore (`tests/support/chip_rerun.py`), against
-  the same reference and tolerances. Their status is `"chip"`; inside a trainium step they are still refused, as
-  the next item says.
-- The drive laws of the drive chain, every `inserts` operator and every other `pd_law` run on the host, on
-  `"cpu"` and `"simulator"`. On `"simulator"` each one runs its operator's kernel from the host, between the
-  step's kernels (and the chain's standard `actuation` its segment kernel), never the NumPy reference; the
-  transmission of a replaced force (`transmit` of `actuation`) is still NumPy. On `"trainium"` attaching one
-  raises `NotImplementedError` naming it: the trainium step program does not include them.
+  the same reference and tolerances. Their status is `"chip"`; inside a trainium step they launch as the next
+  item says.
+- The drive laws of the drive chain, every `inserts` operator and every other `pd_law` run on the host, on every
+  device, at their place in the step: after `transmission` and `velocity`, before `acceleration`. On
+  `"simulator"` and `"trainium"` each one launches its operator's kernel from the host, never the NumPy
+  reference. The chain's standard `actuation` runs its segment kernel, and the transmission of a replaced force
+  runs the `transmit` kernel of `actuation` (also by name: `ns.ops.entry("actuation", "transmit", "transmit")`).
+  On `"trainium"` the step is a sequence of launches with the host between them: the chain or law reads its
+  fields from the resident batch, launches its kernels on the NeuronCore, and writes its outputs back before
+  `acceleration` runs. This path is verified with every launch in the NKI simulator
+  (`tests/actuation/wiring/test_on_trainium.py`); `tests/chip/actuation/test_on_trainium.py` has not run on a
+  chip yet.
+- The constants of the chain's members and of the PD laws are checked when the Options are attached, on every
+  device, and a bad one raises `ns.errors.OptionsError` naming the member and the constant. This includes the
+  ranges a member's kernel does not check itself (resistances, capacities, ordered limits).
 - The drive chain guards its control as ordinary actuation does: a row with a non-finite control, or a value
   above 1e10, gets zero control in every channel; the other rows run as given.
 - The drive chain and the host PD laws also keep a diverged environment to itself. When a member refuses
@@ -223,5 +231,6 @@ runs the NKI kernels in the NKI simulator and `"trainium"` on a NeuronCore. See 
   user, DC-motor or PID dynamics, gains or biases; SO3 gains, biases or transmissions; body and
   slider-crank transmissions; an actuator delay; a nonzero actuator armature; actuators with more than one
   control, output or activation.
-- Drive laws, inserts and PD laws other than `implicit_pd_ball` are refused on `"trainium"`.
+- On `"trainium"` the drive chain and the host PD laws copy their fields between the resident batch and the host
+  in every step.
 - An explicit channel's delay line holds at most 64 steps; an MLP drive has 1 to 32 hidden units.

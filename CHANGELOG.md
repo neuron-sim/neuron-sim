@@ -11,6 +11,13 @@ release is made.
 
 ### Changed
 
+- On `"trainium"` the drive laws and inserts of the actuation drive chain and the PD laws other than
+  `implicit_pd_ball` now attach (were refused because "the trainium step program does not include them"). They run
+  on the host between the step's launches, after `transmission` and `velocity`: they read the resident batch,
+  launch their operators' kernels on the NeuronCore and write back before `acceleration`. The transmission of a
+  replaced force (`transmit` of `actuation`) now has a kernel on `"simulator"` and `"trainium"`; it was NumPy.
+  Checked on trainium code whose launches run in the NKI simulator, bit for bit against the simulator over three
+  steps; `tests/chip/actuation/test_on_trainium.py` has not run on a chip yet.
 - The quick start (README, `docs/quickstart.md`) raises the hand 0.15 m above the ground with `world=False`;
   before, the ground plane cut through the fixed hand and every contact was the hand pressed into the ground.
 - A `max_contact_points` numeric in a file added with `Scene.add_robot` is now used: the scene takes it over
@@ -76,6 +83,10 @@ release is made.
   cable-rigid link with `slider` and every PBD `advance=` variant. The launcher now runs the plan and its kernels on
   the simulator; each agrees with cpu within 16 float32 eps of 1 + |value| (simulator only; the chip rerun files
   have not run).
+- 16 actuation inserts, drive laws and PD laws (`actuator_bus_network`, `drive_mutual_inductance`,
+  `pd_voltage_envelope`, ...) now refuse out-of-range constants (a negative resistance, unordered force limits, a
+  non-boolean mask) with `ns.errors.OptionsError` at attach on every device. Before, only the cpu reference refused
+  them at the first step, and the simulator kernels ran with them.
 - On `"simulator"` the actuation drive chain (`Options(drive=...)`, `Options(inserts=...)`) and the PD laws
   (`Options(pd_law=...)`) ran their operators' NumPy references on the host. Each of the 116 operators now runs its
   kernel there: `ops.run` on the Sim's device, or for the 21 port-only operators a kernel the wiring builds and

@@ -43,12 +43,12 @@ def apply(m, d, ctrl, force, state, *, engage, release, min_dwell, tau, gain, en
     act = d.act.copy()
     act[:, address] = result.act
     committed, load = chain.actuation_transmit(m, d, result.actuator_force, chain.masked_moment(d, enabled),
-                                           forcerange=True)
+                                           forcerange=True, device=device)
     committed = np.where(chain.channel_mask(d, enabled), committed, 0)
     return ({'act': act, 'actuator_force': committed, 'qfrc_actuator': load},
             {'mode': result.mode, 'elapsed': result.elapsed})
 
 
-def transmit(m, d, force, *, enabled=True, **constants):
+def transmit(m, d, force, *, enabled=True, device='reference', **constants):
     """The standard transmission of a force an insert returns; disabled relays add no joint load."""
-    return chain.actuation_transmit(m, d, force, chain.masked_moment(d, enabled))
+    return chain.actuation_transmit(m, d, force, chain.masked_moment(d, enabled), device=device)

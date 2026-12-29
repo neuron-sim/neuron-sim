@@ -75,7 +75,9 @@ def test_chip_row_is_reached_by_its_option_on_every_device(name):
     assert 'NotImplementedError' not in text and 'by name' not in text
 
 
-def test_only_pd_laws_with_a_device_build_run_on_trainium():
+def test_only_implicit_pd_ball_runs_as_its_own_device_kernel():
+    """Every other PD law runs on the host on every device, trainium included, and launches its operator's
+    kernel from there (tests/actuation/wiring/test_on_trainium.py)."""
     from neuron_sim.actuation.wiring import pd_law
 
     built = sorted(name for name, module in _PD_LAWS.items() if pd_law.has_device_build(module))

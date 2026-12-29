@@ -16,7 +16,7 @@ that does not start at rest. Further state: ``_measured_force``, ``_motor_torque
 import numpy as np
 
 from neuron_sim import ops
-from neuron_sim.actuation.wiring import pd_law
+from neuron_sim.actuation.wiring import chain, pd_law
 
 READS = ('M', 'qfrc_applied')
 WRITES = ('qfrc_actuator',)
@@ -41,6 +41,20 @@ def check(model, constants):
     if axis.ndim != 1 or not axis.size or axis.dtype.kind not in 'iu' or np.any((axis < 0) | (axis >= model.nv)):
         raise OptionsError('actuation Options.pd_law: pd_law pd_elastic_force needs axis, one degree of freedom index '
                            'per rotor')
+    # what the reference refuses at the step, refused here for every device (the kernel does not check them)
+    name = 'pd_elastic_force'
+    gear = chain.values(name, 'gear', constants['gear'])
+    if np.any(gear == 0):
+        chain.refuse(name, 'constant gear must be nonzero')
+    chain.values(name, 'rotor_inertia', constants['rotor_inertia'], positive=True)
+    for key in ('stiffness', 'damping'):
+        chain.values(name, key, constants[key], nonnegative=True)
+    for key in ('ki', 'backcalc'):
+        chain.values(name, key, constants.get(key, 0), nonnegative=True)
+    chain.bracket(name, 'torque_min', constants.get('torque_min', -np.inf), 'torque_max',
+                  constants.get('torque_max', np.inf))
+    chain.bracket(name, 'integral_min', constants.get('integral_min', -np.inf), 'integral_max',
+                  constants.get('integral_max', np.inf), zero=True)
 
 
 def apply(m, d, state, *, axis, gear, rotor_inertia, stiffness, damping, device='reference', **optional):

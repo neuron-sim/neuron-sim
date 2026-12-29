@@ -15,6 +15,7 @@ import types
 import numpy as np
 
 from neuron_sim import ops
+from neuron_sim.actuation.wiring import chain
 
 STAGE = 'force'
 READS = ()
@@ -42,6 +43,25 @@ def check(model, constants):
             or np.unique(actuators).size != actuators.size or np.any((actuators < 0) | (actuators >= model.nu))):
         raise OptionsError('actuation Options.inserts: actuator_bus_network needs one distinct actuator index per '
                            'drive node')
+    # what the reference refuses at the step, refused here for every device (the kernel does not check them)
+    name = 'actuator_bus_network'
+    nnode = chain.count(name, 'nnode', constants['nnode'])
+    chain.count(name, 'iterations', constants.get('iterations', 8))
+    sources, lines, drives = (np.asarray(constants[key]) for key in ('source_node', 'line_nodes', 'actuator_node'))
+    if sources.ndim != 1 or not sources.size or np.unique(sources).size != sources.size:
+        chain.refuse(name, 'needs source_node, a nonempty vector of distinct node indices')
+    if lines.ndim != 2 or lines.shape[1] != 2 or drives.ndim != 1:
+        chain.refuse(name, 'needs line_nodes as (lines, 2) endpoint pairs and actuator_node as a vector')
+    for key, nodes in (('source_node', sources), ('line_nodes', lines), ('actuator_node', drives)):
+        if nodes.dtype.kind not in 'iu' or np.any((nodes < 0) | (nodes >= nnode)):
+            chain.refuse(name, f'constant {key} must hold integer node indices in [0, nnode) = [0, {nnode})')
+    chain.values(name, 'source_voltage', constants['source_voltage'], positive=True)
+    chain.values(name, 'line_resistance', constants['line_resistance'], positive=True)
+    chain.values(name, 'actuator_resistance', constants['actuator_resistance'], positive=True)
+    chain.values(name, 'current_limit', constants['current_limit'], nonnegative=True)
+    chain.values(name, 'torque_constant', constants['torque_constant'])
+    if 'line_enabled' in constants:
+        chain.boolean(name, 'line_enabled', constants['line_enabled'])
 
 
 @functools.cache

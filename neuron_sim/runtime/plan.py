@@ -95,11 +95,13 @@ class Implementation:
     ``run(model, data)`` is the host form, ``build`` and ``build_resident`` the device forms. With
     ``host=True`` a step on device ``"simulator"`` calls ``run`` on the host for this segment (the
     record says ``execution="host"``) instead of building a kernel; device ``"trainium"`` still needs
-    ``build`` or ``build_resident``, unless ``resident_host=True`` too: then a step on trainium calls ``run``
-    on the host between the resident segments, on the segment's ports read from the resident batch, and
-    writes the outputs back into it (``launcher._run_host_extension``); the kernels ``run`` launches go to
-    the NeuronCore as standalone operator launches. ``run`` is called with the model and the batch only: a
-    step extension never calls forward.
+    ``build`` or ``build_resident``, unless ``host_trainium=True`` too: then a trainium step runs ``run`` on
+    the host at the segment's place in the step, between the resident launches (``launcher._run_host_stage``).
+    Its ports are copied from the resident batch as the step has left them so far (a ``uint64`` state field
+    from its two 32-bit words), and the fields it writes are copied back into the resident batch
+    (``device.write_field``) before the next segment reads them; the operators ``run`` calls launch their
+    kernels on the NeuronCore as standalone launches. ``host_trainium`` needs ``host``. ``run`` is called
+    with the model and the batch only: a step extension never calls forward.
     """
 
     binding: Binding
@@ -108,7 +110,11 @@ class Implementation:
     build_resident: Callable | None = None
     simulate_config: str | None = None
     host: bool = False
-    resident_host: bool = False
+    host_trainium: bool = False
+
+    def __post_init__(self):
+        if self.host_trainium and not self.host:
+            raise ValueError(f'{self.binding.segment}: Implementation(host_trainium=True) needs host=True')
 
     @property
     def BINDING(self):

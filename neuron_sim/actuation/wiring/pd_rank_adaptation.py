@@ -16,7 +16,7 @@ The rank is stored as a 32-bit integer.
 import numpy as np
 
 from neuron_sim import ops
-from neuron_sim.actuation.wiring import pd_law
+from neuron_sim.actuation.wiring import chain, pd_law
 
 READS = ('M', 'xpos', 'cdof', 'subtree_com')
 WRITES = ('qfrc_actuator',)
@@ -40,6 +40,17 @@ def state(constants):
 
 def check(model, constants):
     pd_law.check_body_list(model, 'pd_rank_adaptation', constants['bodies'])
+    # what the reference refuses at the step, refused here for every device (the kernel does not check them)
+    # (a missing required constant is refused by the solver, which names it)
+    name = 'pd_rank_adaptation'
+    if 'cutoff' in constants and 'damping_start' in constants:
+        cutoff = chain.values(name, 'cutoff', constants['cutoff'], positive=True)
+        start = chain.values(name, 'damping_start', constants['damping_start'])
+        chain.ordered(name, 'cutoff', cutoff, 'damping_start', start, strict=True)
+    if 'extra_damping' in constants:
+        chain.values(name, 'extra_damping', constants['extra_damping'], nonnegative=True)
+    chain.bracket(name, 'force_min', constants.get('force_min', -np.inf), 'force_max', constants.get('force_max', np.inf),
+                  zero=True)
 
 
 def apply(m, d, state, *, bodies, cutoff, damping_start, extra_damping, device='reference', **optional):

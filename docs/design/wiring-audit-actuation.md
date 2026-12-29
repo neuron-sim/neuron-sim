@@ -11,9 +11,9 @@ Audit of 2026-12-28. Scope: every `ops.reference(` call in `neuron_sim/actuation
 
 | Class | Sites |
 |---|---:|
-| A | 103 |
+| A | 105 |
 | B | 21 |
-| C | 9 |
+| C | 7 |
 | D | 0 |
 
 ## How the device reaches the wiring
@@ -23,7 +23,7 @@ The drive chain (`Options(drive=...)`, `Options(inserts=...)`) and the PD laws (
 - `wiring/chain.py` passes the Sim's device (`"reference"` or `"sim"`) to each member whose `apply` has a `device` parameter (`chain.takes_device`), and to a drive law's `transmit` that has one; its own standard `actuation` call is `ops.run('actuation', ..., device=device)`. `solver.py` passes `sim._device`.
 - `wiring/pd_law.py` already passed the device to a law whose `apply` takes it.
 - Every routed member's `apply` takes `device='reference'`.
-- Trainium is unchanged: host chains and host PD laws are still refused there (`docs/known-limits.md`), since the trainium step program does not include them.
+- Follow-up of the same day: on trainium the chain and the host PD laws run as a host stage of the resident step (`plan.Implementation.host_trainium`, `launcher._run_host_stage`): their reads are copied from the resident batch, members get `device="trn"` and launch on the NeuronCore, and their writes are copied back before the next launch. Before, `solver.py` refused them at attach on trainium.
 
 ## Tests
 
@@ -35,12 +35,14 @@ The drive chain (`Options(drive=...)`, `Options(inserts=...)`) and the PD laws (
 - `test_on_simulator_pd.py`: the 42 PD laws.
 - `test_on_simulator_ports_a.py`, `test_on_simulator_ports_b.py`: the 21 port-only operators.
 - `tests/chip/actuation/test_on_simulator_*.py`: the same cases with every launch on a NeuronCore (`chip_rerun`). Not run yet: no chip was available. Everything here is verified on the simulator only.
+- `test_on_trainium.py` (follow-up): 19 members and the `transmit` kernel replayed on trainium code with every launch in the NKI simulator (`tests/support/simulated_trainium.py`), three steps, bit for bit against the simulator; `tests/chip/actuation/test_on_trainium.py` is the chip run, not run yet.
 
 ## Still open
 
-- `transmit` of `actuation` (chain.py:363, pd_law.py:211): the transmission of a replaced force has no device entry, so force-stage inserts and allocating PD laws still run it in NumPy on the simulator. It needs a kernel entry (kernel work, outside this wiring audit).
+- Closed, follow-up of the same day: `transmit` of `actuation` (chain.py:363, pd_law.py:211) now has a kernel entry (`actuation_transmit`, `ops.entry('actuation', 'transmit', 'transmit')`), so force-stage inserts and allocating PD laws run it on the device (`tests/actuation/core/test_actuation_transmit.py`).
 - A diverged environment: on cpu a member whose reference refuses a non-finite batch hands those rows to standard actuation. Most kernels do not refuse, so on the simulator that row gets the kernel's output instead; the other rows are unchanged (tested). The 11 port-only members of `test_on_simulator_ports_a.py` check on the device branch the inputs their reference refuses, so they match cpu there.
-- Range checks the references make at step time on constants (for example `drive_mutual_inductance` resistance and current limit, `actuator_bus_network` resistances) are not repeated by the kernels; a member `check` at attach would cover both devices.
+- Closed, follow-up of the same day: the range checks the references made at step time on constants that the kernels do not repeat are now in the member's `check` at attach, for 16 members (`tests/actuation/wiring/test_attach_range_checks.py`). Checks the kernels' bind also makes (so both devices already refuse, with different messages) stay at step time.
+- Closed, follow-up of the same day: on trainium the chain and the host PD laws were refused at attach; they now run as a host stage of the resident step and launch the same kernels (`tests/actuation/wiring/test_on_trainium.py`, trainium code with every launch in the NKI simulator; not run on a chip).
 - Each replayed wiring test steps its Sim once, so the simulator tests compare one step per operator, with the default options of that test.
 
 ## Call sites
@@ -62,7 +64,7 @@ The drive chain (`Options(drive=...)`, `Options(inserts=...)`) and the PD laws (
 | `neuron_sim/actuation/wiring/cam_profile_drive.py:75` | `cam_profile_drive` | entry | A | Routed: the law's `transmit` takes `device` (the chain now passes it to a `transmit` that has the parameter) and runs the cam geometry on it. |
 | `neuron_sim/actuation/wiring/cam_profile_drive.py:89` | `cam_profile_drive` | entry | A | Routed: `functools.partial(ops.run, 'cam_profile_drive', device=device)` for both calls (geometry, loaded force). |
 | `neuron_sim/actuation/wiring/cam_profile_drive.py:95` | `actuation` | segment | A | Routed: `ops.run('actuation', m, d', device=device)`, the segment kernel on the simulator. |
-| `neuron_sim/actuation/wiring/chain.py:363` | `actuation.transmit` | segment | C | Left. `transmit` of `actuation` (a replaced force through the transmission, tendon and joint limits, gravity compensation) has no device entry: the operator's device form is its segment kernel, which starts from `ctrl`. Stays NumPy on every device; open (needs a kernel entry). |
+| `neuron_sim/actuation/wiring/chain.py:363` | `actuation.transmit` | entry | A | Routed (follow-up): `ops.entry('actuation', 'transmit', 'transmit')(..., device=device)`, the new `actuation_transmit` kernel (the segment kernel's limit-and-project tail, from a given force). |
 | `neuron_sim/actuation/wiring/chain.py:419` | `actuation` | segment | A | Routed: the chain's standard actuation (no drive law, and the rows a refused batch leaves to it) is `ops.run('actuation', m, d, device=device)`, the segment kernel on the simulator. |
 | `neuron_sim/actuation/wiring/control_clock.py:44` | `control_clock` | entry | A | Routed: `ops.run(..., device=device)` (device entry `control_clock`). |
 | `neuron_sim/actuation/wiring/control_packet_state.py:43` | `control_packet_state` | entry | A | Routed: `ops.run(..., device=device)` (device entry `control_packet_state`). |
@@ -140,7 +142,7 @@ The drive chain (`Options(drive=...)`, `Options(inserts=...)`) and the PD laws (
 | `neuron_sim/actuation/wiring/pd_gain_transition.py:45` | `pd_gain_transition` | entry | A | Routed: `ops.run(..., device=device)` (device entry `step`). |
 | `neuron_sim/actuation/wiring/pd_hybrid_force.py:44` | `pd_hybrid_force` | entry | A | Routed: `ops.run(..., device=device)` (device entry `step`). |
 | `neuron_sim/actuation/wiring/pd_inverse_feedforward.py:34` | `pd_inverse_feedforward` | entry | A | Routed: `ops.run(..., device=device)` (device entry `step`). |
-| `neuron_sim/actuation/wiring/pd_law.py:211` | `actuation.transmit` | segment | C | Left, same as chain.py:363: `replace_forces` sends an allocating law's forces through `transmit` of `actuation`, which has no device entry. Open. |
+| `neuron_sim/actuation/wiring/pd_law.py:211` | `actuation.transmit` | entry | A | Routed (follow-up), as chain.py:363: `replace_forces` and `actuator_load` pass the Sim's device to `chain.actuation_transmit`. |
 | `neuron_sim/actuation/wiring/pd_measurement_delay.py:53` | `pd_measurement_delay` | entry | A | Routed: `ops.run(..., device=device)` (device entry `step`). |
 | `neuron_sim/actuation/wiring/pd_modal_gain.py:52` | `pd_modal_gain` | entry | A | Routed: `ops.run(..., device=device)` (device entry `step`). |
 | `neuron_sim/actuation/wiring/pd_momentum_observer.py:42` | `pd_momentum_observer` | entry | A | Routed: `ops.run(..., device=device)` (device entry `step`). |
