@@ -375,7 +375,7 @@ env.close()
 
 `ns.GymBatch(source, nenv=None, device=None, *, options=(), fields=("qpos", "qvel", "ctrl"),
 observation=None, reward=None, terminated=None, max_episode_steps=None, autoreset=False, seed=None,
-reset_noise=0.0, action=None, action_width=None)`:
+reset_noise=0.0, action=None, action_width=None, reset_policy=None, decimation=1)`:
 
 - `source`: an unbuilt `ns.Scene` gets `options` (`add_options`) and is built with `nenv` (default 1) and
   `device` (default `"cpu"`). A built Scene or a Sim is used as it is: then `options` must be empty and
@@ -390,13 +390,23 @@ reset_noise=0.0, action=None, action_width=None)`:
   and writes the controls (for example `arm.control_dofs_position`). `action_width` is required with it.
   It may be a callable without arguments, called once the Sim exists: `lambda: arm.n_dofs` reads the dof
   count after the build. Without `action`, the action is the raw `ctrl` batch, of width `nu`.
-- `max_episode_steps`: truncation is true from this many steps since a row's reset.
+- `max_episode_steps`: truncation is true from this many steps (calls of `step`) since a row's reset.
 - `autoreset=True`: rows that are terminated or truncated restart at the end of `step`. The reward and both
   flags still describe the step that ended them. `info` then also holds `final_observation`,
   `final_elapsed_steps` and `autoreset` (the rows restarted).
-- `seed` and `reset_noise`: on reset, uniform noise of half width `reset_noise` is added to the positions of
-  hinge and slide joints and to every velocity, drawn from a generator seeded with `seed`. `reset(seed=...)`
-  replaces the generator, so the same seed gives the same start states.
+- `seed` and `reset_noise`: on every reset, explicit or automatic, uniform noise of half width `reset_noise` is
+  added to the positions of hinge and slide joints and to every velocity, drawn from a generator seeded with
+  `seed`. A limited joint stays inside its range: as with `ns.reset.JointUniform`, its noise interval is cut to
+  the range first, so a start on a limit gets offsets on one side only. `reset(seed=...)` replaces the
+  generator, so the same seed gives the same start states.
+- `reset_policy`: a reset policy (`ns.reset.JointUniform`, `FreeBody`, `StateBank`, `Chain`, ...; see
+  [Resets](state.md#resets)) handed to `sim.reset(policy=...)` on every reset, explicit or automatic. It draws
+  from its own seed. Give it or `reset_noise`, not both.
+- `decimation`: physics steps per `step`. The action is written once and held for `sim.step(decimation)`; the
+  callbacks see the state after the last of those steps only, and `elapsed_steps` and `max_episode_steps`
+  count calls of `step`. On the simulator and trainium, `ns.substeps(decimation)` around `step` runs the whole
+  control interval as one device program. A free cable needs host work after every physics step, so its steps
+  are made one at a time.
 
 `reset(env_ids=None, *, qpos=None, qvel=None, keyframe=None, seed=None)` returns `(obs, info)`. `qpos` and
 `qvel` are full `(len(env_ids), nq)` and `(len(env_ids), nv)` arrays of the Sim dtype, as `Sim.reset` takes
@@ -407,8 +417,25 @@ must have the shape `(nenv, action_width)` exactly. `info["elapsed_steps"]` coun
 since each row's reset. `action_space`, `single_action_space`, `observation_space` and
 `single_observation_space` give shapes, dtypes and bounds.
 
+An autoreset starts a row where its last explicit `reset` did: from the model start, or from the `keyframe`
+given there. `qpos` and `qvel` given to `reset` apply to that reset only.
+
+Two flags in `info`, on every `step`, tell a learner about rows it should not trust:
+
+- `info["bad_state"]` (also returned by `reset`): the rows whose `qpos`, `qvel` or `qacc` became non-finite or
+  larger than MuJoCo's limit (the engine's `BAD_STATE` flag, as `sim.flags()` reports it). Such a row's reward
+  is 0.0 and it is terminated, so with `autoreset=True` it restarts; `final_observation` keeps its non-finite
+  values. Without autoreset it stays diverged, and is reported again, until you reset it. The other rows are
+  not affected.
+- `info["bad_ctrl"]`: the rows whose controls the step set to zero because one of them was NaN, infinite or
+  above 1e10 in magnitude after `ctrlrange` clamping (MuJoCo's `mjWARN_BADCTRL`). The row stepped with zero
+  control in every channel; it is not terminated. The check runs on the host on the controls the step used
+  (the action, or `ctrl` as an `action` callable wrote it); a non-finite value an `action` callable writes into
+  another field shows up as `bad_state` instead.
+
 On trainium the physics stays on the device between steps; every `step` and `reset` reads `fields` back to
-the host for the callbacks, so keep `fields` to what the callbacks need.
+the host for the callbacks, so keep `fields` to what the callbacks need. The per-environment `flags` come back
+in the same read (with an `action` callable, `ctrl` too when `fields` lack it).
 
 ## A loop without GymBatch
 

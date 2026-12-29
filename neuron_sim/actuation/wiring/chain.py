@@ -332,17 +332,40 @@ def guarded_ctrl(m, ctrl):
     ctrl = np.array(ctrl, copy=True)
     if ctrl.ndim != 2 or not ctrl.shape[1]:
         return ctrl
-    check = ctrl
-    limited = np.flatnonzero(np.asarray(m.actuator_ctrllimited, dtype=bool))
-    if len(limited) and not int(m.opt.disableflags) & DisableBit.CLAMPCTRL:
-        check = ctrl.copy()
-        columns = np.asarray(m.actuator_ctrladr, dtype=np.intp)[limited]
-        low, high = np.asarray(m.actuator_ctrlrange)[limited].T
-        check[:, columns] = np.clip(check[:, columns], low, high)
+    check = _clamped(m, ctrl)
     bad = np.any(~np.isfinite(check) | (np.abs(check) > CTRL_LIMIT), axis=1)
     ctrl = np.where(np.isinf(ctrl), check, ctrl)
     ctrl[bad] = 0
     return ctrl
+
+
+def _clamped(m, ctrl):
+    """``ctrl`` with its ctrl-limited channels clamped to ``ctrlrange`` (a copy), unless clamping is off."""
+    limited = np.flatnonzero(np.asarray(m.actuator_ctrllimited, dtype=bool))
+    if not len(limited) or int(m.opt.disableflags) & DisableBit.CLAMPCTRL:
+        return ctrl
+    check = ctrl.copy()
+    columns = np.asarray(m.actuator_ctrladr, dtype=np.intp)[limited]
+    low, high = np.asarray(m.actuator_ctrlrange)[limited].T
+    check[:, columns] = np.clip(check[:, columns], low, high)
+    return check
+
+
+def bad_controls(m, ctrl):
+    """``(nenv,)`` bool: the environments whose controls the bad-control guard sets to zero in a step.
+
+    The rule of :func:`guarded_ctrl` and of the ``actuation`` operator on every device: after the ctrl-limited
+    channels are clamped to ``ctrlrange`` (unless ``opt.disableflags`` turns clamping off), a value is non-finite
+    or above 1e10 in magnitude. It is MuJoCo's ``mjWARN_BADCTRL`` condition, checked after the clamp. All false
+    when the model has no actuators or ``opt.disableflags`` turns actuation off, since no control is read then.
+    """
+    ctrl = np.asarray(ctrl)
+    if (ctrl.ndim != 2 or not ctrl.shape[1] or not int(m.nactuator)
+            or int(m.opt.disableflags) & DisableBit.ACTUATION):
+        return np.zeros(ctrl.shape[:1], dtype=bool)
+    check = _clamped(m, ctrl)
+    with np.errstate(invalid="ignore"):
+        return np.any(~np.isfinite(check) | (np.abs(check) > CTRL_LIMIT), axis=1)
 
 
 # the errors a member raises when it refuses a batch (with every value finite: a value outside its range); the step

@@ -29,7 +29,7 @@ OPERATOR = Operator(
 )
 
 
-_REFUSED = ('autoreset', 'seed', 'reset_noise', 'action', 'action_width')
+_REFUSED = ('autoreset', 'seed', 'reset_noise', 'action', 'action_width', 'reset_policy', 'decimation')
 _UNSET = object()
 
 
@@ -102,8 +102,9 @@ class GymStep(GymBatch):
     included), ``ns.sensors.Options(views=True)`` is added to ``options`` for them; a sensors Options without ``views`` is refused (a sensor schedule cannot be
     attached with batch views). A built Scene or a Sim whose topics declare step state must already
     carry ``ns.sensors.Options(views=True)``. The GymBatch arguments ``autoreset``,
-    ``seed``, ``reset_noise``, ``action`` and ``action_width`` are refused: this adapter restarts rows only
-    when ``step(..., autoreset=True)`` asks, adds no reset noise and writes the action to ``ctrl``.
+    ``seed``, ``reset_noise``, ``reset_policy``, ``action``, ``action_width`` and ``decimation`` are refused:
+    this adapter restarts rows only when ``step(..., autoreset=True)`` asks, adds no reset noise or reset
+    policy, writes the action to ``ctrl`` and makes one physics step a step.
 
     Every restart, explicit or automatic, resets the rows as Sim.reset does on every device: attached
     topics get their reset values back, randomize records with ``on_reset`` are redrawn, the reset-stage
@@ -118,8 +119,9 @@ class GymStep(GymBatch):
         given = [name for name in _REFUSED if name in kwargs]
         if given:
             raise InvalidArgumentError(f'GymStep does not take {", ".join(given)}: it restarts rows only when '
-                                       'step(..., autoreset=True) asks, adds no reset noise and writes the '
-                                       'action to ctrl; use GymBatch for these')
+                                       'step(..., autoreset=True) asks, adds no reset noise or reset policy, '
+                                       'writes the action to ctrl and makes one physics step a step; use '
+                                       'GymBatch for these')
         if 'options' in kwargs or isinstance(source, Scene):
             kwargs['options'] = _with_views(source, kwargs.get('options', ()))
         super().__init__(source, nenv, device, **kwargs)

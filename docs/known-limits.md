@@ -146,9 +146,13 @@ is a way. The topic and guide pages give more detail.
   comes back exactly, and the derived fields (body poses, contacts, sensor values, forces) are recomputed by
   a forward pass. IK with `device="trainium"` needs a Sim on trainium, and IK with `device="simulator"` needs
   a float32 Sim.
-- `ns.GymBatch` on trainium reads its `fields` back to the host on every step and reset, for the callbacks.
+- `ns.GymBatch` on trainium reads its `fields` back to the host on every step and reset, for the callbacks, and
+  the per-environment `flags` with them (with an `action` callable also `ctrl`, when `fields` lack it).
   A reset or autoreset also runs the reset rows forward (`sim.forward(env_ids=...)`): their state is read,
   placed on the device as a batch of their own, run forward, read back and written into their rows.
+- `info["bad_ctrl"]` of `ns.GymBatch` is a host check of the controls a step used, not a device flag: `sim.flags()`
+  has no `BAD_CTRL`, and a `sim.step` outside `GymBatch` reports nothing when the guard zeroes a row's controls.
+  `GymStep` (`neuron_sim.envs.gym_step_extension`) reports neither `bad_state` nor `bad_ctrl` and takes no `reset_policy` or `decimation`.
 
 ## Sensors
 
