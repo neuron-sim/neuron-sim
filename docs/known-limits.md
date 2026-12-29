@@ -247,10 +247,13 @@ is a way. The topic and guide pages give more detail.
   is checked on the NKI simulator only; the chip tests have not run yet.
 - Cables run in float32 only. A cable takes new positions and velocities only as a new frame target of its
   solver; the handle's `set_positions` and `set_velocities` raise.
-- The cable step variants (`ns.cable.Options` `axial`, `node_step`, `chain`, `bending`, `reel` and `transport`
-  other than their defaults) and the cable operators that need added step fields other than
-  `cable_node_temperature` run on the simulator only: the resident cable program of trainium has no place for them,
+- The cable step variants (`ns.cable.Options` `axial`, `node_step`, `chain`, `bending` and `reel` other than their
+  defaults) and the cable operators that need added step fields other than `cable_node_temperature` and those of
+  `transport="material"` run on the simulator only: the resident cable program of trainium has no place for them,
   and attach refuses them there (`NotImplementedError`). See [Cable](topics/cable.md).
+- On trainium `transport="material"` binds a frame on the host before every step that follows a step, as the
+  simulator does, so `sim.step(n)` steps such a cable one step at a time there. It is checked on the NKI simulator
+  only; the chip test has not run yet.
 - Not available: corotated and Neo-Hookean materials (MPM and FEM), MPM snow and muscle, a position-based
   liquid, and a divergence-free SPH solver (`ns.sph.Options(pressure="dual")` is the projection that exists).
   `ns.deformables.NOT_AVAILABLE` lists them with the reason.

@@ -428,6 +428,11 @@ _VALUES = frozenset(('arc', *cable_step_state.BATCH[5:], 'length', 'node_id'))
 # terms read and write between steps, so the resident program is unchanged; a term needing another added field is
 # refused on trainium
 _RESIDENT_ADDED = frozenset({'cable_node_temperature'})
+# variant options the resident cable program takes (cable_resident.VARIANTS), and the added fields of
+# transport='material' on trainium: the program reads cable_transported, which the host bind before each step
+# writes with the markers and scalar (Solver._bind)
+_RESIDENT_VARIANTS = frozenset({'transport'})
+_TRANSPORTED = frozenset({'cable_transported', 'cable_marker', 'cable_scalar'})
 # terms refused on trainium for what they write, with the reason
 _HOST_ONLY = MappingProxyType({
     'cable_plastic_heat': 'writes the committed plastic stretch (the restored frame of the last step), which the '
@@ -546,7 +551,8 @@ class Options:
                written by ``write``) for ``transport='material'``.
                ``sim.solver('cable')`` reads them by name. When ``write`` binds a new grid, node values
                follow their node identity; a node the last grid did not hold takes the initial value of
-               its slot. Added fields need ``device="simulator"``.
+               its slot. Added fields need ``device="simulator"``; on ``"trainium"`` only
+               ``cable_node_temperature`` and those of ``transport='material'`` attach.
 
     Thermal terms (constants scalars shared by all cables; per-node capacities in J/K; ``dt`` is the
     model timestep; temperatures advance on the live chains of the committed snapshot):
@@ -808,8 +814,9 @@ class Options:
             ``controls`` is not a mapping, the target does not match the simulation's ``nenv``, or the material
             table size does not match ``cable_ncable``.
         NotImplementedError
-            Device ``"cpu"``, or on device ``"trainium"`` a selected operator, an operator that needs added step
-            state other than ``cable_node_temperature``, or ``cable_plastic_heat``.
+            Device ``"cpu"``, or on device ``"trainium"`` a selected variant other than ``transport='material'``,
+            an operator that needs added step state other than ``cable_node_temperature`` and those of the
+            transport, or ``cable_plastic_heat``.
         """
         if getattr(sim, '_adapter', None) is None and sim._device != 'sim':
             raise NotImplementedError('cable runs on devices "simulator" and "trainium" only')
@@ -842,29 +849,35 @@ class Options:
             raise OptionsError(f'cable Options.terms: cable_plastic_heat advances plastic_stretch, which {owner.pop()} '
                                'owns; select the default axial law')
         if getattr(sim, '_adapter', None) is not None:
-            if selected:
-                operator = next(iter(selected.values()))
-                raise NotImplementedError(f'cable: {operator} is not in the resident cable program')
+            refused = [name for option, name in selected.items() if option not in _RESIDENT_VARIANTS]
+            if refused:
+                raise NotImplementedError(f'cable: {refused[0]} is not in the resident cable program')
             refused = sorted(names & _HOST_ONLY.keys())
             if refused:
                 raise NotImplementedError(f'cable: {refused[0]} {_HOST_ONLY[refused[0]]}')
-            missing = sorted((name, field) for field, added in _STATE.items() if field not in _RESIDENT_ADDED
+            kept = _RESIDENT_ADDED | _TRANSPORTED
+            missing = sorted((name, field) for field, added in _STATE.items() if field not in kept
                              for name in added.users & names)
             if missing:
                 name, field = missing[0]
                 raise NotImplementedError(f'cable: {name} needs the added step state {field}, which the resident '
                                           'cable program does not keep (it keeps '
-                                          f'{", ".join(sorted(_RESIDENT_ADDED))})')
+                                          f'{", ".join(sorted(kept))})')
             if len(target['arc']) != sim._data.nenv:
                 raise OptionsError(f'cable Options.target: target arc holds {len(target["arc"])} environments; '
                                    f'the Sim has {sim._data.nenv}')
             specs, added = self._added(sim, names)
+            if 'cable_material_transport' in names:
+                cable_material_transport.check_feed(self.parameters.get('cable_material_transport', {}),
+                                                    int(np.shape(added['cable_marker'])[-1]))
             frames = cable_resident.Frames(sim._model, target, bindings, **controls)
-            advance = step_cable.extension(sim._model, device=sim._device, state=specs)
+            advance = step_cable.extension(sim._model, device=sim._device, variants=variants, state=specs)
             solver = Solver(sim, self, added)
 
             def finish(sim):
                 solver._cable = step_cable.Cable(sim, target, bindings, controls, frames)
+                # the transport runs at every bind, the one before each step included, as on the host path
+                solver._cable.binds_every_step = self.transport == 'material'
 
             return Attachment(solver, extensions=(advance,), initial=frames.seed | added, finish=finish)
         if 'cable_dual_reel' in names:
@@ -1578,7 +1591,8 @@ class Solver(attach.Solver):
 
         Always on the host path (``"simulator"``), whose step reads the previous state the frame was bound with.
         On trainium the resident program reads its own last commit, so only a frame that :meth:`load` changed
-        for one step, or a restore (:meth:`restored_rows`), needs the host bind.
+        for one step, or a restore (:meth:`restored_rows`), needs the host bind; with ``transport='material'``
+        every step does, as on the host path (``Cable.binds_every_step``).
         """
         cable = self._cable
         return cable is not None and (cable.needs_before_step or self._loaded)
@@ -1598,9 +1612,11 @@ class Solver(attach.Solver):
         On the host path the environments that stepped since their frame was bound (``Cable.stepped``) get the
         bind of ``write()``; the others keep their bound frame. On trainium the resident program goes on from its
         last commit by itself, which equals that bind, so the bind runs only when :meth:`load` changed the frame
-        that stepped (its loads are for one step). After a restore, ``set_state``, fork or load the restored rows
-        are bound with this handle's controls on every device, not with the batch controls of the saved state
-        (``Cable.before_step``).
+        that stepped (its loads are for one step), or with ``transport='material'`` after every step, as on the
+        host path: that bind runs the transport, whose ``cable_transported`` the resident program reads; the rows
+        that have not stepped since a reset keep their frame there too. After a restore, ``set_state``, fork or load
+        the restored rows are bound with this handle's controls on every device, not with the batch controls of the
+        saved state (``Cable.before_step``).
 
         Returns
         -------
@@ -1610,7 +1626,8 @@ class Solver(attach.Solver):
         cable = self._cable
         if cable is None:
             return False
-        if cable._frames is not None and self._loaded and cable._pending is not cable._commit():
+        if (cable._frames is not None and self._loaded and not cable.binds_every_step
+                and cable._pending is not cable._commit()):
             self._bind(None, {})
             return True
         return cable.before_step(self._bind)

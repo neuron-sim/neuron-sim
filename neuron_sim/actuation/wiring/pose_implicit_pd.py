@@ -10,10 +10,9 @@ twist, linear then angular), ``_kp``, ``_kd`` and ``_enabled`` (per task axis; f
 State ``pose_implicit_pd_error``, ``_feedback``, ``_force`` (its joint force) and ``_valid``.
 """
 
-import numpy as np
-
 from neuron_sim import ops
-from neuron_sim.actuation.wiring import chain, pd_law
+from neuron_sim.actuation.wiring import pd_law
+from neuron_sim.actuation.wiring.implicit_pd_coupled import check_bounds
 
 READS = ('xpos', 'xquat', 'cdof', 'subtree_com')
 WRITES = ('qfrc_actuator',)
@@ -29,12 +28,11 @@ def state(constants):
             ('feedback', (6,), 'real'), ('force', ('nv',), 'real'), ('valid', (6,), 'bool'))
 
 
-def check(model, constants):
+def check(model, constants, nenv=None):
     pd_law.check_body(model, 'pose_implicit_pd', constants)
-    # what the reference refuses at the step, refused here for every device (pose_implicit_pd/reference.py:53-55; NaN
-    # passes there, and the shape is left to the step)
-    chain.ordered('pose_implicit_pd', 'force_min', constants.get('force_min', -np.inf), 'force_max',
-                  constants.get('force_max', np.inf))
+    # what the reference refuses at the step, refused here for every device (pose_implicit_pd/reference.py:50-55: the
+    # force limits broadcast to (nenv, nv), ordered; NaN passes there)
+    check_bounds('pose_implicit_pd', constants, (model.nv,), nenv)
 
 
 def apply(m, d, state, *, body, device='reference', **optional):

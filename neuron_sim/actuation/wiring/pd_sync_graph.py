@@ -15,6 +15,7 @@ import numpy as np
 
 from neuron_sim import ops
 from neuron_sim.actuation.wiring import chain, pd_law
+from neuron_sim.actuation.wiring.implicit_pd_coupled import check_bounds
 
 READS = ('M', 'qpos', 'qfrc_applied')
 WRITES = ('qfrc_actuator',)
@@ -40,7 +41,7 @@ def check(model, constants, nenv=None):
         raise OptionsError('actuation Options.pd_law: pd_law pd_sync_graph needs edges, pairs of distinct degree of '
                            'freedom indices')
     # what the reference refuses at the step, refused here for every device (pd_sync_graph/reference.py:41-48 and
-    # transmission_pd/reference.py:51; NaN force limits pass there, and their shape is left to the step)
+    # transmission_pd/reference.py:45-51: the edge force limits broadcast to (nenv, nedge); NaN force limits pass there)
     name = 'pd_sync_graph'
     ratio = chain.constant(name, 'ratio', constants['ratio'], (len(edges),), env=nenv)
     zero = ratio.astype(np.float32) == 0
@@ -48,8 +49,7 @@ def check(model, constants, nenv=None):
         chain.refuse(name, f'constant ratio must be nonzero (also in float32), got {ratio[zero].flat[0]!r}')
     chain.constant(name, 'torque_limit', constants.get('torque_limit', np.inf), (model.nv,), nonnegative=True,
                    infinite='+', env=nenv)
-    chain.ordered(name, 'force_min', constants.get('force_min', -np.inf), 'force_max',
-                  constants.get('force_max', np.inf))
+    check_bounds(name, constants, (len(edges),), nenv)
 
 
 def apply(m, d, state, *, edges, ratio, device='reference', **optional):

@@ -11,6 +11,12 @@ release is made.
 
 ### Changed
 
+- On `"trainium"` `ns.cable.Options(transport="material")` now attaches (was refused: "not in the resident cable
+  program"). The resident cable program reads the transported mass and momentum (`cable_transported`), and the host
+  binds a frame before every step that follows a step, as on the simulator, so the transport runs there and
+  `sim.step(n)` steps such a cable one step at a time. Bit for bit with the simulator over fifteen steps with grid
+  changes, a reset and a restore, on trainium code whose launches run in the NKI simulator;
+  `tests/chip/cable/test_cable_material_transport_trainium.py` has not run on a chip yet.
 - On `"trainium"` the drive laws and inserts of the actuation drive chain and the PD laws other than
   `implicit_pd_ball` now attach (were refused because "the trainium step program does not include them"). They run
   on the host between the step's launches, after `transmission` and `velocity`: they read the resident batch,
@@ -375,6 +381,11 @@ release is made.
   on every device. Before, the cpu reference and the simulator or trainium kernel refused them at the first step,
   each with its own message (or only the reference did). `docs/design/wiring-audit-actuation.md` lists the few
   rules that stay at the step.
+- Seven PD laws (`pd_stopping_envelope`, `pd_sync_graph`, `pd_task_subspace`, `pose_implicit_pd`,
+  `pd_trajectory_clock`, `pd_bimanual`, `pd_coupled_antiwindup`) now refuse a force limit, weight, offset, endpoint
+  mask or back-calculation rate of the wrong shape at attach, on every device, with the `OptionsError` of the other
+  members ("constant force_min must be a scalar or broadcast to (2,), got shape (3,)"). Before, it attached and the
+  first step refused it (numpy's broadcast error on cpu, the kernel's bind on the simulator and trainium).
 
 ## [0.1.0] - 2026-12-28
 
