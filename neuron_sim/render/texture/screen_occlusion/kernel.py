@@ -13,6 +13,7 @@ from neuron_sim.primitives.vector_math import kernel as _math
 from neuron_sim.primitives.ray_extra import kernel as _ray_extra
 from neuron_sim.primitives.ray_prim import kernel as _ray_prim
 from neuron_sim.primitives import prim_recip, prim_rsqrt, prim_trig
+from neuron_sim.render.texture.screen_occlusion.reference import lenses
 from neuron_sim.types import Binding, make_data_class
 
 BINDING = Binding('screen_occlusion', ('raster_depth', 'raster_normal', 'cam_fovy', 'cam_xmat'),
@@ -22,11 +23,14 @@ TILE = 32
 
 
 class Spec(NamedTuple):
+    """The build constants. ``lens``: None, or per camera None (drawn from its ``cam_fovy`` input) or a calibrated
+    camera's ``(fx, fy, cx, cy)`` in pixels (``reference.lenses``), which the kernel takes as constants."""
     cameras: int
     height: int
     width: int
     radius: float
     bias: float
+    lens: tuple | None = None
 
 
 class ScreenOcclusion(NamedTuple):
@@ -35,7 +39,7 @@ class ScreenOcclusion(NamedTuple):
     valid_count: np.ndarray
 
 
-def bind(raster_depth, raster_normal, cam_fovy, cam_xmat, *, radius=1., bias=.01):
+def bind(raster_depth, raster_normal, cam_fovy, cam_xmat, *, radius=1., bias=.01, lens=None):
     if raster_depth.dtype != np.float32:
         raise TypeError('expected float32 depth')
     envs, cameras, height, width = raster_depth.shape
@@ -53,7 +57,7 @@ def bind(raster_depth, raster_normal, cam_fovy, cam_xmat, *, radius=1., bias=.01
     data = _Data(envs, np.float32, raster_depth, np.asarray(raster_normal, np.float32),
                  np.broadcast_to(angles, (envs, cameras)), rotation, np.empty_like(raster_depth),
                  np.empty_like(raster_depth), np.empty_like(raster_depth, dtype=np.int32))
-    return Spec(cameras, height, width, radius, bias), data
+    return Spec(cameras, height, width, radius, bias, lenses(lens, cameras)), data
 
 
 def execute_ops(slots, ops):
@@ -134,7 +138,24 @@ def _coefficients(cx):
     return basis
 
 
-def _project(cx, spec, basis, frame, position, pitch):
+class _Optics(NamedTuple):
+    """One camera's pixel pitch per axis and optical axis (column, row from the top-left corner). A fovy camera's
+    pitch is its (1, 1) tile computed from ``cam_fovy`` (the same tile for both axes); a calibrated camera's are
+    the constants 1/fx and 1/fy."""
+    pitch_x: object
+    pitch_y: object
+    centre_x: float
+    centre_y: float
+
+
+def _times(work, value, pitch, wide=False):
+    """``value`` times a pitch: a constant, or a (1, 1) tile multiplied into every row (expanded to the probes)."""
+    if isinstance(pitch, float):
+        return work.op('scale', value, pitch)
+    return work.op('mul_rows', value, work.wide(pitch) if wide else pitch)
+
+
+def _project(cx, spec, basis, frame, position, optics):
     valid, *axes = frame
     probes = []
     for col, origin in enumerate(position):
@@ -148,10 +169,11 @@ def _project(cx, spec, basis, frame, position, pitch):
     work = _Work(cx)
     axial = work.op('neg', probes[2])
     front = work.positive(axial)
-    scale = work.op('mul_rows', work.select(front, axial, 1.), work.wide(pitch))
-    inverse = work.inv(scale)
-    col = work.op('offset', work.op('mul', probes[0], inverse), spec.width / 2)
-    row = work.op('offset', work.op('mul', work.op('neg', probes[1]), inverse), spec.height / 2)
+    safe = work.select(front, axial, 1.)
+    inverse = work.inv(_times(work, safe, optics.pitch_x, wide=True))
+    inverse_y = inverse if optics.pitch_y is optics.pitch_x else work.inv(_times(work, safe, optics.pitch_y))
+    col = work.op('offset', work.op('mul', probes[0], inverse), optics.centre_x)
+    row = work.op('offset', work.op('mul', work.op('neg', probes[1]), inverse_y), optics.centre_y)
     inside = work.all(work.wide(valid), front, work.op('ge', col, 0.), work.op('lt', col, float(spec.width)),
                       work.op('ge', row, 0.), work.op('lt', row, float(spec.height)))
     for probe in probes:
@@ -160,7 +182,7 @@ def _project(cx, spec, basis, frame, position, pitch):
     return axial, inside, col, row
 
 
-def _sample(cx, spec, projected, depth, pitch):
+def _sample(cx, spec, projected, depth, optics):
     work = _Work(cx)
     axial, inside, col, row = map(work.keep, projected)
     horizontal, vertical = (work.floor(work.select(inside, value, 0.)) for value in (col, row))
@@ -171,10 +193,14 @@ def _sample(cx, spec, projected, depth, pitch):
     cx.instructions['GpSimd'] += cx.G
     usable = work.all(inside, work.positive(sampled))
     before = work.op('greater', axial, work.op('offset', sampled, spec.bias))
-    right = work.op('offset', horizontal, .5 - spec.width / 2)
-    up = work.op('offset', work.op('neg', vertical), spec.height / 2 - .5)
-    step = work.wide(pitch)
-    surface = [work.op('mul', sampled, work.op('mul_rows', coord, step)) for coord in (right, up)]
+    right = work.op('offset', horizontal, .5 - optics.centre_x)
+    up = work.op('offset', work.op('neg', vertical), optics.centre_y - .5)
+    if isinstance(optics.pitch_x, float):
+        surface = [work.op('mul', sampled, work.op('scale', coord, pitch))
+                   for coord, pitch in ((right, optics.pitch_x), (up, optics.pitch_y))]
+    else:
+        step = work.wide(optics.pitch_x)
+        surface = [work.op('mul', sampled, work.op('mul_rows', coord, step)) for coord in (right, up)]
     surface.append(work.op('neg', sampled))
     work.finish(usable, before, *surface)
     return usable, before, surface
@@ -261,15 +287,24 @@ def emit(cx, spec):
                                                ('raster_depth', 'raster_normal', *BINDING.writes))
         depth = view.select(view.all(view.custom('finite', depth), view.positive(depth)), depth, 0.)
         frame = tuple(map(view.keep, _frame(cx, world, fields['cam_xmat'].rows(camera, 1), depth)))
-        pitch = pitches.rows(camera, 1)
-        position = [view.op('mul', depth, view.op('mul_rows', coord, pitch)) for coord in (right, up)]
+        lens = None if spec.lens is None else spec.lens[camera]
+        if lens is None:
+            pitch = pitches.rows(camera, 1)
+            optics = _Optics(pitch, pitch, spec.width / 2, spec.height / 2)
+            position = [view.op('mul', depth, view.op('mul_rows', coord, pitch)) for coord in (right, up)]
+        else:
+            fx, fy, centre_x, centre_y = lens
+            optics = _Optics(1 / fx, 1 / fy, centre_x, centre_y)
+            coords = (view.op('offset', col, .5 - centre_x), view.op('offset', view.op('neg', row), centre_y - .5))
+            position = [view.op('mul', depth, view.op('scale', coord, pitch))
+                        for coord, pitch in zip(coords, optics[:2], strict=True)]
         position.append(view.op('neg', depth))
         for start in range(0, size, TILE):
             length = min(TILE, size - start)
             local = [tile.rows(start, length) for tile in frame]
             origins = [tile.rows(start, length) for tile in position]
-            projected = _project(cx, spec, basis, local, origins, pitch)
-            sampled = _sample(cx, spec, projected, depth, pitch)
+            projected = _project(cx, spec, basis, local, origins, optics)
+            sampled = _sample(cx, spec, projected, depth, optics)
             _accumulate(cx, spec, origins, local[-1], sampled, raw.rows(start, length), count.rows(start, length))
         _filter(cx, spec, depth, frame[-1], col, raw, count, filtered)
         view.finish()
@@ -302,8 +337,8 @@ def build(m: Spec, G=1) -> _conv.Kernel:
                         kernel, shapes[:4])
 
 
-def screen_occlusion(raster_depth, raster_normal, cam_fovy, cam_xmat, *, radius=1., bias=.01):
-    spec, data = bind(raster_depth, raster_normal, cam_fovy, cam_xmat, radius=radius, bias=bias)
+def screen_occlusion(raster_depth, raster_normal, cam_fovy, cam_xmat, *, radius=1., bias=.01, lens=None):
+    spec, data = bind(raster_depth, raster_normal, cam_fovy, cam_xmat, radius=radius, bias=bias, lens=lens)
     if data.raw.size:
         data = build(spec).simulate(data)
     return ScreenOcclusion(*(getattr(data, name) for name in BINDING.writes))

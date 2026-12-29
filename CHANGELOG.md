@@ -198,10 +198,17 @@ release is made.
   `marker_camera_view`, `rolling_camera_projection`, `rolling_shutter_view`, `render_pick`,
   `render_lens_distortion`, `camera_distortion`, `temporal_resolve`, `external_camera_packet`,
   `render_visibility`, `render_instance_lod`, `render_occlusion_hierarchy`, `render_basis_exchange`) take the same
-  calibration, and the shadow cascades enclose the calibrated frustum. The path tracer and `screen_occlusion`,
-  which draw by `fovy` alone, refuse such a camera (`UnsupportedModelError`) instead of drawing it elsewhere.
-  Checked on cpu, the simulator and simulated trainium; `tests/chip/render/test_raster_calibrated_camera.py` and
-  `test_calibrated_camera_trainium.py` have not run on a chip yet.
+  calibration, and the shadow cascades enclose the calibrated frustum. Checked on cpu, the simulator and simulated
+  trainium; `tests/chip/render/test_raster_calibrated_camera.py` and `test_calibrated_camera_trainium.py` have
+  not run on a chip yet.
+- The path tracer (`camera.render(mode="pathtrace")`, `sim.query("pathtrace")`, its rays from `camera_lens`, the
+  temporal reprojection) and `screen_occlusion` now draw a calibrated camera (`sensorsize`) with its two focal
+  lengths and principal point, as the raster does, on cpu, simulator and trainium; they drew by `fovy` alone and
+  refused a camera with two focal lengths or an off-centre principal point (`UnsupportedModelError`). With
+  `focalpixel="120 60"` the path-traced sphere's middle is the raster's and the projected centre lies in it; for a
+  `fovy` camera the images and the kernel instruction counts are unchanged. Checked on cpu, the simulator and
+  simulated trainium; `tests/chip/render/test_camera_lens_calibrated.py`, `test_screen_occlusion.py`,
+  `test_raster_calibrated_camera.py` and `test_calibrated_camera_trainium.py` have not run on a chip yet.
 - `camera.stop_recording` dropped the captured frames before writing them, so a wrong `fps` (or any failed write)
   lost the recording and the corrected retry raised "not recording". The camera now keeps its frames, and stays
   recording, until a writer has written them all.

@@ -35,6 +35,7 @@ def _project(work, cam, size, sample, origin, matrix):
     delta = [op('sub', sample.cols(axis), value) for axis, value in enumerate(origin)]
     local = _rotate(work, matrix, delta, True)
     depth = op('neg', local[2])
+    focals, centre = cam.focals, cam.principal
     if cam.xi:
         square = work.dot(local, local)
         valid = work.all(op('ge', depth, 0.), op('greater', square, work.const(depth, 0)),
@@ -43,32 +44,45 @@ def _project(work, cam, size, sample, origin, matrix):
         denom = op('add', depth, op('scale', length, cam.xi))
     else:
         valid = work.all(op('greater', depth, work.const(depth, 0)), op('lt', depth, float('inf')))
-        for value, extent in zip(local[:2], size, strict=True):
-            bound = op('scale', depth, extent / (2 * cam.focal))
-            valid = work.all(valid, op('ge', op('sub', bound, op('abs', value)), 0.))
+        for value, extent, focal, axis, sign in zip(local[:2], size, focals, centre, (1, -1), strict=True):
+            if cam.centre is None:
+                bound = op('scale', depth, extent / (2 * focal))
+                valid = work.all(valid, op('ge', op('sub', bound, op('abs', value)), 0.))
+            else:
+                # An off-centre axis: lower * depth <= sign * value <= upper * depth (the reference's bounds).
+                signed = value if sign > 0 else op('neg', value)
+                lower = op('scale', depth, -(axis + .5) / focal)
+                upper = op('scale', depth, (extent - .5 - axis) / focal)
+                valid = work.all(valid, op('ge', op('sub', signed, lower), 0.),
+                                 op('ge', op('sub', upper, signed), 0.))
         denom = depth
-    scale = op('scale', work.recip(work.select(valid, denom, 1.)), cam.focal)
-    offset = [op('mul', local[0], scale), op('mul', op('neg', local[1]), scale)]
+    inverse = work.recip(work.select(valid, denom, 1.))
+    scale = op('scale', inverse, focals[0])
+    scale_y = scale if focals[1] == focals[0] else op('scale', inverse, focals[1])
+    offset = [op('mul', local[0], scale), op('mul', op('neg', local[1]), scale_y)]
     if not cam.xi:
         for axis, extent in enumerate(size):
-            half = extent / 2
+            if cam.centre is None:
+                low, high = -extent / 2, extent / 2
+            else:
+                low, high = -(centre[axis] + .5), extent - .5 - centre[axis]
             value = offset[axis]
-            value = work.select(op('ge', value, -half), value, -half)
-            offset[axis] = work.select(op('le', value, half), value, half)
-    pixels = [op('offset', value, (extent - 1) / 2) for value, extent in zip(offset, size, strict=True)]
+            value = work.select(op('ge', value, low), value, low)
+            offset[axis] = work.select(op('le', value, high), value, high)
+    pixels = [op('offset', value, axis) for value, axis in zip(offset, centre, strict=True)]
     return valid, (pixels,)
 
 
 def _rays(work, cam, size, sample, origin, matrix):
     op = work.op
-    delta = [op('offset', sample.cols(axis), (1 - extent) / 2) for axis, extent in enumerate(size)]
+    delta = [op('offset', sample.cols(axis), -centre) for axis, centre in enumerate(cam.principal)]
     valid = _inside(work, sample, size)
     if cam.xi:
         radial = work.dot(delta, delta)
         limit = (min(size) / 2)**2
         valid = work.all(valid, op('le', radial, limit))
-    uv = [op('scale', work.select(valid, value, 0.), sign / cam.focal)
-          for value, sign in zip(delta, (1, -1), strict=True)]
+    uv = [op('scale', work.select(valid, value, 0.), sign / focal)
+          for value, sign, focal in zip(delta, (1, -1), cam.focals, strict=True)]
     radius = work.dot(uv, uv)
     norm = op('offset', radius, 1.)
     if cam.xi:
