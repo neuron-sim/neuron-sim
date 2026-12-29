@@ -4,10 +4,11 @@ from neuron_sim.ops.operator import Operator
 
 OPERATOR = Operator(
     name="inverse",
-    summary="Inverse-dynamics force assembly, with the discrete-time acceleration conversion.",
-    reference=("discrete_acc", "run"),
+    summary=("Inverse-dynamics force assembly, with the discrete-time acceleration conversion and the "
+             "constraint reaction at the requested acceleration."),
+    reference=("discrete_acc", "constraint_force", "run"),
     kernel=("build", "emit", "sbuf_bytes"),
-    static=("STAGES", "BINDING", "euler_damping", "check_options"),
+    static=("STAGES", "CONSTRAINT_READS", "BINDING", "constrained", "euler_damping", "check_options"),
     host=(),
     device_entry=None,
     status="chip",

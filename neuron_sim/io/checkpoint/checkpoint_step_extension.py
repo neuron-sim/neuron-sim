@@ -30,7 +30,7 @@ from neuron_sim.io.archive.archive_restore_transaction import (
     archive_restore_transaction,
     model_digest,
 )
-from neuron_sim.io.checkpoint.state_archive import STATE_FIELDS, _stable
+from neuron_sim.io.checkpoint.state_archive import STATE_FIELDS, _describe, _stable, _Unstable
 
 OPERATOR = Operator(
     name="checkpoint_step_extension",
@@ -78,6 +78,8 @@ def _contract(sim):
     if extensions:
         stat = dict(stat)
         del stat[plan.EXTENSION_KEY]
+    # Terms run on the host between steps, so neither the model nor the declarations describe them.
+    extensions.extend(_term_records(sim))
     # A static configuration object has no stable bytes of its own (its array bytes are memory
     # addresses); 32 bytes that describe it stand for it.
     stable = {key: _stable(key, value) for key, value in stat.items()}
@@ -87,6 +89,60 @@ def _contract(sim):
     if stat is not model.stat:
         model = replace(model, stat=stat)
     return model, extensions
+
+
+def _canonical(value):
+    """A numeric constant as a float64 array, so equal values given as a tuple, a list or an array of any
+    numeric type describe the same; any other value as it is."""
+    try:
+        array = np.asarray(value)
+    except (TypeError, ValueError, RecursionError):
+        return value
+    if array.dtype.kind in 'biuf':
+        return np.ascontiguousarray(array, dtype=np.float64)
+    return value
+
+
+def _term_records(sim):
+    """One ``['term', topic, name, mode, digest]`` per attached term, in step order.
+
+    The digest is the SHA-256 of a canonical description of the term's effective constants: the attach-time
+    ones with every later ``configure`` applied. A saved state restores only into a Sim whose records are equal,
+    so another term, another order or other constants (opposite forces, say) are refused.
+    """
+    records = []
+    for topic, name, stage, constants in getattr(sim, '_terms', ()):
+        digest = sha256()
+        try:
+            _describe({key: _canonical(value) for key, value in constants.items()}, digest.update, set())
+        except _Unstable as error:
+            raise ValueError(f'the constants of term {name!r} cannot be saved: {error}') from None
+        records.append(['term', topic, name, stage.mode, digest.hexdigest()])
+    return records
+
+
+def _terms_of(entries):
+    return [list(entry) for entry in entries if isinstance(entry, (list, tuple)) and entry[:1] == ['term']]
+
+
+def _check_terms(header, extensions):
+    """Refuse, with a message that says what differs, a file saved with other terms or term constants."""
+    saved = header.get('extensions')
+    saved = _terms_of(saved) if isinstance(saved, list) else []
+    current = _terms_of(extensions)
+    if saved == current:
+        return
+
+    def names(records):
+        return ', '.join(f'{record[2]} ({record[3]})' for record in records) or 'none'
+
+    if [record[:4] for record in saved] == [record[:4] for record in current]:
+        changed = [record[2] for record, other in zip(saved, current, strict=True) if record != other]
+        raise ValueError(f'the constants of term {", ".join(changed)} differ from the saved Sim\'s (the '
+                         'attach-time constants with every configure() applied); to branch with other constants, '
+                         'restore into a Sim with the saved ones, then configure it')
+    raise ValueError(f'the attached terms differ from those of the saved Sim: saved {names(saved)}, '
+                     f'this Sim {names(current)} (a state saved by 0.1.0 records no terms)')
 
 
 def _header(digest, extensions, state, count, ids, structure=None):
@@ -463,6 +519,7 @@ def restore_state(sim, path, *, env_ids=None, selected=None, remap=False):
     history = step_extension.read_state(sim)
     template = sim.read(*STATE_FIELDS, env_ids=[]) | history
     raw = _read(path)
+    _check_terms(raw[2], extensions)
     if remap and raw[2].get('model') != digest:
         arrays, ids = _remap(sim, raw, extensions, history, template)
     else:

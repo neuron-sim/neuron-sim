@@ -304,6 +304,50 @@ def test_redistribute_with_preserved_centre_of_mass_keeps_the_total():
                                before["body_mass"][:, [BASE, ARM]].sum(axis=1), rtol=1e-12)
 
 
+ROW = "<mujoco><worldbody>" + "".join(
+    f'<body name="{name}" pos="{index} 0 0"><freejoint/><geom size=".1" mass="1"/></body>'
+    for index, name in enumerate("abc")) + "</worldbody></mujoco>"
+
+
+def _centres(sim):
+    """The mass-weighted centre (x) of the three bodies of ROW in each row, and their total mass."""
+    sim.forward()
+    x = sim.read("xipos")["xipos"][:, 1:, 0]
+    m = sim.solver("rigid").read("body_mass")["body_mass"][:, 1:]
+    return (m * x).sum(axis=1) / m.sum(axis=1), m.sum(axis=1)
+
+
+@pytest.mark.parametrize("delta", [[.25, -.5, .25], [.4, -.5, .1]], ids=["even", "uneven"])
+def test_redistribute_replaces_an_earlier_centre_of_mass_offset(delta):
+    """Row 0 has its middle body's centre moved 0.3 m by com(); redistribute starts the group from the model's
+    values (the replacement rule), so both rows keep the model's centre, 1 m, also after a reset."""
+    sim = ns.Sim(ROW, 2, "cpu", np.float64, options=[ns.rigid.Options(body_override=True)])
+    model = _tables(sim)
+    randomize.com(sim, ((.3, .3), (0., 0.), (0., 0.)), bodies="b", env_ids=[0])
+    np.testing.assert_allclose(_centres(sim)[0], [1.1, 1.], rtol=1e-12)
+    randomize.redistribute(sim, list("abc"), delta)
+    after = _tables(sim)
+    np.testing.assert_array_equal(after["body_ipos"], model["body_ipos"])
+    for label in ("after", "after reset"):
+        centre, total = _centres(sim)
+        np.testing.assert_allclose(centre, [1., 1.], rtol=1e-12, err_msg=label)
+        np.testing.assert_allclose(total, [3., 3.], rtol=1e-12, err_msg=label)
+        sim.reset()
+    _same(_tables(sim), after)
+
+
+def test_redistribute_without_persist_keeps_the_reset_values():
+    """With persist=False the reset values stay those of the last persisting call, the com() offset here."""
+    sim = ns.Sim(ROW, 2, "cpu", np.float64, options=[ns.rigid.Options(body_override=True)])
+    randomize.com(sim, ((.3, .3), (0., 0.), (0., 0.)), bodies="b", env_ids=[0])
+    persisted = _tables(sim)
+    randomize.redistribute(sim, list("abc"), [.25, -.5, .25], persist=False)
+    np.testing.assert_allclose(_centres(sim)[0], [1., 1.], rtol=1e-12)
+    sim.reset()
+    _same(_tables(sim), persisted)
+    np.testing.assert_allclose(_centres(sim)[0], [1.1, 1.], rtol=1e-12)
+
+
 def test_redistribute_infeasible_bounds_are_refused():
     sim = _sim()
     before = _tables(sim)

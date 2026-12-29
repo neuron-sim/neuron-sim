@@ -473,6 +473,28 @@ release is made.
   that raised gave 1); it now exits 1 and still writes the report.
 - `tools.bench.mujoco_baseline` drew each call's actions environment-major in float64, so for the same seed the
   engine and the baseline gave an environment different actions; both now draw time-major and round to float32.
+- `sim.query("inverse")` at an active constraint (a joint limit, contact, equality or friction loss) returned a
+  force that does not give the requested acceleration: it subtracted the constraint force of the forward pass
+  instead of the reaction at the requested acceleration (a slider 1 cm below its limit, asked for zero
+  acceleration: -25 N, which accelerates it at 23.75 m/s^2; MuJoCo's `mj_inverse` gives -500 N). The `inverse`
+  operator now evaluates the forward pass's constraint rows at the requested (continuous) acceleration, as
+  `mj_inverse` does, on `"cpu"` and `"simulator"` (the kernel reads the constraint rows and runs the solver's
+  constraint update); applying the result gives the requested acceleration back. `"trainium"` keeps refusing
+  a model with constraint rows, now with a message that names the reason. The trainium refusal is checked by
+  `tests/rigid/wiring/test_inverse.py`, which has not run on a chip yet.
+- `sim.set_state`, `sim.restore` and `ns.load` accepted a state saved from a Sim with other term constants (two
+  sliders pushed by opposite `disturbance_event` forces had equal snapshots, and the target then moved the other
+  way), although restoring needs the same attached Options. A saved state now records each term (topic, name,
+  phase and a digest of its constants with every `sim.configure` applied, in step order), and a restore with
+  other terms or constants raises `ns.errors.StateError` naming the term before any row changes. Equal
+  constants given as tuples or arrays restore as before. A state saved by 0.1.0 from a Sim with terms is
+  refused (it records no terms); save it again. Sims without terms save the same bytes as before.
+- `ns.randomize.redistribute` kept a previous `ns.randomize.com` (or `payload`) offset of the group's bodies, so
+  with `preserve_com` it preserved neither the model's centre of mass nor the one before the call (three 1 kg
+  bodies, the middle one's centre moved 0.3 m: 1.10 m before, 1.05 m after and after a reset). As the
+  replacement rule says, it now starts the group's bodies from the model's values for their centres of mass too
+  (`body_ipos`, also in the reset values with `persist=True`): the model's centre, 1.00 m, before and after a
+  reset.
 
 ## [0.1.0] - 2026-12-28
 

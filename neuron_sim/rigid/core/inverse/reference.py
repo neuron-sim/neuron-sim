@@ -8,11 +8,12 @@ import numpy as np
 
 from neuron_sim.rigid.integrators.integrate_implicit.static import implicit_tables
 from neuron_sim.rigid.core.inverse.static import BINDING as BINDING
-from neuron_sim.rigid.core.inverse.static import check_options, euler_damping
+from neuron_sim.rigid.core.inverse.static import check_options, constrained, euler_damping
 from neuron_sim.primitives.support import reference as _support
 from neuron_sim.rigid.core.solve_m import reference as solve_m
 from neuron_sim.rigid.integrators.deriv import deriv_smooth_vel
 from neuron_sim.rigid.integrators.integrate_implicit.reference import _free_bias
+from neuron_sim.solver.core.solver_common.reference import init_context
 from neuron_sim.types import Data, EnableBit, IntegratorType, Model
 
 
@@ -43,12 +44,26 @@ def discrete_acc(m: Model, d: Data) -> Data:
     return d.replace(qacc=solve_m.solve(m, d.qLD, d.qLDiagInv, qfrc))
 
 
+def constraint_force(m: Model, d: Data, qacc) -> np.ndarray:
+    """The constraint reaction at ``qacc``: the forward pass's rows (Jacobian, reference acceleration,
+    impedance, friction loss, cones) evaluated at that acceleration, as the solver's objective does.
+
+    A model without constraint rows keeps the prepared ``qfrc_constraint``.
+    """
+    if not constrained(m):
+        return d.qfrc_constraint
+    return init_context(m, d, qacc).qfrc_constraint
+
+
 def run(m: Model, d: Data) -> Data:
-    """Use prepared bias/passive/constraint forces; preserve the supplied qacc."""
+    """Use prepared bias and passive forces; evaluate the constraint reaction at the (continuous) qacc.
+
+    The supplied qacc is preserved.
+    """
     check_options(m)
     converted = discrete_acc(m, d) if m.opt.enableflags & EnableBit.INVDISCRETE else d
     qfrc_inverse = (
         d.qfrc_bias + _support.mul_m(m, d, converted.qacc)
-        - d.qfrc_passive - d.qfrc_constraint
+        - d.qfrc_passive - constraint_force(m, d, converted.qacc)
     )
     return d.replace(qfrc_inverse=qfrc_inverse)

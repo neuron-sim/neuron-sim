@@ -20,12 +20,13 @@ def run(sim, qacc=None):
 
     reference, simulator: a forward pass runs on a copy of the state (positions, velocities,
     controls and loads as they are now), ``qacc`` replaces its acceleration and the ``inverse``
-    stage runs on it. The constraint force is the one of that forward pass, as the operator takes
-    prepared forces: the result is exact for an acceleration the forward pass produced or when no
-    constraint is active.
+    stage runs on it. The constraint force is the reaction of that forward pass's constraint rows
+    (joint limits, contacts, equalities, friction loss) evaluated at the requested acceleration, as
+    MuJoCo's ``mj_inverse`` does: applying the result as ``qfrc_applied`` reproduces ``qacc``,
+    also at an active limit or contact.
     trainium: the device path computes the same terms from the resident state (tendon springs and
-    dampers included); it needs one core and continuous dynamics without constraints or tendon
-    armature, and raises ``NotImplementedError`` otherwise.
+    dampers included); it needs one core and continuous dynamics without constraint rows or tendon
+    armature, and raises ``NotImplementedError`` naming the reason otherwise.
 
     On every device each environment is its own row: a row of ``qacc`` that is not finite (also the
     stored acceleration of an environment that diverged) gives a result row that is not finite, and

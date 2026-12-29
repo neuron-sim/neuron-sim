@@ -114,6 +114,64 @@ def test_forward_inverse_match(dtype, integrator, invdiscrete, eulerdamp):
     check_inverse(mjm, 7, dtype, finite_difference=invdiscrete)
 
 
+EQUALITY = '''
+      <mujoco><option timestep=".005" gravity="-1 -1 -10"/>
+        <worldbody><geom type="plane" size="10 10 .001"/>
+          <body pos="0 0 1"><geom size=".1" pos=".1 .2 .3"/>
+            <joint name="jnt1" axis="0 1 0" stiffness=".25" damping=".125"/>
+            <body pos="0 0 1"><geom size=".1" pos=".1 .2 .3"/>
+              <joint name="jnt2" axis="0 1 0" stiffness=".6" damping=".3"/>
+            </body></body></worldbody>
+        <actuator><motor joint="jnt1"/></actuator>
+        <equality><joint joint1="jnt1" joint2="jnt2"/></equality>
+      </mujoco>'''
+REACTION_CASES = [(IntegratorType.EULER, False, True), (IntegratorType.EULER, True, True),
+                  (IntegratorType.EULER, True, False), (IntegratorType.IMPLICITFAST, False, False),
+                  (IntegratorType.IMPLICITFAST, True, False)]
+REACTION_IDS = ['euler', 'euler-discrete-damped', 'euler-discrete', 'implicitfast', 'implicitfast-discrete']
+
+
+def requested(integrator, discrete, eulerdamp):
+    """The EQUALITY model forwarded, then given random accelerations, and MuJoCo's inverse at them.
+
+    The equality row is active, so its reaction at the requested acceleration differs from the forward pass's.
+    """
+    mjm = mujoco.MjModel.from_xml_string(EQUALITY)
+    mjm.opt.integrator = integrator
+    if discrete:
+        mjm.opt.enableflags |= mujoco.mjtEnableBit.mjENBL_INVDISCRETE
+    if not eulerdamp:
+        mjm.opt.disableflags |= mujoco.mjtDisableBit.mjDSBL_EULERDAMP
+    prepared = testing.staged(mjm, testing.states(mjm, 7, seed=826), "mj_forward")
+    rng = np.random.default_rng(3)
+    for state in prepared:
+        state.qacc[:] = rng.normal(size=mjm.nv)
+    expected = np.stack([state.qfrc_inverse for state in testing.staged(mjm, prepared, "mj_inverse")])
+    return mjm, prepared, expected
+
+
+def _relative(actual, expected):
+    # The floor of the inverse tolerance table.
+    return np.max(np.abs(actual - expected) / (np.abs(expected) + 0.222))
+
+
+# Accelerations of order one, forces of order one: a few dozen roundings in float32 (2.4e-7 measured, 1e-5 is
+# about 80 ulp); float64 measures 2e-16.
+REACTION_TOLERANCE = {np.float64: 1e-12, np.float32: 1e-5}
+
+
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+@pytest.mark.parametrize("integrator,discrete,eulerdamp", REACTION_CASES, ids=REACTION_IDS)
+def test_constraint_reaction_at_the_requested_acceleration(integrator, discrete, eulerdamp, dtype):
+    """mj_inverse evaluates the constraint rows at the requested (continuous) acceleration, not at the forward
+    pass's; the forward reaction misses MuJoCo by about 1.1 here."""
+    mjm, prepared, expected = requested(integrator, discrete, eulerdamp)
+    model = load_model(mjm, dtype)
+    data = loader.put_data(mjm, prepared, model, dtype=dtype)
+    assert data.efc_active.any()
+    assert _relative(inverse.run(model, data).qfrc_inverse, expected) <= REACTION_TOLERANCE[dtype]
+
+
 @pytest.mark.parametrize("dtype", [np.float64, np.float32])
 @pytest.mark.parametrize("discrete", [False, True])
 def test_inverse_tendon_armature(dtype, discrete):
@@ -306,6 +364,25 @@ def test_implicit_derivatives(free, tmp_path):
     for force in (simulated, _compiled(kernel, data, tmp_path)):
         _testing.assert_kernel_fields(SEGMENT, '*', {'qfrc_inverse': force}, {'qfrc_inverse': reference})
         assert np.linalg.norm(force - reference) < np.linalg.norm(reference - baseline)
+
+
+@pytest.mark.simulator
+@pytest.mark.parametrize("integrator,discrete,eulerdamp", REACTION_CASES, ids=REACTION_IDS)
+def test_kernel_constraint_reaction(integrator, discrete, eulerdamp):
+    """The kernel evaluates the reaction at the requested acceleration as the reference does: both against MuJoCo
+    (the Euler conversion with damping solves for the continuous acceleration first)."""
+    from neuron_sim.rigid.core.inverse import kernel as inverse_kernel
+    from tests.support import kernel_contract_checks as _testing
+
+    mjm, prepared, expected = requested(integrator, discrete, eulerdamp)
+    model = load_model(mjm, np.float32)
+    data = loader.put_data(mjm, prepared, model, dtype=np.float32)
+    kernel = inverse_kernel.build(model)
+    assert {'efc_J', 'efc_aref', 'efc_D', 'efc_active'} <= set(kernel.input_names)
+    assert 'qfrc_constraint' not in kernel.input_names
+    with _testing.simulator_only():
+        actual = kernel.simulate(data).qfrc_inverse
+    assert _relative(actual, expected) <= REACTION_TOLERANCE[np.float32]
 
 
 @pytest.fixture(scope="module", params=[IntegratorType.EULER, IntegratorType.IMPLICITFAST],

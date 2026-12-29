@@ -83,7 +83,9 @@ replaces its load of the previous step and keeps every other change of `xfrc_app
 computes its load from the poses and velocities the step starts from, so no `sim.forward()` is needed after
 a reset. Before each step every load term runs the kinematics, centre-of-mass and body-velocity passes of the
 step on the current state: on `"cpu"` and `"simulator"` on a copy of it, on `"trainium"` on the device state
-with their outputs in scratch device memory, which leaves the state unchanged.
+with their outputs in scratch device memory, which leaves the state unchanged. A saved state (`sim.save`,
+`sim.get_state`) records the terms, their order and their constants with every `sim.configure` applied, and
+restores only into a Sim whose terms are the same (see [state](../guide/state.md)).
 
 - `disturbance_event`: scheduled world wrenches at body-local points. Constants: `start`, `stop` (step
   indices), `body_id`, `local_pos`, `force`, `torque`; tables are `(N, ...)` for every environment or
@@ -108,8 +110,11 @@ with their outputs in scratch device memory, which leaves the state unchanged.
   with all its events.
 - `sim.query("inverse", qacc=None)`: the generalized force `qfrc_inverse[nenv, nv]` that produces the
   acceleration `qacc` at the current state (the stored `qacc` when none is given). `qacc` is a
-  `(nenv, nv)` NumPy array of the Sim dtype. The simulation is unchanged. A non-finite `qacc` row gives a
-  non-finite result row on every device; the other rows are answered.
+  `(nenv, nv)` NumPy array of the Sim dtype. The simulation is unchanged. The constraint force in it is the
+  reaction of the constraint rows (joint limits, contacts, equalities, friction loss) at the requested
+  acceleration, as in MuJoCo's `mj_inverse`: applying the result as `qfrc_applied` gives back `qacc`, also at
+  an active limit or contact. A non-finite `qacc` row gives a non-finite result row on every device; the
+  other rows are answered.
 - `sim.query("dynamics_query", body_ids=..., points=..., env_ids=None)`: point Jacobians (`jacp`, `jacr`),
   the mass matrix, gravity and the whole velocity-dependent bias for one body and one world point per
   selected environment. The bias includes the tendon-armature bias of spatial tendons. With
@@ -162,8 +167,10 @@ runs the NKI kernels in the NKI simulator and `"trainium"` on a NeuronCore. See 
   records, a model with gravity compensation or fluid forces is refused on `"trainium"` as above.
 - `resident_mocap_sequence` (mocap playback, one sample per step) runs on `"simulator"` only; other devices
   raise `NotImplementedError`.
-- `inverse` on `"trainium"` computes the same terms from the device state. It needs continuous dynamics
-  without constraints or tendons, and raises `NotImplementedError` otherwise. It also needs one core and
+- `inverse` evaluates the constraint reaction at the requested acceleration on `"cpu"` and `"simulator"`.
+  On `"trainium"` it computes the same terms from the device state; it needs continuous dynamics without
+  constraint rows or tendon armature, and raises `NotImplementedError` naming the reason otherwise (a joint
+  limit, contact, equality or friction loss in the model is such a row, active or not). It also needs one core and
   envs_per_partition 1: a sharded or packed Sim raises `ns.errors.UnsupportedSettingError` (also a
   `NotImplementedError`). `dynamics_query` runs on every device (on trainium: one core, envs_per_partition 1).
 
@@ -194,7 +201,7 @@ runs the NKI kernels in the NKI simulator and `"trainium"` on a NeuronCore. See 
   lower > upper raises `ns.errors.InvalidArgumentError` when the Sim is made.
 - Polynomial stiffness or damping, actuator damping and geom or pair adhesion raise `NotImplementedError`
   later, when the step is built (the first step or forward).
-- Load terms are refused on `"trainium"`; mocap playback runs on `"simulator"` only.
+- Mocap playback runs on `"simulator"` only; the load terms run on every device (see Devices).
 - Per-environment body records (`body_override`, `ns.randomize`) set the mass matrix, gravity, bias, joint
   motion axes and `xipos`, and through `xipos` the point where `xfrc_applied`, gravity compensation, fluid
   forces and the load terms apply. `sim.read("ximat")` keeps the model's inertial frame. The subtree
