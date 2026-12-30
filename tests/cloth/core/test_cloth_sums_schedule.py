@@ -1,4 +1,4 @@
-"""The block schedule of the cloth sums leaf (``batch.fan_schedule``, ``cloth_resident._sums``).
+"""The block schedule of the cloth sums leaf (``batch._fan_schedule``, ``cloth_resident._sums``).
 
 With its tables in HBM the sums leaf reads only the blocks a reference layout reaches and counts the used rows it
 left out (``sums_missed``); the runtime runs the leaf's full version on a batch where that count is not 0
@@ -142,7 +142,7 @@ def test_a_repair_runs_exactly_where_the_schedule_misses(order, launch):
     applied = _forces(initial, 11)
     with _sums_only((2, 3)):
         scheduled = cloth_resident.build(entry.bind(model, **material), applied=True)
-        with patch.object(batch, 'fan_schedule', lambda *args: ({}, 0)):
+        with patch.object(batch, '_fan_schedule', lambda *args: ({}, 0)):
             full = cloth_resident.build(entry.bind(model, **material), applied=True)
     assert not any(hasattr(leaf.kernel, 'repair') for leaf in full.program.steps)
     sums = next(leaf for leaf in scheduled.program.steps if leaf.kernel.segment == 'cloth_sums')

@@ -140,7 +140,7 @@ def _history(cx, model, chunk=None):
 
 # the node sums of the sums leaf: (group, endpoint slot table, slot of each material element, endpoint values, sums)
 # the sums leaf's count of the used rows its block schedule left out (``_sums``), one value per environment
-MISSED = 'sums_missed'
+_MISSED = 'sums_missed'
 _SUMS = (('face', 'faces', 'face_slot', ('face_air', 'triangle_force'), ('wind_force', 'membrane_force')),
          ('hinge', 'hinges', 'hinge_slot', ('hinge_end',), ('hinge_force',)),
          ('seam', 'seam_edges', 'seam_slot', ('seam_end',), ('seam_force',)))
@@ -151,14 +151,14 @@ def _sums(cx, model, chunk=None, scheduled=True):
     material fans (``batch._fan_sums``), ``chunk`` nodes at a time.
 
     With tables in HBM and ``scheduled``, each gather reads only the blocks the reference layout reaches
-    (``batch.fan_schedule``) when that leaves blocks out, and the leaf also writes ``MISSED``: per environment the
+    (``batch._fan_schedule``) when that leaves blocks out, and the leaf also writes ``_MISSED``: per environment the
     number of used rows the schedule did not cover (0.0 for a state in a reference layout). The runtime runs the
     leaf's full version (``scheduled=False``) on a batch where it is not 0 (``resident_plan.Leaf.repair``)."""
     fields = cx.fields
     groups = [(group, batch._endpoints(cx, fields[references]), fields[slots], [fields[name] for name in values],
                sums) for group, references, slots, values, sums in _SUMS if references in fields]
     schedule, saved = ({}, 0) if batch._block(cx) is None or not scheduled else \
-        batch.fan_schedule(model.binding, model.nnode, chunk, batch._block(cx))
+        batch._fan_schedule(model.binding, model.nnode, chunk, batch._block(cx))
     missed = cx.binary('fill', cx.temp(1, 1), 0.) if saved else None
 
     def emit(start, count):
@@ -183,7 +183,7 @@ def _sums(cx, model, chunk=None, scheduled=True):
 
     result = batch._blocks(cx, model.nnode, chunk, emit, _store(cx))
     if saved:
-        result[MISSED] = missed
+        result[_MISSED] = missed
     return result
 
 
@@ -391,15 +391,16 @@ def build(m, G=1, *, applied=False, uniform=True):
         kernel = batch._fit(lambda layout: _kernel(name, model, inputs, constants, partial(emit, chunk=layout[0]),
                                                    block=layout[1]), layouts)
         kernel.cloth_params = tuple((key, rows, width) for key, (rows, width, _) in constants.items())
-        if MISSED in kernel.writes:
+        if _MISSED in kernel.writes:
             # the leaf's full version, which the runtime runs on a batch whose state the block schedule does not
-            # cover (resident_plan.repair_of): the same inputs, every output but the count
+            # cover (resident_plan.repair_of): the same inputs, every output but the count, in the layout of the
+            # other leaves (``_CHUNKS``)
             full = batch._fit(lambda layout: _kernel(name, model, inputs, constants,
                                                      partial(emit, chunk=layout[0], scheduled=False),
-                                                     block=layout[1]), layouts)
+                                                     block=layout[1]))
             full.cloth_params = kernel.cloth_params
             full.repairs = kernel.segment
-            kernel.repair = MISSED, full
+            kernel.repair = _MISSED, full
         # a field an earlier leaf of this program wrote is read in its new version
         sources = {key: produced.get(key, key if key in specs else 'next_' + key) for key in inputs}
         outputs = {}

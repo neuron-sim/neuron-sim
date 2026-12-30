@@ -347,7 +347,7 @@ def _gather_many(cx, sources, rows, width=None, *, blocks=None, need=None, misse
     (or groups of ``width``) at a time.
 
     ``blocks`` (a set of block numbers of ``_chunks``) reads only those blocks of the tables in HBM (a schedule,
-    ``fan_schedule``): a row in another block gets 0.0, not its value. With ``need`` (1.0 for the rows whose value
+    ``_fan_schedule``): a row in another block gets 0.0, not its value. With ``need`` (1.0 for the rows whose value
     is used) and ``missed`` (an accumulator of the rows' shape) each needed row in a block left out adds 1.0 to
     ``missed``, so a caller knows when the schedule did not cover its rows.
 
@@ -488,7 +488,7 @@ def _fan_sums(cx, model, group, values, endpoints, slots, vertex, known, nodes, 
     constants) and keeps those that name n, so each copy of a split vertex takes only its own; the K terms add in
     fan order. A spare slot (material vertex -1) gets zero.
 
-    ``schedule(column, site)`` (``fan_schedule`` of these node slots) gives the blocks each gather from a table in
+    ``schedule(column, site)`` (``_fan_schedule`` of these node slots) gives the blocks each gather from a table in
     HBM reads, or None for all; ``missed`` (n, 1) then counts the rows whose value is used but lies in a block left
     out. A row whose value is not used may get 0.0 instead of what a full read gives: every such value is an
     index or a 0/1 mask times a hit of 0 (``element``, ``end``, ``row``, ``owner`` through ``same``), or it is
@@ -532,7 +532,7 @@ def _fan_sums(cx, model, group, values, endpoints, slots, vertex, known, nodes, 
     return totals
 
 
-def fan_schedule(model, nnode, chunk, block):
+def _fan_schedule(model, nnode, chunk, block):
     """The blocks ``_fan_sums`` reads from its tables in HBM when the state has a reference layout: ``(schedule,
     saved)``, ``schedule`` {(group, start, column, site): frozenset of block numbers} for node slots ``start`` on (``_chunks(nnode, chunk)``) and tables
     read ``block`` rows at a time (``_chunks``). ``site`` is ``fan`` (the fan constants by material vertex),
@@ -2226,7 +2226,7 @@ _SUMS_CHUNK = 256
 def _sums_layouts():
     """``_CHUNKS`` in the order the fan sums (``cloth_resident._sums``) try them: the layouts with tables in HBM and
     node chunks of more than ``_SUMS_CHUNK`` last. With its tables in HBM the leaf reads only the blocks its block
-    schedule names (``fan_schedule``), so a smaller node chunk reaches fewer of them; each chunk repeats the
+    schedule names (``_fan_schedule``), so a smaller node chunk reaches fewer of them; each chunk repeats the
     leaf's Vector work, so a smaller one costs instructions. On trn2 (2026-12-30) the 64 x 64 sums leaf took
     1,646 ms at (1024, 2048) without a schedule; with it 497 ms there, 315 ms at (512, 2048), 273 ms at (512, 1024),
     183 ms at (256, 1024), 148 ms at (128, 1024); (256, 2048) is the first of them that fits in SBUF and keeps the
