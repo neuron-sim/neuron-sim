@@ -7,7 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 change the public interface; a patch release contains fixes only. `docs/release-process.md` describes how a
 release is made.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-30
 
 ### Added
 

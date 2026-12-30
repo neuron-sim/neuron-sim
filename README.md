@@ -10,7 +10,7 @@ together, with the environment axis first.
 
 Documentation: https://neuron-sim.github.io/docs/
 
-Status: version 0.1.0, the first public release. Interfaces may change while the version is 0.x. Every test
+Status: version 0.2.0. Interfaces may change while the version is 0.x. Every test
 tier ran on Trainium2 for this release; measured speed and test results are on the
 [measured performance](https://neuron-sim.github.io/docs/performance/) page.
 
@@ -337,7 +337,7 @@ A paper or report will be cited here once it is out. Until then:
   title   = {neuron-sim: batched physics and rendering on AWS Trainium},
   author  = {Deng, Hokin},
   year    = {2026},
-  version = {0.1.0}
+  version = {0.2.0}
 }
 ```
 

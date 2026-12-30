@@ -93,7 +93,7 @@ The engine has 1,764 operators: 1,319 public (1,162 verified on Trainium, 9 veri
 
 ## Status of verification
 
-- Version 0.1.0 is the first public release. The version is in `neuron_sim/__init__.py` (`ns.__version__`).
+- This is version 0.2.0. The version is in `neuron_sim/__init__.py` (`ns.__version__`).
   While the version is 0.x, the public interface may change between minor releases.
 - Every test tier ran for this release: the reference tests on the CPU, the simulator and compiled tests, and the
   chip tests on Trainium2. The results and measured speed are on the [measured performance](performance.md) page.
