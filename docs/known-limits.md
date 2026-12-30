@@ -251,8 +251,8 @@ is a way. The topic and guide pages give more detail.
   (4,096 vertices, 7,938 triangles) are checked, with and without weight; 128 x 128 builds. A larger sheet costs
   more instructions per step: about 0.13 million per launch batch for 64 x 64, 1.6 million for 128 x 128. A
   cloth with a step variant runs the host step on the simulator and has no such limit there. On a chip
-  (2026-12-29) the cloth wiring cases and the cloth operator tests ran on trainium; the 64 x 64 sheet is checked
-  on the NKI simulator only so far.
+  (2026-12-29) the cloth wiring cases and the cloth operator tests ran on trainium; on 2026-12-30 the weighted
+  11 x 11, 32 x 32 and 64 x 64 sheets stepped there within the cpu bound.
 - On trainium a large cloth sheet is slower per step than on cpu. On a chip (2026-12-30, 2 environments) the
   cloth step of a 64 x 64 sheet took 626 ms (2,029 ms before the block schedule below; cpu about 255 ms) and the
   cloth-rigid step 674 ms (2,085 ms; cpu 239 ms); the cloth step of 32 x 32 94 ms (155 ms; cpu 69 ms). The fan sums of a sheet whose tables
