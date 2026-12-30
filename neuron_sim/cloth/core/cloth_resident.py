@@ -139,27 +139,52 @@ def _history(cx, model, chunk=None):
 
 
 # the node sums of the sums leaf: (group, endpoint slot table, slot of each material element, endpoint values, sums)
+# the sums leaf's count of the used rows its block schedule left out (``_sums``), one value per environment
+MISSED = 'sums_missed'
 _SUMS = (('face', 'faces', 'face_slot', ('face_air', 'triangle_force'), ('wind_force', 'membrane_force')),
          ('hinge', 'hinges', 'hinge_slot', ('hinge_end',), ('hinge_force',)),
          ('seam', 'seam_edges', 'seam_slot', ('seam_end',), ('seam_force',)))
 
 
-def _sums(cx, model, chunk=None):
+def _sums(cx, model, chunk=None, scheduled=True):
     """The sums leaf: the endpoint forces of the faces, hinges and seams summed onto the node slots over the
-    material fans (``batch._fan_sums``), ``chunk`` nodes at a time."""
+    material fans (``batch._fan_sums``), ``chunk`` nodes at a time.
+
+    With tables in HBM and ``scheduled``, each gather reads only the blocks the reference layout reaches
+    (``batch.fan_schedule``) when that leaves blocks out, and the leaf also writes ``MISSED``: per environment the
+    number of used rows the schedule did not cover (0.0 for a state in a reference layout). The runtime runs the
+    leaf's full version (``scheduled=False``) on a batch where it is not 0 (``resident_plan.Leaf.repair``)."""
     fields = cx.fields
     groups = [(group, batch._endpoints(cx, fields[references]), fields[slots], [fields[name] for name in values],
                sums) for group, references, slots, values, sums in _SUMS if references in fields]
+    schedule, saved = ({}, 0) if batch._block(cx) is None or not scheduled else \
+        batch.fan_schedule(model.binding, model.nnode, chunk, batch._block(cx))
+    missed = cx.binary('fill', cx.temp(1, 1), 0.) if saved else None
 
     def emit(start, count):
         vertex, known, nodes = batch._node_rows(cx, fields['node_id'], start, count)
+        rows = cx.binary('fill', nodes, 0.) if saved else None
         result = {}
         for group, endpoints, slots, values, sums in groups:
-            totals = batch._fan_sums(cx, model.binding, group, values, endpoints, slots, vertex, known, nodes)
+            def site(column, name, group=group):
+                return schedule.get((group, start, column, name))
+
+            totals = batch._fan_sums(cx, model.binding, group, values, endpoints, slots, vertex, known, nodes,
+                                     site if saved else None, rows)
             result.update(zip(sums, totals, strict=True))
+        if saved:
+            # the rows' misses summed into the leaf's count: (count, 1) read as one row, then its sum
+            across = batch._issue(cx, 'reshape', cx.temp(1, count), rows)
+            total = cx.temp(1, 1)
+            cx.issue('sum_cols', total, across)
+            cx.issue('add', missed, missed, total)
+            batch._release(cx, rows, across, total)
         return result
 
-    return batch._blocks(cx, model.nnode, chunk, emit, _store(cx))
+    result = batch._blocks(cx, model.nnode, chunk, emit, _store(cx))
+    if saved:
+        result[MISSED] = missed
+    return result
 
 
 def _nodes(cx, model, chunk=None):

@@ -313,9 +313,14 @@ def _gather_blocks(cx, table, rows, width=None):
     return _gather_many(cx, [table], rows, width)[0]
 
 
-def _gather_many(cx, sources, rows, width=None):
+def _gather_many(cx, sources, rows, width=None, *, blocks=None, need=None, missed=None):
     """``[_gather(cx, data, rows, width) for data in sources]``, a table in HBM read one block of ``cx.block`` rows
     (or groups of ``width``) at a time.
+
+    ``blocks`` (a set of block numbers of ``_chunks``) reads only those blocks of the tables in HBM (a schedule,
+    ``fan_schedule``): a row in another block gets 0.0, not its value. With ``need`` (1.0 for the rows whose value
+    is used) and ``missed`` (an accumulator of the rows' shape) each needed row in a block left out adds 1.0 to
+    ``missed``, so a caller knows when the schedule did not cover its rows.
 
     Each block is loaded once (``_load``); a row of ``rows`` in the block (``_block_rows``) is gathered from it at
     its local number and committed to the result, a row outside it keeps what it has. Every row is taken from one
@@ -339,8 +344,17 @@ def _gather_many(cx, sources, rows, width=None):
         for index in members:
             results[index] = cx.temp(rows.shape[0], width or sources[index].width)
             cx.issue('fill', results[index], results[index], 0.)
-        blocks = _chunks(count, _block(cx))
-        for (start, length), (safe, inside) in zip(blocks, _block_rows(cx, rows, blocks), strict=True):
+        chunks = _chunks(count, _block(cx))
+        chosen = range(len(chunks)) if blocks is None else blocks
+        covered = None
+        if missed is not None and len(set(chosen)) < len(chunks):
+            covered = cx.binary('fill', rows, 0.)
+        for index, ((start, length), (safe, inside)) in enumerate(zip(chunks, _block_rows(cx, rows, chunks),
+                                                                      strict=True)):
+            if index not in chosen:
+                continue
+            if covered is not None:
+                cx.issue('add', covered, covered, inside)
             words = {}
             for index in members:
                 table = sources[index]
@@ -352,6 +366,14 @@ def _gather_many(cx, sources, rows, width=None):
                 _issue(cx, 'commit', results[index], part, inside)
                 _release(cx, data, part)
             _release(cx, *words.values())
+        if covered is not None:
+            # a needed row outside the blocks read: need x (1 - covered), each 0.0 or 1.0
+            cx.issue('mul', covered, covered, need)
+            cx.issue('sub', covered, need, covered)
+            cx.issue('add', missed, missed, covered)
+            cx.release(covered)
+    if blocks is not None and len(shared) > 1:
+        raise ValueError('a block schedule reads tables of one row count')
     return results
 
 
@@ -426,7 +448,7 @@ def _release(cx, *tiles):
             cx.release(tile)
 
 
-def _fan_sums(cx, model, group, values, endpoints, slots, vertex, known, nodes):
+def _fan_sums(cx, model, group, values, endpoints, slots, vertex, known, nodes, schedule=None, missed=None):
     """Sum each of ``values`` (one row per endpoint, in storage order) onto the node slots ``nodes``.
 
     ``model`` is the cloth binding, ``group`` face, hinge or seam. ``endpoints`` (E * k, 1) holds the node slot of
@@ -436,7 +458,16 @@ def _fan_sums(cx, model, group, values, endpoints, slots, vertex, known, nodes):
     may be tables in HBM. Node slot n gathers the endpoints of its material vertex's fan (``_fan_tables``, kernel
     constants) and keeps those that name n, so each copy of a split vertex takes only its own; the K terms add in
     fan order. A spare slot (material vertex -1) gets zero.
+
+    ``schedule(column, site)`` (``fan_schedule`` of these node slots) gives the blocks each gather from a table in
+    HBM reads, or None for all; ``missed`` (n, 1) then counts the rows whose value is used but lies in a block left
+    out. A row whose value is not used may get 0.0 instead of what a full read gives: every such value is an
+    index or a 0/1 mask times a hit of 0 (``element``, ``end``, ``row``, ``owner`` through ``same``), or it is
+    dropped by a select (``_choose`` of ``parts``), so the sums are the same bits whenever ``missed`` stays 0.
     """
+    def site(column, name):
+        return None if schedule is None else schedule(column, name)
+
     width = endpoints.shape[0] // slots.shape[0]
     vertices = int(model.initial.count)
     tables = {name: table.reshape(vertices, -1) for name, table in _fan_tables(model).items()}
@@ -444,15 +475,19 @@ def _fan_sums(cx, model, group, values, endpoints, slots, vertex, known, nodes):
     for column in range(tables[group + '_fan'].shape[1]):
         # one fan column (V, 1) at a time: the constants take V rows, not V x K
         fans = [_constant(cx, tables[group + name][:, column]) for name in ('_fan', '_fan_end')]
-        element, end = _gather_many(cx, fans, vertex)
+        element, end = _gather_many(cx, fans, vertex, blocks=site(column, 'fan'), need=known, missed=missed)
         _release(cx, *fans)
         hit = cx.binary('ge', element, 0.)
         cx.issue('mul', hit, hit, known)
         safe = cx.select(hit, element, 0.)
-        row = _gather(cx, slots, safe)
+        if isinstance(slots, Table):
+            row, = _gather_many(cx, [slots], safe, blocks=site(column, 'slots'), need=hit, missed=missed)
+        else:
+            row = _gather(cx, slots, safe)
         cx.issue('scale', row, row, float(width))
         cx.issue('add', row, row, end)
-        owner, *parts = _gather_many(cx, (endpoints, *values), row)
+        owner, *parts = _gather_many(cx, (endpoints, *values), row, blocks=site(column, 'rows'), need=hit,
+                                     missed=missed)
         same = _issue(cx, 'same', cx.temp(*owner.shape), owner, nodes)
         cx.issue('mul', hit, hit, same)
         _release(cx, element, end, safe, owner, same)
@@ -466,6 +501,61 @@ def _fan_sums(cx, model, group, values, endpoints, slots, vertex, known, nodes):
                 cx.release(kept)
         _release(cx, row, hit)
     return totals
+
+
+def fan_schedule(model, nnode, chunk, block):
+    """The blocks ``_fan_sums`` reads from its tables in HBM when the state has a reference layout: ``(schedule,
+    saved)``, ``schedule`` {(group, start, column, site): frozenset of block numbers} for node slots ``start`` on (``_chunks(nnode, chunk)``) and tables
+    read ``block`` rows at a time (``_chunks``). ``site`` is ``fan`` (the fan constants by material vertex),
+    ``slots`` (the storage slot of each element) or ``rows`` (the endpoint rows and their values); a site whose
+    table fits one block is left out. ``saved`` is the number of block reads (per table) the schedule leaves out.
+
+    The reference layouts are those ``reference.create`` gives the model (material order, with and without
+    released tears and seams): the topology a Sim uploads and that no step changes. Only the rows whose value
+    ``_fan_sums`` uses count (known slots for ``fan``, hit fan entries for ``slots`` and ``rows``). A state in
+    another layout (a shuffled or restored storage order) is not covered: ``_fan_sums`` counts its rows in
+    ``missed`` and the runtime runs the full gather instead (``resident_plan.Leaf.repair``)."""
+    from neuron_sim.cloth.core.cloth_batch_state import reference
+
+    layouts = []
+    for release in (False, True):
+        for seam_release in (False, True):
+            try:
+                layouts.append(reference.create(model, [0], release, seam_release))
+            except ValueError:
+                continue
+    vertices = int(model.initial.count)
+    tables = {name: table.reshape(vertices, -1) for name, table in _fan_tables(model).items()}
+    schedule, total = {}, {}
+    for group, references, _ in _FAN_GROUPS:
+        if group + '_fan' not in tables:
+            continue
+        fan, fan_end = tables[group + '_fan'].astype(np.int64), tables[group + '_fan_end'].astype(np.int64)
+        for state in layouts:
+            ends = np.asarray(getattr(state, references))[0]
+            ids = np.asarray(getattr(state, group + '_id'))[0]
+            count, width = len(ends), int(np.prod(ends.shape[1:], dtype=int))
+            slots = np.empty(count, np.int64)
+            slots[ids] = np.arange(count)
+            node = np.asarray(state.node_id)[0][:, 0]
+            sizes = dict(fan=vertices, slots=count, rows=count * width)
+            for start, rows in _chunks(nnode, chunk):
+                known = node[start:start + rows] >= 0
+                vertex = np.where(known, node[start:start + rows], 0)
+                for column in range(fan.shape[1]):
+                    element = fan[vertex, column]
+                    hit = (element >= 0) & known
+                    safe = np.where(hit, element, 0)
+                    row = slots[safe] * width + fan_end[vertex, column]
+                    for name, wanted in (('fan', vertex[known]), ('slots', safe[hit]), ('rows', row[hit])):
+                        if block is None or sizes[name] <= block:
+                            continue
+                        starts = np.array([first for first, _ in _chunks(sizes[name], block)])
+                        reached = np.searchsorted(starts, wanted, side='right') - 1
+                        key = group, start, column, name
+                        schedule[key] = schedule.get(key, frozenset()) | frozenset(reached.tolist())
+                        total[key] = len(starts)
+    return schedule, sum(total[key] - len(blocks) for key, blocks in schedule.items())
 
 
 def _node_rows(cx, node_id, start, count):
