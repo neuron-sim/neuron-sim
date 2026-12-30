@@ -76,8 +76,9 @@ def test_sheet_fits(vertices, applied):
     assert [leaf.kernel.segment for leaf in plan.program.steps] == list(LEAVES)
     for leaf in plan.program.steps:
         assert leaf.kernel.sbuf_estimate <= conv.CAPACITY, (leaf.kernel.segment, leaf.kernel.sbuf_estimate)
-    # the instructions of one step (127,614 for 64 x 64 on 2026-12-29; 647,822 before the corners were read as
-    # runs of rows and the blocked gathers shared their masks)
+    # the instructions of one step (124,854 for 64 x 64 on 2026-12-30, the fan sums at node chunks of 256 with
+    # a block schedule; 127,614 on 2026-12-29; 647,822 before the corners were read as runs of rows and the
+    # blocked gathers shared their masks)
     total = sum(sum(leaf.kernel.instructions.values()) for leaf in plan.program.steps)
     assert total <= {11: 2_000, LARGEST: 130_000}[vertices], total
 

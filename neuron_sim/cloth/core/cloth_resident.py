@@ -371,7 +371,7 @@ def build(m, G=1, *, applied=False, uniform=True):
         sizes[APPLIED] = sizes['position']
         specs[APPLIED] = specs['position']
 
-    def stage(name, emit, ports):
+    def stage(name, emit, ports, layouts=None):
         constants = {key: sizes[key] for key in ports if key in params}
         inputs = {key: sizes[key] for key in ports if key not in constants}
         values = {}
@@ -389,8 +389,17 @@ def build(m, G=1, *, applied=False, uniform=True):
             inputs[packed] = (parameters[packed].size, 1, False)
             specs[packed] = resident.Tensor(parameters[packed].shape)
         kernel = batch._fit(lambda layout: _kernel(name, model, inputs, constants, partial(emit, chunk=layout[0]),
-                                                   block=layout[1]))
+                                                   block=layout[1]), layouts)
         kernel.cloth_params = tuple((key, rows, width) for key, (rows, width, _) in constants.items())
+        if MISSED in kernel.writes:
+            # the leaf's full version, which the runtime runs on a batch whose state the block schedule does not
+            # cover (resident_plan.repair_of): the same inputs, every output but the count
+            full = batch._fit(lambda layout: _kernel(name, model, inputs, constants,
+                                                     partial(emit, chunk=layout[0], scheduled=False),
+                                                     block=layout[1]), layouts)
+            full.cloth_params = kernel.cloth_params
+            full.repairs = kernel.segment
+            kernel.repair = MISSED, full
         # a field an earlier leaf of this program wrote is read in its new version
         sources = {key: produced.get(key, key if key in specs else 'next_' + key) for key in inputs}
         outputs = {}
@@ -421,7 +430,7 @@ def build(m, G=1, *, applied=False, uniform=True):
     sums = [port for group, references, slot, values, _ in _SUMS if references in sizes and sizes[references][0]
             for port in (references, slot, *values)]
     if sums:
-        stage('sums', _sums, ('node_id', *sums))
+        stage('sums', _sums, ('node_id', *sums), batch._sums_layouts())
     forces = [key for key in ('wind_force', 'membrane_force', 'hinge_force', 'seam_force') if key in sizes]
     stage('nodes', _nodes, ('position', 'velocity', 'mass', 'fixed', 'count', 'dt', 'damping', *forces,
                             *((APPLIED,) if applied else ())))

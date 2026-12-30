@@ -797,10 +797,34 @@ def _resident_launch(program, data, launches, transfers):
                                      instructions=dict(kernel.instructions), sbuf_peak=kernel.sbuf_peak))
                 launches.allocations.append(dict(kernel=kernel.segment, nenv=nenv,
                                                  sbuf_allocated=call.sbuf_allocated))
+                _repair(program, step, tensors, batch, nenv, data.core, session, launches)
     for name, value in program.commits.items():
         slot = program.slots[value]
         data.tensors[name], storage[slot] = storage[slot], data.tensors[name]
         data.written.add(name)
+
+
+def _repair(program, step, tensors, batch, nenv, core, session, launches):
+    """Run ``step``'s full leaf (``resident_plan.repair_of``) on ``batch`` when its block schedule left out rows
+    there; the launch is recorded with ``repair=True``."""
+    from neuron_sim.runtime import resident_plan as resident
+
+    repair = resident.repair_of(step)
+    if repair is None or not resident.missed(step, lambda value: tensors[value][batch]):
+        return
+    kernel = repair.kernel
+    key = (__name__, 'resident_leaf', kernel.build_key)
+    call = repair.model.cache(key, lambda: _Executable(resident._compile(repair, program.specs), kernel))
+    executable, sources, targets = call
+    executable = _on_core(repair.model, executable, core)
+    reads = {key: tensors[repair.inputs[port]][batch].tensor_ref for key, port in sources.items()}
+    writes = {key: tensors[repair.outputs[port]][batch].tensor_ref for key, port in targets.items()}
+    started = perf_counter()
+    session.execute(executable.model_ref, reads, writes)
+    launches.append(dict(kernel=kernel.segment, executed='chip', path=repair.path, batch=batch,
+                         build_id=id(executable), nenv=nenv, seconds=perf_counter() - started,
+                         instructions=dict(kernel.instructions), sbuf_peak=kernel.sbuf_peak, repair=True))
+    launches.allocations.append(dict(kernel=kernel.segment, nenv=nenv, sbuf_allocated=call.sbuf_allocated))
 
 
 def _stage_inputs(data, names, transfers):

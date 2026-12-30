@@ -6,7 +6,7 @@ every value carries the :class:`~neuron_sim.runtime.layout.Placement` its leaves
 """
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from math import prod
 from time import perf_counter
 
@@ -138,6 +138,30 @@ def _names(names):
 def _ports(expected, actual):
     if len(expected) != len(actual) or set(expected) != actual.keys():
         raise ValueError(f'port mismatch: expected {tuple(expected)}, got {tuple(actual)}')
+
+
+def repair_of(leaf):
+    """The leaf that redoes ``leaf`` in full, or None. A leaf kernel with ``repair = (flag, full)`` reads only part
+    of its tables (a block schedule, ``cloth_resident._sums``) and writes in its output ``flag`` how many used rows
+    that left out in each environment; ``full`` takes the same inputs and writes every other output. A runtime runs
+    it on a batch whose flag is not 0 (:func:`missed`), before any later leaf reads the outputs."""
+    repair = getattr(leaf.kernel, 'repair', None)
+    if repair is None:
+        return None
+    flag, full = repair
+    return replace(leaf, path=leaf.path + '/repair', kernel=full,
+                   outputs={port: value for port, value in leaf.outputs.items() if port != flag})
+
+
+def missed(leaf, tensors):
+    """True when ``leaf``'s flag (``repair_of``) is not 0 for an environment of the batch: ``tensors(value)`` gives
+    the batch's tensor of a value. The flag (128 values) is read from the device through the recorded transfer
+    path, counted in a recorder of its own."""
+    from neuron_sim.sim import Sim
+
+    value = leaf.outputs[leaf.kernel.repair[0]]
+    flag = Sim._buffers(dict(bytes_out=0, downloads=0)).read(tensors(value))
+    return bool(np.any(np.asarray(flag) != 0))
 
 
 def _check(name, actual, expected):
@@ -315,12 +339,23 @@ class Bound:
         _, session = _device._runtime()
         launches = []
         for step, (executable, sources, targets) in zip(self.program.steps, self.calls, strict=True):
+            repair, full = repair_of(step), None
             for batch in range(self.batches):
                 inputs = {key: self.tensors(step.inputs[port])[batch].tensor_ref for key, port in sources.items()}
                 outputs = {key: self.tensors(step.outputs[port])[batch].tensor_ref for key, port in targets.items()}
                 start = perf_counter()
                 session.execute(executable.model_ref, inputs, outputs)
                 launches.append(dict(path=step.path, batch=batch, seconds=perf_counter() - start))
+                if repair is None or not missed(step, lambda value, batch=batch: self.tensors(value)[batch]):
+                    continue
+                full = full or _compile(repair, self.program.specs)
+                executable_full, sources_full, targets_full = full
+                inputs = {key: self.tensors(repair.inputs[port])[batch].tensor_ref for key, port in sources_full.items()}
+                outputs = {key: self.tensors(repair.outputs[port])[batch].tensor_ref
+                           for key, port in targets_full.items()}
+                start = perf_counter()
+                session.execute(executable_full.model_ref, inputs, outputs)
+                launches.append(dict(path=repair.path, batch=batch, seconds=perf_counter() - start, repair=True))
         for (name, batch), tensor in self.reserve.items():
             if self.data.tensors[name][batch] is None:
                 self.data.tensors[name][batch] = tensor

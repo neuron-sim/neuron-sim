@@ -1055,8 +1055,12 @@ def _physical_leaf(model, leaf, values, pool, batch, rows, launches):
     session.execute(executable.model_ref, reads, writes)
     launches.append(dict(kernel=kernel.segment, executed='chip', path=leaf.path, batch=batch, build_id=id(executable),
                          nenv=rows, seconds=perf_counter() - started, instructions=dict(kernel.instructions),
-                         sbuf_peak=kernel.sbuf_peak))
+                         sbuf_peak=kernel.sbuf_peak, **({'repair': True} if hasattr(kernel, 'repairs') else {})))
     launches.allocations.append(dict(kernel=kernel.segment, nenv=rows, sbuf_allocated=call.sbuf_allocated))
+    # a leaf whose block schedule left out rows of this batch is run again in full (resident_plan.repair_of)
+    repair = resident.repair_of(leaf)
+    if repair is not None and resident.missed(leaf, lambda value: values[value]):
+        _physical_leaf(model, repair, values, pool, batch, rows, launches)
 
 
 def _merge(model, data, name, batch, rows, parts, pool, launches):

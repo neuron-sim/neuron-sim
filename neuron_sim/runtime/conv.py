@@ -659,7 +659,9 @@ def run_local_plan(kernel, d, name):
     def launch(leaf, *args):
         outputs = leaf.simulate_batch(*args)
         steps.append({"executed": "simulator", "kernel_module": name, "kernel": leaf.segment,
-                      "instructions": dict(leaf.instructions), "sbuf_peak": leaf.sbuf_peak})
+                      "instructions": dict(leaf.instructions), "sbuf_peak": leaf.sbuf_peak,
+                      # the full version of a leaf whose block schedule left out rows (resident_plan.repair_of)
+                      **({"repair": True} if hasattr(leaf, "repairs") else {})})
         return outputs
 
     result = kernel.run(d, launch)

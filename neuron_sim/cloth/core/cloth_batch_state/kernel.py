@@ -277,13 +277,19 @@ def _gather_words(cx, data, words):
     return result
 
 
-def _block_rows(cx, rows, blocks):
+def _block_rows(cx, rows, blocks, chosen=None):
     """For each block ``(start, length)`` of ``blocks`` (``_chunks``, more than one) yield ``(safe, inside)``:
     ``inside`` 1.0 for the rows of ``rows`` from ``start`` up to the next block's start (to the end for the last),
     else 0.0, so every row lies in exactly one block (a row the moved-back last block shares with the one before
     is the last block's); ``safe`` the row's number in the block there and 0 elsewhere (``(rows - start) x
     inside``, an in-range row for a gather). Two Vector instructions a block for ``inside`` (one ``ge`` reused by
-    the next block) and two for ``safe``; both are released when the next block is asked for."""
+    the next block) and two for ``safe``; both are released when the next block is asked for.
+
+    With ``chosen`` (block numbers) a block not in it yields ``(None, None)`` and costs nothing; a chosen block's
+    ``inside`` is computed on its own (``ge`` at its start less ``ge`` at the next, the same 0.0 or 1.0)."""
+    if chosen is not None:
+        yield from _chosen_rows(cx, rows, blocks, chosen)
+        return
     above = None
     for index, (start, _) in enumerate(blocks):
         last = index == len(blocks) - 1
@@ -303,6 +309,29 @@ def _block_rows(cx, rows, blocks):
         yield safe, inside
         _release(cx, safe, inside)
         above = below
+
+
+def _chosen_rows(cx, rows, blocks, chosen):
+    """``_block_rows`` for the blocks of ``chosen`` only."""
+    for index, (start, _) in enumerate(blocks):
+        if index not in chosen:
+            yield None, None
+            continue
+        if index == 0:
+            inside = cx.binary('lt', rows, float(blocks[1][0]))
+        else:
+            inside = cx.binary('ge', rows, float(start))
+            if index < len(blocks) - 1:
+                below = cx.binary('ge', rows, float(blocks[index + 1][0]))
+                cx.issue('sub', inside, inside, below)
+                cx.release(below)
+        if start:
+            safe = cx.binary('offset', rows, float(-start))
+            cx.issue('mul', safe, safe, inside)
+        else:
+            safe = cx.binary('mul', rows, inside)
+        yield safe, inside
+        _release(cx, safe, inside)
 
 
 def _gather_blocks(cx, table, rows, width=None):
@@ -349,8 +378,8 @@ def _gather_many(cx, sources, rows, width=None, *, blocks=None, need=None, misse
         covered = None
         if missed is not None and len(set(chosen)) < len(chunks):
             covered = cx.binary('fill', rows, 0.)
-        for index, ((start, length), (safe, inside)) in enumerate(zip(chunks, _block_rows(cx, rows, chunks),
-                                                                      strict=True)):
+        masks = _block_rows(cx, rows, chunks, None if blocks is None else frozenset(chosen))
+        for index, ((start, length), (safe, inside)) in enumerate(zip(chunks, masks, strict=True)):
             if index not in chosen:
                 continue
             if covered is not None:
@@ -2191,6 +2220,19 @@ _STEP_LOADS = ('hinge_force', 'hinge_rest_angle', 'hinge_node_force', 'seam_poin
 _RESIDENT = ((None, None), (256, None), (128, None), (64, None), (32, None), (16, None))
 _CHUNKS = _RESIDENT + ((1024, 2048), (512, 4096), (512, 2048), (256, 4096), (256, 2048), (256, 1024), (128, 2048),
                        (128, 1024), (64, 1024), (64, 512), (32, 512), (32, 256), (16, 256))
+_SUMS_CHUNK = 256
+
+
+def _sums_layouts():
+    """``_CHUNKS`` in the order the fan sums (``cloth_resident._sums``) try them: the layouts with tables in HBM and
+    node chunks of more than ``_SUMS_CHUNK`` last. With its tables in HBM the leaf reads only the blocks its block
+    schedule names (``fan_schedule``), so a smaller node chunk reaches fewer of them; each chunk repeats the
+    leaf's Vector work, so a smaller one costs instructions. On trn2 (2026-12-30) the 64 x 64 sums leaf took
+    1,646 ms at (1024, 2048) without a schedule; with it 497 ms there, 315 ms at (512, 2048), 273 ms at (512, 1024),
+    183 ms at (256, 1024), 148 ms at (128, 1024); (256, 2048) is the first of them that fits in SBUF and keeps the
+    step under the instruction budget of ``tests/cloth/core/test_cloth_sheet_sizes.py``."""
+    late = [layout for layout in _CHUNKS if layout[1] is not None and layout[0] > _SUMS_CHUNK]
+    return (*(layout for layout in _CHUNKS if layout not in late), *late)
 
 
 def _fit(build, layouts=None):

@@ -173,6 +173,13 @@ def build(m, G=1, *, applied=False):
                              for port, shape, dtype in zip(kernel.input_names, kernel.shapes, kernel.dtypes,
                                                            strict=True))
                 outputs = launch(kernel, *args)
+                repair = getattr(kernel, 'repair', None)
+                if repair is not None and np.any(np.asarray(outputs[kernel.writes.index(repair[0])]) != 0):
+                    # the block schedule left out rows of this batch: the leaf's full version, same inputs
+                    # (resident_plan.repair_of)
+                    redone = dict(zip(repair[1].writes, launch(repair[1], *args), strict=True))
+                    outputs = tuple(redone.get(port, output) for port, output in zip(kernel.writes, outputs,
+                                                                                       strict=True))
                 for port, output in zip(kernel.writes, outputs, strict=True):
                     parts[port].append(np.asarray(output).reshape(128, -1))
             for port, chunks in parts.items():
