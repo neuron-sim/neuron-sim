@@ -19,9 +19,10 @@ release is made.
 
 - On `"simulator"` and `"trainium"` the fan sums of a cloth sheet whose tables stay in device memory (above about
   20 x 20 vertices) read only the table blocks the sheet's own layout reaches, worked out when the model is built.
-  A batch whose state reaches other blocks (a state of another sheet layout set with `set_state`) runs the full
-  kernel again; `Sim.last_run()` marks that launch `repair=True`. The bits are unchanged. On a chip the 64 x 64
-  sums kernel takes SUMS_MS ms (1,646 ms before).
+  A batch whose state needs other blocks (faces, hinges or seams stored in another order, as a restored or set
+  state of another layout can be) runs the full kernel again; `Sim.last_run()` marks that launch `repair=True`
+  and each checked sums launch `missed`. The bits are unchanged. On a chip the 64 x 64 cloth step takes 626 ms
+  (2,029 ms before), its sums kernel 236 ms (1,645 ms).
 - On `"trainium"` a cloth with weight (the `cloth_mass_load` term, the default of `add_deformable`) builds its
   weight kernel once per mesh: it was built, and before content build keys compiled, again on every step (a
   weighted 11 x 11 sheet of 2 environments took 5.7 s a step on a chip, 32 x 32 44 s, 64 x 64 9.5 min).
