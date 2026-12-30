@@ -22,7 +22,10 @@ release is made.
   A batch whose state needs other blocks (faces, hinges or seams stored in another order, as a restored or set
   state of another layout can be) runs the full kernel again; `Sim.last_run()` marks that launch `repair=True`
   and each checked sums launch `missed`. The bits are unchanged. On a chip the 64 x 64 cloth step takes 626 ms
-  (2,029 ms before), its sums kernel 236 ms (1,645 ms).
+  (2,029 ms before), its sums kernel 236 ms (1,645 ms). On a chip (2026-12-30) the schedule's own tests, the
+  cloth sheet and cloth step tests, the cloth-rigid seamless sheets and the 12 x 12 cloth-rigid sheet passed. Still
+  pending on a chip (checked on the simulator only): the cloth-rigid step tests, the cloth-rigid sheets of 32 x 32
+  and 64 x 64, and `test_cloth_with_weight_on_trainium`.
 - On `"trainium"` a cloth with weight (the `cloth_mass_load` term, the default of `add_deformable`) builds its
   weight kernel once per mesh: it was built, and before content build keys compiled, again on every step (a
   weighted 11 x 11 sheet of 2 environments took 5.7 s a step on a chip, 32 x 32 44 s, 64 x 64 9.5 min).
