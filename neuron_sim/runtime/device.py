@@ -806,11 +806,15 @@ def _resident_launch(program, data, launches, transfers):
 
 def _repair(program, step, tensors, batch, nenv, core, session, launches):
     """Run ``step``'s full leaf (``resident_plan.repair_of``) on ``batch`` when its block schedule left out rows
-    there; the launch is recorded with ``repair=True``."""
+    there; the launch is recorded with ``repair=True``, and the step's launch before it with ``missed``, the
+    outcome of its flag."""
     from neuron_sim.runtime import resident_plan as resident
 
     repair = resident.repair_of(step)
-    if repair is None or not resident.missed(step, lambda value: tensors[value][batch]):
+    if repair is None:
+        return
+    launches[-1]['missed'] = resident.missed(step, lambda value: tensors[value][batch])
+    if not launches[-1]['missed']:
         return
     kernel = repair.kernel
     key = (__name__, 'resident_leaf', kernel.build_key)

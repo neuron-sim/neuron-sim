@@ -155,8 +155,8 @@ def repair_of(leaf):
 
 def missed(leaf, tensors):
     """True when ``leaf``'s flag (``repair_of``) is not 0 for an environment of the batch: ``tensors(value)`` gives
-    the batch's tensor of a value. The flag (128 values) is read from the device through the recorded transfer
-    path, counted in a recorder of its own."""
+    the batch's tensor of a value. The flag (128 float32 values, 512 bytes) is read from the device; the runtimes
+    record its outcome as ``missed`` in the leaf's launch, not in the step's transfers of fields."""
     from neuron_sim.sim import Sim
 
     value = leaf.outputs[leaf.kernel.repair[0]]
@@ -346,7 +346,10 @@ class Bound:
                 start = perf_counter()
                 session.execute(executable.model_ref, inputs, outputs)
                 launches.append(dict(path=step.path, batch=batch, seconds=perf_counter() - start))
-                if repair is None or not missed(step, lambda value, batch=batch: self.tensors(value)[batch]):
+                if repair is None:
+                    continue
+                launches[-1]['missed'] = missed(step, lambda value, batch=batch: self.tensors(value)[batch])
+                if not launches[-1]['missed']:
                     continue
                 full = full or _compile(repair, self.program.specs)
                 executable_full, sources_full, targets_full = full

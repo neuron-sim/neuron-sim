@@ -76,8 +76,12 @@ def test_a_reference_layout_is_never_repaired(device, steps):
         for _ in range(steps):
             sim.step()
             launches = list(_records(sim.last_run()))
-            assert any(entry['kernel'] in ('cloth_sums', 'cloth_sums.kernel') for entry in launches), launches
+            sums = [entry for entry in launches if entry['kernel'] in ('cloth_sums', 'cloth_sums.kernel')]
+            assert sums, launches
             assert not [entry for entry in launches if entry.get('repair')]
+            if device == 'trainium':
+                # the runtime read each batch's flag and found it 0
+                assert [entry['missed'] for entry in sums] == [False] * len(sums)
 
 
 @pytest.mark.simulator
@@ -159,6 +163,8 @@ def test_a_repair_runs_exactly_where_the_schedule_misses(order, launch):
     batches = sorted({entry['batch'] for entry in records[-1]})
     repairs = [path for path, repair in paths if repair]
     assert len(repairs) == (0 if order == 'reference' else len(batches)), paths
+    assert [entry['missed'] for entry in records[-1] if entry['path'] == sums.path] == [order == 'shuffled'] * len(
+        batches)
     for index, (path, repair) in enumerate(paths):
         if repair:
             assert path == sums.path + '/repair' and paths[index - 1] == (sums.path, False)
